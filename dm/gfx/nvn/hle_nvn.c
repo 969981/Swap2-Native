@@ -53,7 +53,8 @@ static uint8_t g_unimpl_seen[NVN_NFUNC];
 
 uint64_t nvn_unimpl_c(nvn_slot_t *slot, uint64_t x0, uint64_t x1, uint64_t x2) {
     unsigned i = (unsigned)(slot - nvn_slot);
-    if (!g_unimpl_seen[i]++) LOG("[RED] NVN unimplemented function called: %s (x0=%#llx x1=%#llx x2=%#llx)", nvn_names[i], x0, x1, x2);
+    if (!g_unimpl_seen[i]) { g_unimpl_seen[i] = 1;   // once a function (a wrapping counter said it again every 256 calls)
+        LOG("[RED] NVN unimplemented function called: %s (x0=%#llx x1=%#llx x2=%#llx)", nvn_names[i], x0, x1, x2); }
     return 0;
 }
 
@@ -558,7 +559,8 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
     return 1;
 }
 static void fl_add(const uint8_t *a, uint64_t n); static void fl_drop(const uint8_t *a, uint64_t n);   // flushed ranges, see nvn_flushed
-NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) { pthread_rwlock_wrlock(&g_pl_use); pl_del((const pool_t *)p); pthread_rwlock_unlock(&g_pl_use); pc_del((const pool_t *)p); shp_del((const pool_t *)p); if (((pool_t *)p)->flags & 0x200 && ((pool_t *)p)->vp) vpool_release((pool_t *)p);
+static void ft_drop_pool(const void *pool);   // its textures leave the CPU-write registrations first (see there)
+NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) { ft_drop_pool(p); pthread_rwlock_wrlock(&g_pl_use); pl_del((const pool_t *)p); pthread_rwlock_unlock(&g_pl_use); pc_del((const pool_t *)p); shp_del((const pool_t *)p); if (((pool_t *)p)->flags & 0x200 && ((pool_t *)p)->vp) vpool_release((pool_t *)p);
     if (((pool_t *)p)->mem && !(((pool_t *)p)->flags & 0x200)) {   // A virtual pool's storage is borrowed from a physical pool; do not unregister it
  nvn_dirty_remove_range(((pool_t *)p)->mem); mtl_pool_del(((pool_t *)p)->mem); fl_drop(((pool_t *)p)->mem, ((pool_t *)p)->size); } mtl_alias_drop_pool(p); ((pool_t *)p)->magic = 0; }
 static void ft_flush(const uint8_t *a, uint64_t n);
@@ -688,6 +690,8 @@ NVN(nvnTextureBuilderGetSparseTileLayout, void, const NVNtextureBuilder *b, NVNt
 // when its pages change). Off by default: in another game a flushed range could cover an image a shader writes, whose GPU content the upload would replace
 typedef struct { const uint8_t *mem; uint64_t size; tex_t t; uint64_t stamp; const void *span; } flush_tex;   // stamp: dirty-page generation at registration (tex_dirty_upload); span: its tracked range (nvn_dirty_span), so a check needs no search over every pool
 static flush_tex *g_ft; static size_t g_nft, g_cft; static pthread_mutex_t g_ft_mu = PTHREAD_MUTEX_INITIALIZER;
+// Serializes nvn_ft_poll's pass outside g_ft_mu with nvnMemoryPoolFinalize (ft_drop_pool), so a poll never reads a finalized pool's memory or object. Lock order: g_ft_poll_mu → g_ft_mu
+static pthread_mutex_t g_ft_poll_mu = PTHREAD_MUTEX_INITIALIZER;
 static void ft_add(const tex_t *t) {
     // Buffer textures are views onto the pool buffer the GPU reads directly (tex_mtl in nvn_mtl.m); an upload would push Age of Calamity's 1,048,576-texel R32F one through tex_desc, past Metal's 2D limit
     if (!DM_GAME_TEX_FLUSH_UPLOAD || !t->mem || !t->pool || t->has_layout || t->d.target == NVN_TEXTURE_TARGET_BUFFER || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) ||
@@ -706,6 +710,17 @@ static void ft_del(uint64_t serial) {
     pthread_mutex_lock(&g_ft_mu);
     for (size_t i = 0; i < g_nft; i++) if (g_ft[i].t.serial == serial) { g_ft[i] = g_ft[--g_nft]; break; }
     pthread_mutex_unlock(&g_ft_mu);
+}
+// A memory pool's Finalize ends every texture made on its storage, whether or not its texture objects have been finalized yet: they leave g_ft before the pool's dirty range and
+// storage go, so nvn_ft_written / nvn_ft_poll never read unmapped storage or a dangling t->pool, and ft_flush never matches an address a later pool reuses (nxnative 1c83bb5dd9)
+static void ft_drop_pool(const void *pool) {
+    if (!DM_GAME_TEX_FLUSH_UPLOAD || !pool) return;
+    pthread_mutex_lock(&g_ft_poll_mu);
+    pthread_mutex_lock(&g_ft_mu);
+    for (size_t i = 0; i < g_nft;)
+        if ((const void *)g_ft[i].t.pool == pool) g_ft[i] = g_ft[--g_nft]; else i++;
+    pthread_mutex_unlock(&g_ft_mu);
+    pthread_mutex_unlock(&g_ft_poll_mu);
 }
 // Profile tex_dirty_upload: Tears of the Kingdom fills some textures from the CPU after creating them and publishes them with no NVN flush at all (os::FlushDataCache runs
 // natively; its 121-layer ASTC terrain material arrays, 42 MB each). They stayed GPU-only textures with content 0, which ASTC decodes as the error colour, and the cave came out magenta.
@@ -740,11 +755,13 @@ void nvn_ft_poll(void) {
     return;   // Android inspects storage at first use and tracks from then on (vka_tex.c storage_mode), avoiding pre-fill write-protection faults
 #else
     if (!DM_GAME_TEX_DIRTY_UPLOAD) return;
+    pthread_mutex_lock(&g_ft_poll_mu);   // (ft_drop_pool)
     static uint64_t gen; static size_t cur, left;
     static tex_t *hit; static size_t chit; size_t nhit = 0;
     uint64_t now = nvn_dirty_now(), scanned = 0;
     pthread_mutex_lock(&g_ft_mu);
     if (now != gen) { gen = now; left = g_nft; }   // guest memory changed: every entry gets one more look
+    if (left > g_nft) left = g_nft;   // (entries dropped since: ft_del, ft_drop_pool)
     while (left && g_nft && scanned < FT_POLL_BYTES) {
         if (cur >= g_nft) cur = 0;
         scanned += g_ft[cur].size; left--;
@@ -755,6 +772,7 @@ void nvn_ft_poll(void) {
     }
     pthread_mutex_unlock(&g_ft_mu);
     for (size_t i = 0; i < nhit; i++) if (!mtl_tex_gpu_owned(hit[i].serial)) mtl_tex_cpu_written(&hit[i]);   // outside g_ft_mu: the ownership check takes the replay's serial table lock
+    pthread_mutex_unlock(&g_ft_poll_mu);
 #endif
 }
 static void ft_flush(const uint8_t *a, uint64_t n) {
@@ -817,7 +835,7 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
     const tex_builder_t *s = (const tex_builder_t *)b; tex_t *o = TX(t);
     // Re-initializing a texture object that is still live (without a Finalize first): release the host texture of the old serial first. SMBW re-initializes its transient render targets on the same object every frame and never Finalizes them;
     //   previously every init created a new private MTLTexture and the old one stayed in the serial table forever, so GPU memory grew about 13 MB per frame (killed by the memory watchdog at 24 GB)
-    if (o->magic == MAGIC('T', 'E', 'X', 0) && o->serial) { static uint64_t n; if (!n++) LOG("[nvn] TextureInitialize on a texture object that is still live (no Finalize): releasing the old host texture (first case ser=%llu)", (unsigned long long)o->serial); mtl_tex_release(o); }
+    if (o->magic == MAGIC('T', 'E', 'X', 0) && o->serial) { static uint64_t n; if (!n++) LOG("[nvn] TextureInitialize on a texture object that is still live (no Finalize): releasing the old host texture (first case ser=%llu)", (unsigned long long)o->serial); uint64_t old = o->serial; if (mtl_tex_release(o)) ft_del(old); }   // and its CPU-write registration, when that ends the texture (nvnTextureFinalize)
     memset(o, 0, sizeof *o);
     o->magic = MAGIC('T', 'E', 'X', 0); o->d = s->d; o->pool = s->pool; o->off = s->off;
     // NVN2's device flag bit 16 selects the X1's order inside a GOB, in the driver's CPU copies and descriptor word 2 bit 24: the texture keeps its owning device's order
@@ -848,7 +866,10 @@ NVN(nvnTextureInitialize, NVNboolean, NVNtexture *t, const NVNtextureBuilder *b)
     ft_add(o);
     return 1;
 }
-NVN(nvnTextureFinalize, void, NVNtexture *t) { ft_del(TX(t)->serial); mtl_tex_release(TX(t)); TX(t)->magic = 0; }
+// The texture's registration for the CPU's writes (ft_add) goes only when this Finalize ends the texture. NVNtexture is plain data and engines finalize copies of it while the
+// object it was initialized in lives on (vka_tex.c mtl_tex_release, vka_texown.h): taken out at any copy's Finalize, a live texture left ft_flush, nvn_ft_written and
+// nvn_ft_tracked, so the CPU's later writes to it were never uploaded (nxnative d85b9cb4f5)
+NVN(nvnTextureFinalize, void, NVNtexture *t) { uint64_t serial = TX(t)->serial; if (mtl_tex_release(TX(t))) ft_del(serial); TX(t)->magic = 0; }
 NVN(nvnTextureGetFlags, NVNtextureFlags, const NVNtexture *t) { return (NVNtextureFlags)CTX(t)->d.flags; }
 NVN(nvnTextureGetWidth, int, const NVNtexture *t) { return (int)CTX(t)->d.width; }
 NVN(nvnTextureGetHeight, int, const NVNtexture *t) { return (int)CTX(t)->d.height; }
@@ -2044,7 +2065,7 @@ static void tsummary(uint64_t frame) {
         o += snprintf(line + o, sizeof line - o, " %s p50 %.2f / p95 %.2f / max %.2f ms (%u frames);", g_tname[k], v[n / 2], v[(n * 95) / 100 < n ? (n * 95) / 100 : n - 1], v[n - 1], n);
     }
     LOG("[nvn] timing up to frame %llu:%s", frame, line);
-    { void mtl_pso_line(char *, size_t); char pl[1024]; mtl_pso_line(pl, sizeof pl); LOG("[nvn] pipelines up to frame %llu: %s", frame, pl); }
+    { void mtl_pso_line(char *, size_t); char pl[2048]; mtl_pso_line(pl, sizeof pl); LOG("[nvn] pipelines up to frame %llu: %s", frame, pl); }
     double tgt = 1000.0 / mtl_fps_target();   // milliseconds one frame should take: 16.7 at 60 fps, 33.3 when the game itself asks for 30 (the over-time / dropped-frame counts below use it)
     { unsigned n = g_tn[0] < TWIN ? g_tn[0] : TWIN, over = 0; double v[TWIN];   // frame interval gets its own line (M1 baseline): number of frames longer than one frame period in this window and p99
       if (n) { memcpy(v, g_tw[0], n * sizeof *v); qsort(v, n, sizeof *v, dcmp); for (unsigned i = 0; i < n; i++) over += v[i] > tgt;
@@ -3404,6 +3425,39 @@ NVN(nvnCommandBufferSetTiledCacheAction, void, NVNcommandBuffer *c, NVNtiledCach
 NVN(nvnCommandBufferDiscardColor, void, NVNcommandBuffer *c, int i) { (void)c; (void)i; }
 NVN(nvnCommandBufferDiscardDepthStencil, void, NVNcommandBuffer *c) { (void)c; }
 NVN(nvnCommandBufferSetTiledCacheTileSize, void, NVNcommandBuffer *c, int w, int h) { (void)c; (void)w; (void)h; }
+// NVN2 variable rate shading: the rate image and the viewports' palettes are recorded for the Vulkan replay (vk_android/vka_vrs.c), where they are off by default (DM_VK_VRS): the passes
+// Ocarina of Time gives a rate image gain nothing on the Adreno 830, 1.2 ms of 35 with all of them at 4x4 (2026-12-01). Without it, and on Metal, everything is shaded at full
+// rate, the same picture. The prototypes were read from that game's calls (vka_vrs.c). SetShadingRatePaletteMode (from the viewport index, 1, or from a shader's output)
+// changes nothing here: one viewport is drawn
+static void srate_log(const NVNtexture *t, const NVNtextureView *v, int vp, int n, const int *r) {   // the first images and the distinct palettes, logged
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static uint64_t seen[16]; static int k, im;
+    if (t) { if (im < 4) { im++; LOG("[nvn] BindShadingRateImage: serial %llu format %#x %ux%u, view %d", (unsigned long long)CTX(t)->serial, CTX(t)->d.format, CTX(t)->d.width, CTX(t)->d.height, v != NULL); } return; }
+    if (n <= 0 || k == 16) return;
+    uint64_t h = 1469598103934665603ull ^ (uint64_t)(uint32_t)vp; for (int i = 0; i < n; i++) h = (h ^ (uint32_t)r[i]) * 1099511628211ull;
+    pthread_mutex_lock(&mu);
+    int f = k == 16; for (int i = 0; i < k && !f; i++) f = seen[i] == h;
+    if (!f) { seen[k++] = h; char b[160]; int o = 0; b[0] = 0; for (int i = 0; i < n; i++) o += snprintf(b + o, sizeof b - (size_t)o, " %x", (unsigned)r[i]); LOG("[nvn] ShadingRateImagePalette: viewport %d, %d rates:%s", vp, n, b); }
+    pthread_mutex_unlock(&mu);
+}
+NVN_NOPROTO(nvnCommandBufferBindShadingRateImage, void, NVNcommandBuffer *c, const NVNtexture *t, const NVNtextureView *v) {
+    srate_log(t, v, 0, 0, NULL);
+#if defined(__ANDROID__)
+    p_srate_img *o = REC_SNAP(c, OP_SRATE_IMG, p_srate_img, 1); o->tex = t ? tex_snap(o, SNAP_OFF(p_srate_img), 0, t, (uint64_t)__builtin_return_address(0)) : NULL;
+    uint8_t hv = 0; memset(&o->v, 0, sizeof o->v); copy_view(&o->v, &hv, v); o->has_v = hv;
+#else
+    (void)c;
+#endif
+}
+NVN_NOPROTO(nvnCommandBufferShadingRateImagePalette, void, NVNcommandBuffer *c, int viewport, int n, const int *rates) {
+    if (!rates || n < 0 || n > 16) n = 0;
+    srate_log(NULL, NULL, viewport, n, rates);
+#if defined(__ANDROID__)
+    p_srate_pal *o = REC(c, OP_SRATE_PAL, p_srate_pal); o->viewport = viewport; o->n = n; for (int i = 0; i < 16; i++) o->rate[i] = i < n ? rates[i] : 0;
+#else
+    (void)c;
+#endif
+}
+NVN_NOPROTO(nvnCommandBufferSetShadingRatePaletteMode, void, NVNcommandBuffer *c, int mode) { (void)c; (void)mode; }
 NVN_NOPROTO(nvnCommandBufferSetColorReductionEnable, void, NVNcommandBuffer *c, uint32_t en) { (void)c; (void)en; }   // color compression hints
 NVN_NOPROTO(nvnCommandBufferSetColorReductionThresholds, void, NVNcommandBuffer *c, int cls, const int *t) { (void)c; (void)cls; (void)t; }
 // Resolve a multisample texture into a single-sample one (whole texture): recorded as a texture copy with DM_COPY_RESOLVE; replay uses Metal's multisample resolve (copy_t2t in nvn_mtl.m)

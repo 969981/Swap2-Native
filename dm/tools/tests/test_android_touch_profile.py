@@ -152,6 +152,104 @@ class Zelda40SkinAssetTest(unittest.TestCase):
                 self.assertIn('name="s2_zelda40_hint"', strings.read_text(encoding='utf-8'))
 
 
+class NewGameSkinsAssetTest(unittest.TestCase):
+    """The five new games' skins (assets/artwork/swap2-native/new-games-touch-v1): bundled atlases, sprite tables, layouts-v1.json placement, index values,
+    resource routing and the selector's labels."""
+    ART = ROOT / 'assets/artwork/swap2-native/new-games-touch-v1'
+    PROFILE = ROOT / 'android/app/src/main/java/dev/nxnative/android/TouchProfile.java'
+    CONTROLS = ROOT / 'android/app/src/main/java/dev/nxnative/android/TouchControls.java'
+    # integration-index profile_id -> (TouchProfile's table prefix, title ID constant, the selector's string)
+    GAMES = {'splatoon-raiders': ('RAIDERS', 'SPLATOON_RAIDERS', 's2_touch_splatoon_raiders'), 'star-fox': ('STARFOX', 'STAR_FOX', 's2_touch_star_fox'),
+             'fire-emblem-fortunes-weave': ('FORTUNES_WEAVE', 'FIRE_EMBLEM_FW', 's2_touch_fortunes_weave'),
+             'mario-tennis-fever': ('TENNIS', 'MARIO_TENNIS_FEVER', 's2_touch_tennis_fever'), 'yoshi-mysterious-book': ('MYSTERIOUS_BOOK', 'YOSHI_BOOK', 's2_touch_yoshi_book')}
+    SPRITE = {'face_a': 'a', 'face_b': 'b', 'face_x': 'x', 'face_y': 'y', 'shoulder_left': 'l', 'shoulder_right': 'r', 'trigger_left': 'zl', 'trigger_right': 'zr',
+              'left_click': 'l3', 'right_click': 'r3', 'plus': 'plus', 'minus': 'minus', 'move': 'left_stick_base', 'camera': 'right_stick_base', 'settings': 'settings'}
+
+    def index(self):
+        return json.loads((self.ART / 'runtime/integration-index.json').read_text(encoding='utf-8'))['profiles']
+
+    def test_profiles_cover_the_index(self):
+        self.assertEqual(sorted(p['profile_id'] for p in self.index()), sorted(self.GAMES))
+
+    def test_bundled_atlases(self):
+        for p in self.index():
+            with self.subTest(profile=p['profile_id']):
+                bundled = ROOT / f'android/app/src/main/res/drawable-nodpi/{p["suggested_drawable"]}.png'
+                self.assertEqual(bundled.read_bytes(), (self.ART / 'runtime' / p['atlas']).read_bytes())
+                self.assertEqual(png_size(bundled), (p['width'], p['height']))
+                self.assertEqual(bundled.read_bytes()[25], 6, 'RGBA: the atlas keeps its alpha')
+                self.assertIn(f'R.drawable.{p["suggested_drawable"]};', self.CONTROLS.read_text(encoding='utf-8'))
+        # The opaque presentation previews never ship
+        for res in (ROOT / 'android/app/src/main/res').glob('drawable*/*layout-v1*'):
+            self.fail(f'{res} is a preview')
+
+    def test_sprite_tables_match_manifests(self):
+        source = self.PROFILE.read_text(encoding='utf-8')
+        ids = re.findall(r'"([a-z0-9_]+)"', group1(r' SPRITE_IDS = \{(.*?)\};', source, re.S))
+        self.assertIn('GAME_ATLAS_SIZE = 1254', source)
+        for p in self.index():
+            prefix = self.GAMES[p['profile_id']][0]
+            with self.subTest(profile=p['profile_id']):
+                manifest = json.loads((self.ART / 'runtime' / p['manifest']).read_text(encoding='utf-8'))
+                self.assertEqual(ids, manifest['sprite_order'])
+                self.assertEqual(ids, p['sprite_order'])
+                self.assertEqual((manifest['width'], manifest['height']), (1254, 1254))
+                rects = [list(map(int, m)) for m in re.findall(r'\{(\d+), (\d+), (\d+), (\d+)\}', group1(rf' {prefix}_SPRITE_RECTS = \{{(.*?)\n    \}};', source, re.S))]
+                self.assertEqual(rects, [manifest['sprites'][i]['rect_px'] for i in ids])
+
+    def test_layout_matches_layouts_v1(self):
+        layouts = json.loads((self.ART / 'layouts-v1.json').read_text(encoding='utf-8'))
+        self.assertEqual(layouts['reference_size'], [2000, 1000])
+        source = self.PROFILE.read_text(encoding='utf-8')
+        self.assertIn('GAME_REF_W = 2000, GAME_REF_H = 1000', source)
+        def num(v): return f'{v}f' if v != int(v) else f'{v:g}'
+        for profile in layouts['profiles']:
+            prefix, title, _ = self.GAMES[profile['id']]
+            items = group1(rf' {prefix}_ITEMS = \{{(.*?)\n    \}};', source, re.S)
+            with self.subTest(profile=profile['id']):
+                self.assertIn(f'{title} = "{profile["title_id"]}"', source)
+                ids = re.findall(r'gi\("([a-z_]+)"', items)
+                self.assertEqual(sorted(ids), sorted([c['id'] for c in profile['controls']] + ['visibility']))   # the show / hide button is the app's, added
+                for c in profile['controls']:
+                    (x, y), (hw, hh) = c['center'], c['half_extent_reference_px']
+                    side = 'ANCHOR_LEFT' if x < .5 else 'ANCHOR_RIGHT'
+                    tail = rf'{side}, ANCHOR_(?:TOP|BOTTOM), {re.escape(num(x))}, {re.escape(num(y))}, {hw}, {hh}\)'
+                    if c['kind'] == 'stick':
+                        self.assertRegex(items, rf'gi\("{c["id"]}", "{self.SPRITE[c["id"]]}", 1, 0, {c["stick"]}, {tail}')
+                    elif c['kind'] == 'dpad':
+                        self.assertEqual(c['guest_masks'], {'left': 4096, 'up': 8192, 'right': 16384, 'down': 32768})
+                        self.assertRegex(items, rf'gi\("{c["id"]}", "", 2, 0xf000, 0, {tail}')
+                    elif c['kind'] == 'app':
+                        self.assertFalse(c['host_input'])
+                        self.assertRegex(items, rf'gi\("settings", "settings", STANDARD_APP, 0, 0, {tail}')
+                    else:
+                        self.assertRegex(items, rf'gi\("{c["id"]}", "{self.SPRITE[c["id"]]}", 0, {c["guest_mask"]}, 0, {tail}')
+                for hidden in ('"home"', '"capture"', '"c"'):
+                    self.assertNotIn(hidden, items)   # art only: no guest bits
+
+    def test_index_values(self):
+        source = self.PROFILE.read_text(encoding='utf-8')
+        self.assertIn('GAME_STICK_TRAVEL = 0.20f', source)
+        self.assertIn('GAME_MIN_HIT_DP = 24', source)
+        for p in self.index():
+            prefix = self.GAMES[p['profile_id']][0]
+            with self.subTest(profile=p['profile_id']):
+                self.assertEqual((p['default_opacity'], p['pressed_tint_alpha'], p['suggested_cap_travel_ratio']), (0.65, 0.24, 0.2))
+                tints = ', '.join('0x' + t[1:] for t in p['pressed_tint_argb'])
+                self.assertRegex(source, rf'{prefix}_SKIN = newGameSkin\("{p["profile_id"]}-v1", {prefix}_SPRITE_RECTS, {prefix}_ITEMS, {p["left_cap_ratio"]:g}f, '
+                                         rf'{p["right_cap_ratio"]:g}f,\s+new int\[\] \{{{tints}\}}\);')
+
+    def test_labels(self):
+        controls = self.CONTROLS.read_text(encoding='utf-8')
+        for profile_id, (prefix, _, string) in self.GAMES.items():
+            self.assertIn(f'if (TouchProfile.{prefix}.equals(value)) return dev.nxnative.android.R.string.{string};', controls)
+            for strings in (ROOT / 'android/app/src/main/res').glob('values*/strings.xml'):
+                if strings.parent.name == 'values-night':
+                    continue
+                with self.subTest(profile=profile_id, strings=strings.parent.name):
+                    self.assertIn(f'name="{string}"', strings.read_text(encoding='utf-8'))
+
+
 @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'no JDK')
 class TouchProfileTest(unittest.TestCase):
     def test_profile(self):

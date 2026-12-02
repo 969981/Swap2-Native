@@ -106,6 +106,12 @@ def header(g):
     if len(dec) > 1: sys.exit(f'{g.id}: one fps_decouple row: {dec}')
     fh = g.get('fps_hold', 'on')   # whether the frame step may hold a frame longer than the cap's vsyncs when frames come late (hle_nvn.c fstep_tick): on / off
     if fh not in ('on', 'off'): sys.exit(f'{g.id}: fps_hold must be on or off: {fh}')
+    eg = g.get('event_gate', 'off')   # Android: a GPU wait for an event the CPU sets is a gate held by the host (vka_worker.c, vka_dev.c "Held submissions"); the launcher passes it as DM_VK_EVENT_GATE: on / off
+    if eg not in ('on', 'off'): sys.exit(f'{g.id}: event_gate must be on or off: {eg}')
+    ip = g.get('img_park', '0')   # Android: frames a GPU-written image whose last texture object was finalized waits for another over the same storage (vka_tex.c, DM_VK_IMG_PARK); 0 = not set
+    if not ip.isdigit() or int(ip) > 600: sys.exit(f'{g.id}: img_park must be 0 (not set) to 600 frames: {ip}')
+    isu = g.get('img_supersede', 'off')   # Android: GPU-written images over whose storage a texture of another size was made may be evicted (vka_tex.c, DM_VK_IMG_SUPERSEDE): on / off
+    if isu not in ('on', 'off'): sys.exit(f'{g.id}: img_supersede must be on or off: {isu}')
     utp = g.get('ue_texture_pool', '0')   # Unreal's r.Streaming.PoolSize in MB, raised to this on the Mac (hle_uecvar.c; DM_UE_TEXTURE_POOL overrides, and turns it on for iOS): 0 = the game's own pool
     if not utp.isdigit(): sys.exit(f"{g.id}: ue_texture_pool must be megabytes (0 = the game's own pool): {utp}")
     ufc = g.get('ue_fps_cvar', 't.MaxFPS')   # the Unreal console variable the host writes fps_target into (hle_fpslock.c; found by name by the rewriter, ue_cvar.py NAMES): a game's own frame limit its settings apply to t.MaxFPS

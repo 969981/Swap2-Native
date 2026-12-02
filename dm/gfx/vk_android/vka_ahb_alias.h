@@ -7,6 +7,11 @@
 // Nothing is assumed of the driver: the probe makes one such buffer, checks the two maps against each other and mprotect on the alias, then has the GPU copy from it and into
 // it several times (a GPU that does not see the CPU's writes at once, or a CPU that reads a stale line after the GPU wrote, fails here and the path stays off).
 // DM_VK_AHB_ALIAS=0: off. The probe's sentence is in the log and in the readiness facts (memory.ahbAliasProbe)
+// The CPU usage: CPU_*_OFTEN first, then CPU_*_RARELY. Arm's own Mali driver on MediaTek phones (r49p1: Mali-G720, Immortalis-G925; GitHub issues #11, #12, #3) failed
+// the GPU half of the probe with OFTEN: the GPU read the alias's first 64 bytes as written and the rest stale, which is the CPU's write-back cache with no coherence to the
+// GPU (the dma-buf of a buffer the CPU uses often is mapped cached; the host never brackets its writes with DMA_BUF_IOCTL_SYNC, the guest writes any time). With RARELY
+// gralloc may give a buffer mapped without the CPU's cache, which the GPU sees as written; the CPU then reads it slowly. The usage that passed is the pools' (V.ahb_cpu).
+// DM_VK_AHB_CPU=often / rarely (restart) tries that one only
 #pragma once
 #include <android/hardware_buffer.h>
 #include <errno.h>
@@ -55,9 +60,9 @@ static int vka_ahb_handle_fds(AHardwareBuffer *b, int *fds, int max) {
 }
 // The descriptor of the buffer's data (owned by the caller), -1 with the reason in why. The buffer's lock gives the address gralloc maps it at: the data descriptor is
 // the one whose own shared map shows a mark written there, and shows it change
-static int vka_ahb_data_fd(AHardwareBuffer *b, size_t n, char *why, size_t whyn) {
+static int vka_ahb_data_fd(AHardwareBuffer *b, size_t n, uint64_t cpu, char *why, size_t whyn) {
     void *lk = NULL; int fds[16], nf, hit = -1;
-    if (AHardwareBuffer_lock(b, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &lk) || !lk) { snprintf(why, whyn, "the buffer could not be locked"); return -1; }
+    if (AHardwareBuffer_lock(b, cpu, -1, NULL, &lk) || !lk) { snprintf(why, whyn, "the buffer could not be locked"); return -1; }
     volatile uint64_t *m0 = lk, *m1 = (volatile uint64_t *)((char *)lk + n - 8);
     uint64_t a = 0x5eed1234abcd0000ull ^ (uint64_t)(uintptr_t)lk ^ (uint64_t)n, c = ~a;
     *m0 = a; *m1 = c;
@@ -78,10 +83,15 @@ static int vka_ahb_data_fd(AHardwareBuffer *b, size_t n, char *why, size_t whyn)
     return hit < 0 ? -1 : fds[hit];
 }
 
-// One buffer of n bytes: its VkBuffer and memory (the guest usage, vka_fd_alias.h vka_guest_usage), the data descriptor and the host's own map of it (not the driver's:
-// the memory is never mapped through Vulkan, so the caller unmaps `mapped` with munmap). The reference on the buffer is dropped once the driver has imported it
+// The two CPU usages the probe tries, in order (the header's comment)
+#define VKA_AHB_CPU_OFTEN (AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN)
+#define VKA_AHB_CPU_RARELY (AHARDWAREBUFFER_USAGE_CPU_READ_RARELY | AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY)
+static const char *vka_ahb_cpu_name(uint64_t cpu) { return cpu == VKA_AHB_CPU_RARELY ? "CPU use rarely" : "CPU use often"; }
+// One buffer of n bytes with the CPU usage cpu (VKA_AHB_CPU_*): its VkBuffer and memory (the guest usage, vka_fd_alias.h vka_guest_usage), the data descriptor and the
+// host's own map of it (not the driver's: the memory is never mapped through Vulkan, so the caller unmaps `mapped` with munmap). The reference on the buffer is dropped
+// once the driver has imported it
 static VkResult vka_ahb_create(const vka_ahb_fns *f, PFN_vkGetPhysicalDeviceExternalBufferProperties ext_props, VkPhysicalDevice pd, VkDevice dev,
-                               VkDeviceSize n, int bda, vka_fd_memory *out, char *why, size_t whyn) {
+                               VkDeviceSize n, int bda, uint64_t cpu, vka_fd_memory *out, char *why, size_t whyn) {
     *out = (vka_fd_memory){.fd = -1}; why[0] = 0;
     if (!n || n > 0x7fffffffu) { snprintf(why, whyn, "a size no BLOB buffer has (%llu bytes)", (unsigned long long)n); return VK_ERROR_OUT_OF_DEVICE_MEMORY; }
     const VkExternalMemoryHandleTypeFlagBits ht = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
@@ -94,11 +104,11 @@ static VkResult vka_ahb_create(const vka_ahb_fns *f, PFN_vkGetPhysicalDeviceExte
             return VK_ERROR_FEATURE_NOT_PRESENT; }
     }
     AHardwareBuffer_Desc d = {.width = (uint32_t)n, .height = 1, .layers = 1, .format = AHARDWAREBUFFER_FORMAT_BLOB,
-                              .usage = AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN};
+                              .usage = AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER | cpu};
     AHardwareBuffer *b = NULL; int ar = AHardwareBuffer_allocate(&d, &b);
     if (ar || !b) { snprintf(why, whyn, "AHardwareBuffer_allocate of %llu bytes failed (%d)", (unsigned long long)n, ar); return VK_ERROR_OUT_OF_DEVICE_MEMORY; }
     VkResult r = VK_ERROR_INITIALIZATION_FAILED;
-    if ((out->fd = vka_ahb_data_fd(b, (size_t)n, why, whyn)) < 0) goto fail;
+    if ((out->fd = vka_ahb_data_fd(b, (size_t)n, cpu, why, whyn)) < 0) goto fail;
     VkExternalMemoryBufferCreateInfo ei = {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, .handleTypes = ht};
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &ei, .size = n, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     if ((r = f->create_buffer(dev, &bi, NULL, &out->buf))) { snprintf(why, whyn, "vkCreateBuffer for a hardware buffer failed (%d)", r); goto fail; }
@@ -131,14 +141,14 @@ static void vka_ahb_destroy(const vka_ahb_fns *f, VkDevice dev, vka_fd_memory *m
     *m = (vka_fd_memory){.fd = -1};
 }
 
-// The probe: 1 when a buffer made as above is a true alias (the fixed map and the first map show each other's writes, a page takes mprotect) and the GPU and the CPU
-// see each other's writes at once, four rounds each way through a plain host-visible buffer on queue family qf. why: the sentence for the log and the readiness facts
-static int vka_ahb_probe(PFN_vkGetDeviceProcAddr gdpa, PFN_vkGetPhysicalDeviceExternalBufferProperties ext_props, VkPhysicalDevice pd, VkDevice dev,
-                         const VkPhysicalDeviceMemoryProperties *mp, uint32_t qf, int bda, char *why, size_t whyn) {
+// One try of the probe with the CPU usage cpu: 1 when a buffer made as above is a true alias (the fixed map and the first map show each other's writes, a page takes
+// mprotect) and the GPU and the CPU see each other's writes at once, four rounds each way through a plain host-visible buffer on queue family qf. why: the sentence
+static int vka_ahb_probe1(const vka_ahb_fns *fp, PFN_vkGetPhysicalDeviceExternalBufferProperties ext_props, VkPhysicalDevice pd, VkDevice dev,
+                          const VkPhysicalDeviceMemoryProperties *mp, uint32_t qf, int bda, uint64_t cpu, char *why, size_t whyn) {
     enum { N = 65536, W = N / 4 };
-    vka_ahb_fns f; if (!vka_ahb_load(gdpa, dev, &f)) { snprintf(why, whyn, "a device call is missing"); return 0; }
+    vka_ahb_fns f = *fp;
     vka_fd_memory m; char cw[200];
-    if (vka_ahb_create(&f, ext_props, pd, dev, N, bda, &m, cw, sizeof cw)) { snprintf(why, whyn, "%s", cw); return 0; }
+    if (vka_ahb_create(&f, ext_props, pd, dev, N, bda, cpu, &m, cw, sizeof cw)) { snprintf(why, whyn, "%s", cw); return 0; }
     int ok = 0; void *at = mmap(NULL, N, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), *a = MAP_FAILED;
     VkBuffer pb = VK_NULL_HANDLE; VkDeviceMemory pm = VK_NULL_HANDLE; VkCommandPool pool = VK_NULL_HANDLE; void *pp = NULL;
     if (at == MAP_FAILED) { snprintf(why, whyn, "alias reservation failed (errno %d)", errno); goto done; }
@@ -187,4 +197,25 @@ done:
     if (a != MAP_FAILED) munmap(a, N); else if (at != MAP_FAILED) munmap(at, N);
     vka_ahb_destroy(&f, dev, &m, N);
     return ok;
+}
+// The probe: the CPU usages in turn (DM_VK_AHB_CPU names one), the first that passes in *cpu (0 when none). why: the sentence for the log and the readiness facts
+static int vka_ahb_probe(PFN_vkGetDeviceProcAddr gdpa, PFN_vkGetPhysicalDeviceExternalBufferProperties ext_props, VkPhysicalDevice pd, VkDevice dev,
+                         const VkPhysicalDeviceMemoryProperties *mp, uint32_t qf, int bda, uint64_t *cpu, char *why, size_t whyn) {
+    *cpu = 0;
+    vka_ahb_fns f; if (!vka_ahb_load(gdpa, dev, &f)) { snprintf(why, whyn, "a device call is missing"); return 0; }
+    const char *e = getenv("DM_VK_AHB_CPU");
+    uint64_t tries[2] = {VKA_AHB_CPU_OFTEN, VKA_AHB_CPU_RARELY}; int nt = 2;
+    if (e && !strcmp(e, "often")) nt = 1;
+    else if (e && !strcmp(e, "rarely")) { tries[0] = VKA_AHB_CPU_RARELY; nt = 1; }
+    char w[2][240]; size_t q = 0; why[0] = 0;
+    for (int t = 0; t < nt; t++) {
+        if (vka_ahb_probe1(&f, ext_props, pd, dev, mp, qf, bda, tries[t], w[t], sizeof w[t])) {
+            *cpu = tries[t];
+            snprintf(why, whyn, "%s (%s%s%s)", w[t], vka_ahb_cpu_name(tries[t]), t ? "; with CPU use often: " : "", t ? w[0] : "");
+            return 1;
+        }
+        q += (size_t)snprintf(why + q, q < whyn ? whyn - q : 0, "%s%s: %s", t ? "; " : "", vka_ahb_cpu_name(tries[t]), w[t]);
+        if (q >= whyn) break;
+    }
+    return 0;
 }

@@ -1,0 +1,1218 @@
+{
+  "schema": "swap2-touch-design-proposal-v1",
+  "status": "visual_proposal_not_integrated",
+  "reference_size": [
+    2000,
+    1000
+  ],
+  "coordinate_system": "normalized centers within safe landscape viewport; pixel half extents in reference size",
+  "positions_are": "implementation starting positions; concept images are not pixel-aligned atlases",
+  "minimum_touch_target_dp": 48,
+  "profiles": [
+    {
+      "id": "splatoon-raiders",
+      "name": "Splatoon Raiders",
+      "title_id": "0400380020056000",
+      "palette": [
+        "#15171B",
+        "#B5E000",
+        "#7026BA",
+        "#F4F4F2"
+      ],
+      "preview": "splatoon-raiders-layout-v1.png",
+      "semantic_actions": "unverified; guest Nintendo button labels only",
+      "controls": [
+        {
+          "id": "move",
+          "kind": "stick",
+          "stick": 0,
+          "center": [
+            0.105,
+            0.74
+          ],
+          "half_extent_reference_px": [
+            110,
+            110
+          ]
+        },
+        {
+          "id": "camera",
+          "kind": "stick",
+          "stick": 1,
+          "center": [
+            0.68,
+            0.78
+          ],
+          "half_extent_reference_px": [
+            96,
+            96
+          ]
+        },
+        {
+          "id": "directions",
+          "kind": "dpad",
+          "center": [
+            0.245,
+            0.535
+          ],
+          "half_extent_reference_px": [
+            75,
+            100
+          ],
+          "guest_masks": {
+            "left": 4096,
+            "up": 8192,
+            "right": 16384,
+            "down": 32768
+          }
+        },
+        {
+          "id": "face_a",
+          "kind": "button",
+          "label": "A",
+          "guest_mask": 1,
+          "center": [
+            0.93,
+            0.64
+          ],
+          "half_extent_reference_px": [
+            62,
+            62
+          ]
+        },
+        {
+          "id": "face_b",
+          "kind": "button",
+          "label": "B",
+          "guest_mask": 2,
+          "center": [
+            0.865,
+            0.79
+          ],
+          "half_extent_reference_px": [
+            58,
+            58
+          ]
+        },
+        {
+          "id": "face_x",
+          "kind": "button",
+          "label": "X",
+          "guest_mask": 4,
+          "center": [
+            0.865,
+            0.49
+          ],
+          "half_extent_reference_px": [
+            55,
+            55
+          ]
+        },
+        {
+          "id": "face_y",
+          "kind": "button",
+          "label": "Y",
+          "guest_mask": 8,
+          "center": [
+            0.8,
+            0.64
+          ],
+          "half_extent_reference_px": [
+            55,
+            55
+          ]
+        },
+        {
+          "id": "left_click",
+          "kind": "button",
+          "label": "L3",
+          "guest_mask": 16,
+          "center": [
+            0.235,
+            0.86
+          ],
+          "half_extent_reference_px": [
+            62,
+            35
+          ]
+        },
+        {
+          "id": "right_click",
+          "kind": "button",
+          "label": "R3",
+          "guest_mask": 32,
+          "center": [
+            0.77,
+            0.86
+          ],
+          "half_extent_reference_px": [
+            62,
+            35
+          ]
+        },
+        {
+          "id": "shoulder_left",
+          "kind": "button",
+          "label": "L",
+          "guest_mask": 64,
+          "center": [
+            0.105,
+            0.18
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "shoulder_right",
+          "kind": "button",
+          "label": "R",
+          "guest_mask": 128,
+          "center": [
+            0.895,
+            0.18
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "trigger_left",
+          "kind": "button",
+          "label": "ZL",
+          "guest_mask": 256,
+          "center": [
+            0.105,
+            0.32
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "trigger_right",
+          "kind": "button",
+          "label": "ZR",
+          "guest_mask": 512,
+          "center": [
+            0.895,
+            0.32
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "plus",
+          "kind": "button",
+          "label": "+",
+          "guest_mask": 1024,
+          "center": [
+            0.64,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            54,
+            32
+          ]
+        },
+        {
+          "id": "minus",
+          "kind": "button",
+          "label": "−",
+          "guest_mask": 2048,
+          "center": [
+            0.36,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            54,
+            32
+          ]
+        },
+        {
+          "id": "settings",
+          "kind": "app",
+          "host_input": false,
+          "label": "Settings",
+          "center": [
+            0.955,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            34,
+            34
+          ]
+        }
+      ]
+    },
+    {
+      "id": "star-fox",
+      "name": "Star Fox",
+      "title_id": "0400E88025B1A000",
+      "palette": [
+        "#111B29",
+        "#A9DFFF",
+        "#D89A31",
+        "#C1CAD7"
+      ],
+      "preview": "star-fox-layout-v1.png",
+      "semantic_actions": "unverified; guest Nintendo button labels only",
+      "controls": [
+        {
+          "id": "move",
+          "kind": "stick",
+          "stick": 0,
+          "center": [
+            0.105,
+            0.74
+          ],
+          "half_extent_reference_px": [
+            110,
+            110
+          ]
+        },
+        {
+          "id": "camera",
+          "kind": "stick",
+          "stick": 1,
+          "center": [
+            0.68,
+            0.78
+          ],
+          "half_extent_reference_px": [
+            82,
+            82
+          ]
+        },
+        {
+          "id": "directions",
+          "kind": "dpad",
+          "center": [
+            0.245,
+            0.535
+          ],
+          "half_extent_reference_px": [
+            75,
+            100
+          ],
+          "guest_masks": {
+            "left": 4096,
+            "up": 8192,
+            "right": 16384,
+            "down": 32768
+          }
+        },
+        {
+          "id": "face_a",
+          "kind": "button",
+          "label": "A",
+          "guest_mask": 1,
+          "center": [
+            0.93,
+            0.64
+          ],
+          "half_extent_reference_px": [
+            62,
+            62
+          ]
+        },
+        {
+          "id": "face_b",
+          "kind": "button",
+          "label": "B",
+          "guest_mask": 2,
+          "center": [
+            0.865,
+            0.79
+          ],
+          "half_extent_reference_px": [
+            58,
+            58
+          ]
+        },
+        {
+          "id": "face_x",
+          "kind": "button",
+          "label": "X",
+          "guest_mask": 4,
+          "center": [
+            0.865,
+            0.49
+          ],
+          "half_extent_reference_px": [
+            55,
+            55
+          ]
+        },
+        {
+          "id": "face_y",
+          "kind": "button",
+          "label": "Y",
+          "guest_mask": 8,
+          "center": [
+            0.8,
+            0.64
+          ],
+          "half_extent_reference_px": [
+            55,
+            55
+          ]
+        },
+        {
+          "id": "left_click",
+          "kind": "button",
+          "label": "L3",
+          "guest_mask": 16,
+          "center": [
+            0.235,
+            0.86
+          ],
+          "half_extent_reference_px": [
+            62,
+            35
+          ]
+        },
+        {
+          "id": "right_click",
+          "kind": "button",
+          "label": "R3",
+          "guest_mask": 32,
+          "center": [
+            0.77,
+            0.86
+          ],
+          "half_extent_reference_px": [
+            62,
+            35
+          ]
+        },
+        {
+          "id": "shoulder_left",
+          "kind": "button",
+          "label": "L",
+          "guest_mask": 64,
+          "center": [
+            0.105,
+            0.18
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "shoulder_right",
+          "kind": "button",
+          "label": "R",
+          "guest_mask": 128,
+          "center": [
+            0.895,
+            0.18
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "trigger_left",
+          "kind": "button",
+          "label": "ZL",
+          "guest_mask": 256,
+          "center": [
+            0.105,
+            0.32
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "trigger_right",
+          "kind": "button",
+          "label": "ZR",
+          "guest_mask": 512,
+          "center": [
+            0.895,
+            0.32
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "plus",
+          "kind": "button",
+          "label": "+",
+          "guest_mask": 1024,
+          "center": [
+            0.64,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            54,
+            32
+          ]
+        },
+        {
+          "id": "minus",
+          "kind": "button",
+          "label": "−",
+          "guest_mask": 2048,
+          "center": [
+            0.36,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            54,
+            32
+          ]
+        },
+        {
+          "id": "settings",
+          "kind": "app",
+          "host_input": false,
+          "label": "Settings",
+          "center": [
+            0.955,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            34,
+            34
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fire-emblem-fortunes-weave",
+      "name": "Fire Emblem Fortune's Weave",
+      "title_id": "04007EF01F8AE000",
+      "palette": [
+        "#181D2A",
+        "#C4A260",
+        "#F4E8CD",
+        "#7D3548"
+      ],
+      "preview": "fire-emblem-fortunes-weave-layout-v1.png",
+      "semantic_actions": "unverified; guest Nintendo button labels only",
+      "controls": [
+        {
+          "id": "move",
+          "kind": "stick",
+          "stick": 0,
+          "center": [
+            0.105,
+            0.74
+          ],
+          "half_extent_reference_px": [
+            110,
+            110
+          ]
+        },
+        {
+          "id": "camera",
+          "kind": "stick",
+          "stick": 1,
+          "center": [
+            0.68,
+            0.78
+          ],
+          "half_extent_reference_px": [
+            82,
+            82
+          ]
+        },
+        {
+          "id": "directions",
+          "kind": "dpad",
+          "center": [
+            0.245,
+            0.535
+          ],
+          "half_extent_reference_px": [
+            90,
+            110
+          ],
+          "guest_masks": {
+            "left": 4096,
+            "up": 8192,
+            "right": 16384,
+            "down": 32768
+          }
+        },
+        {
+          "id": "face_a",
+          "kind": "button",
+          "label": "A",
+          "guest_mask": 1,
+          "center": [
+            0.93,
+            0.64
+          ],
+          "half_extent_reference_px": [
+            62,
+            62
+          ]
+        },
+        {
+          "id": "face_b",
+          "kind": "button",
+          "label": "B",
+          "guest_mask": 2,
+          "center": [
+            0.865,
+            0.79
+          ],
+          "half_extent_reference_px": [
+            58,
+            58
+          ]
+        },
+        {
+          "id": "face_x",
+          "kind": "button",
+          "label": "X",
+          "guest_mask": 4,
+          "center": [
+            0.865,
+            0.49
+          ],
+          "half_extent_reference_px": [
+            55,
+            55
+          ]
+        },
+        {
+          "id": "face_y",
+          "kind": "button",
+          "label": "Y",
+          "guest_mask": 8,
+          "center": [
+            0.8,
+            0.64
+          ],
+          "half_extent_reference_px": [
+            55,
+            55
+          ]
+        },
+        {
+          "id": "left_click",
+          "kind": "button",
+          "label": "L3",
+          "guest_mask": 16,
+          "center": [
+            0.235,
+            0.86
+          ],
+          "half_extent_reference_px": [
+            62,
+            35
+          ]
+        },
+        {
+          "id": "right_click",
+          "kind": "button",
+          "label": "R3",
+          "guest_mask": 32,
+          "center": [
+            0.77,
+            0.86
+          ],
+          "half_extent_reference_px": [
+            62,
+            35
+          ]
+        },
+        {
+          "id": "shoulder_left",
+          "kind": "button",
+          "label": "L",
+          "guest_mask": 64,
+          "center": [
+            0.105,
+            0.18
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "shoulder_right",
+          "kind": "button",
+          "label": "R",
+          "guest_mask": 128,
+          "center": [
+            0.895,
+            0.18
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "trigger_left",
+          "kind": "button",
+          "label": "ZL",
+          "guest_mask": 256,
+          "center": [
+            0.105,
+            0.32
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "trigger_right",
+          "kind": "button",
+          "label": "ZR",
+          "guest_mask": 512,
+          "center": [
+            0.895,
+            0.32
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "plus",
+          "kind": "button",
+          "label": "+",
+          "guest_mask": 1024,
+          "center": [
+            0.64,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            54,
+            32
+          ]
+        },
+        {
+          "id": "minus",
+          "kind": "button",
+          "label": "−",
+          "guest_mask": 2048,
+          "center": [
+            0.36,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            54,
+            32
+          ]
+        },
+        {
+          "id": "settings",
+          "kind": "app",
+          "host_input": false,
+          "label": "Settings",
+          "center": [
+            0.955,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            34,
+            34
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mario-tennis-fever",
+      "name": "Mario Tennis Fever",
+      "title_id": "0400D4201C6EA000",
+      "palette": [
+        "#15251E",
+        "#C4DF16",
+        "#EF444A",
+        "#249FDD"
+      ],
+      "preview": "mario-tennis-fever-layout-v1.png",
+      "semantic_actions": "unverified; guest Nintendo button labels only",
+      "controls": [
+        {
+          "id": "move",
+          "kind": "stick",
+          "stick": 0,
+          "center": [
+            0.105,
+            0.74
+          ],
+          "half_extent_reference_px": [
+            110,
+            110
+          ]
+        },
+        {
+          "id": "camera",
+          "kind": "stick",
+          "stick": 1,
+          "center": [
+            0.68,
+            0.78
+          ],
+          "half_extent_reference_px": [
+            82,
+            82
+          ]
+        },
+        {
+          "id": "directions",
+          "kind": "dpad",
+          "center": [
+            0.245,
+            0.535
+          ],
+          "half_extent_reference_px": [
+            75,
+            100
+          ],
+          "guest_masks": {
+            "left": 4096,
+            "up": 8192,
+            "right": 16384,
+            "down": 32768
+          }
+        },
+        {
+          "id": "face_a",
+          "kind": "button",
+          "label": "A",
+          "guest_mask": 1,
+          "center": [
+            0.93,
+            0.64
+          ],
+          "half_extent_reference_px": [
+            68,
+            68
+          ]
+        },
+        {
+          "id": "face_b",
+          "kind": "button",
+          "label": "B",
+          "guest_mask": 2,
+          "center": [
+            0.865,
+            0.79
+          ],
+          "half_extent_reference_px": [
+            64,
+            64
+          ]
+        },
+        {
+          "id": "face_x",
+          "kind": "button",
+          "label": "X",
+          "guest_mask": 4,
+          "center": [
+            0.865,
+            0.49
+          ],
+          "half_extent_reference_px": [
+            55,
+            55
+          ]
+        },
+        {
+          "id": "face_y",
+          "kind": "button",
+          "label": "Y",
+          "guest_mask": 8,
+          "center": [
+            0.8,
+            0.64
+          ],
+          "half_extent_reference_px": [
+            55,
+            55
+          ]
+        },
+        {
+          "id": "left_click",
+          "kind": "button",
+          "label": "L3",
+          "guest_mask": 16,
+          "center": [
+            0.235,
+            0.86
+          ],
+          "half_extent_reference_px": [
+            62,
+            35
+          ]
+        },
+        {
+          "id": "right_click",
+          "kind": "button",
+          "label": "R3",
+          "guest_mask": 32,
+          "center": [
+            0.77,
+            0.86
+          ],
+          "half_extent_reference_px": [
+            62,
+            35
+          ]
+        },
+        {
+          "id": "shoulder_left",
+          "kind": "button",
+          "label": "L",
+          "guest_mask": 64,
+          "center": [
+            0.105,
+            0.18
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "shoulder_right",
+          "kind": "button",
+          "label": "R",
+          "guest_mask": 128,
+          "center": [
+            0.895,
+            0.18
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "trigger_left",
+          "kind": "button",
+          "label": "ZL",
+          "guest_mask": 256,
+          "center": [
+            0.105,
+            0.32
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "trigger_right",
+          "kind": "button",
+          "label": "ZR",
+          "guest_mask": 512,
+          "center": [
+            0.895,
+            0.32
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "plus",
+          "kind": "button",
+          "label": "+",
+          "guest_mask": 1024,
+          "center": [
+            0.64,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            54,
+            32
+          ]
+        },
+        {
+          "id": "minus",
+          "kind": "button",
+          "label": "−",
+          "guest_mask": 2048,
+          "center": [
+            0.36,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            54,
+            32
+          ]
+        },
+        {
+          "id": "settings",
+          "kind": "app",
+          "host_input": false,
+          "label": "Settings",
+          "center": [
+            0.955,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            34,
+            34
+          ]
+        }
+      ]
+    },
+    {
+      "id": "yoshi-mysterious-book",
+      "name": "Yoshi and the Mysterious Book",
+      "title_id": "0400245021D2C000",
+      "palette": [
+        "#1B211E",
+        "#A9C76D",
+        "#F5E9CA",
+        "#F49A73"
+      ],
+      "preview": "yoshi-mysterious-book-layout-v1.png",
+      "semantic_actions": "unverified; guest Nintendo button labels only",
+      "controls": [
+        {
+          "id": "move",
+          "kind": "stick",
+          "stick": 0,
+          "center": [
+            0.105,
+            0.74
+          ],
+          "half_extent_reference_px": [
+            110,
+            110
+          ]
+        },
+        {
+          "id": "camera",
+          "kind": "stick",
+          "stick": 1,
+          "center": [
+            0.68,
+            0.78
+          ],
+          "half_extent_reference_px": [
+            82,
+            82
+          ]
+        },
+        {
+          "id": "directions",
+          "kind": "dpad",
+          "center": [
+            0.245,
+            0.535
+          ],
+          "half_extent_reference_px": [
+            75,
+            100
+          ],
+          "guest_masks": {
+            "left": 4096,
+            "up": 8192,
+            "right": 16384,
+            "down": 32768
+          }
+        },
+        {
+          "id": "face_a",
+          "kind": "button",
+          "label": "A",
+          "guest_mask": 1,
+          "center": [
+            0.93,
+            0.64
+          ],
+          "half_extent_reference_px": [
+            70,
+            70
+          ]
+        },
+        {
+          "id": "face_b",
+          "kind": "button",
+          "label": "B",
+          "guest_mask": 2,
+          "center": [
+            0.865,
+            0.79
+          ],
+          "half_extent_reference_px": [
+            58,
+            58
+          ]
+        },
+        {
+          "id": "face_x",
+          "kind": "button",
+          "label": "X",
+          "guest_mask": 4,
+          "center": [
+            0.865,
+            0.49
+          ],
+          "half_extent_reference_px": [
+            55,
+            55
+          ]
+        },
+        {
+          "id": "face_y",
+          "kind": "button",
+          "label": "Y",
+          "guest_mask": 8,
+          "center": [
+            0.8,
+            0.64
+          ],
+          "half_extent_reference_px": [
+            55,
+            55
+          ]
+        },
+        {
+          "id": "left_click",
+          "kind": "button",
+          "label": "L3",
+          "guest_mask": 16,
+          "center": [
+            0.235,
+            0.86
+          ],
+          "half_extent_reference_px": [
+            62,
+            35
+          ]
+        },
+        {
+          "id": "right_click",
+          "kind": "button",
+          "label": "R3",
+          "guest_mask": 32,
+          "center": [
+            0.77,
+            0.86
+          ],
+          "half_extent_reference_px": [
+            62,
+            35
+          ]
+        },
+        {
+          "id": "shoulder_left",
+          "kind": "button",
+          "label": "L",
+          "guest_mask": 64,
+          "center": [
+            0.105,
+            0.18
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "shoulder_right",
+          "kind": "button",
+          "label": "R",
+          "guest_mask": 128,
+          "center": [
+            0.895,
+            0.18
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "trigger_left",
+          "kind": "button",
+          "label": "ZL",
+          "guest_mask": 256,
+          "center": [
+            0.105,
+            0.32
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "trigger_right",
+          "kind": "button",
+          "label": "ZR",
+          "guest_mask": 512,
+          "center": [
+            0.895,
+            0.32
+          ],
+          "half_extent_reference_px": [
+            130,
+            48
+          ]
+        },
+        {
+          "id": "plus",
+          "kind": "button",
+          "label": "+",
+          "guest_mask": 1024,
+          "center": [
+            0.64,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            54,
+            32
+          ]
+        },
+        {
+          "id": "minus",
+          "kind": "button",
+          "label": "−",
+          "guest_mask": 2048,
+          "center": [
+            0.36,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            54,
+            32
+          ]
+        },
+        {
+          "id": "settings",
+          "kind": "app",
+          "host_input": false,
+          "label": "Settings",
+          "center": [
+            0.955,
+            0.075
+          ],
+          "half_extent_reference_px": [
+            34,
+            34
+          ]
+        }
+      ]
+    }
+  ]
+}

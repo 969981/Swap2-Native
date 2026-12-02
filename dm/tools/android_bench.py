@@ -118,7 +118,8 @@ def run_one(a, label, env, n, out):
         at(a.start + off); sh(a, f"echo '{line}' >> {files}/ctl.txt", check=False)
     at(a.start + a.secs); t1, m1 = thermal(a), mem_available(a)
     alive = bool(sh(a, f'pidof {a.package}:game', check=False).strip())
-    shot = adb_bytes(a, 'exec-out', 'screencap -p', check=False)
+    locked = 'GameActivity' not in sh(a, 'dumpsys window | grep mCurrentFocus', check=False)   # (only the game: a lock or home screen shows its owner's things)
+    shot = adb_bytes(a, 'exec-out', 'screencap -p', check=False) if alive and not locked else b''
     if alive and a.drain > 0:   # HOME first: the activity's pause drains the replay (mtl_drain), which saves the pipeline cache and its prewarm keys; a bare force-stop
         sh(a, 'input keyevent KEYCODE_HOME', check=False); time.sleep(a.drain)   # lost every pipeline made since the last timed save (vka_pso_save: at most every 120 s, deferred while compiling)
     sh(a, f'am force-stop {a.package}')

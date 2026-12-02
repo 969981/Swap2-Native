@@ -1,11 +1,13 @@
 // The texture cache's size and eviction policy (vka_tex.c vka_tex_prune_locked), free of Vulkan so the Mac's unit test (dm/host/tests/t_android_texlimit.c) can check it.
 // The limit is the most image memory the device can hold without pushing the game or the system out of RAM, measured, not guessed: the images' own bytes plus what the
 // process could still allocate (the smaller of Android's MemAvailable less a reserve and the image heap's budget, VK_EXT_memory_budget, less what else uses that heap), never
-// under a floor, and no more than the images it holds while the system stalls on memory (vktl_pressure_limit). DM_VK_IMG_LIMIT_MB, when set, replaces it. Eviction is least recently used first and never takes an image used in the current or the previous frame: when
+// under a floor, and no more than the images it holds while the system stalls on memory (vktl_pressure_limit). DM_VK_IMG_LIMIT_MB, when set, replaces it. Eviction is least recently used first and
+// takes only an image unused for VKTL_IDLE_FRAMES (2 under hard memory pressure), and stops for a while when evicted images keep being made again (vktl_churn): when
 // everything over the limit is in use the cache stays over it (a working set larger than the limit would otherwise be uploaded again every frame: the thrash
 // docs/reference/memory.md "Texture cache thrash" describes)
 #ifndef VKA_TEXLIMIT_H
 #define VKA_TEXLIMIT_H
+#include <stddef.h>
 #include <stdint.h>
 
 #define VKTL_MIB (1ull << 20)
@@ -79,12 +81,79 @@ static inline uint64_t vktl_limit(const vktl_in *in) {
 // Prune down to this once over the limit (a margin, so one new image does not start another prune)
 static inline uint64_t vktl_target(uint64_t limit) { return limit - limit / 16; }
 
-// Whether an image may be evicted now: not held from outside the recording thread, not a playing video's, its last submission done, unused for VKTL_KEEP_FRAMES frames
-// (VKTL_GPU_FRAMES when its content is the GPU's). last_frame 0 = never used (kept: it was just made)
-static inline int vktl_evictable(uint64_t cur_frame, uint64_t last_frame, int holds, int gpu_owned, int video_playing, int fence_pending) {
+// Whether an image may be evicted now: not held from outside the recording thread, not a playing video's, its last submission done, unused for min_age frames
+// (VKTL_GPU_FRAMES when its content is the GPU's, if longer). last_frame 0 = never used (kept: it was just made)
+static inline int vktl_evictable_age(uint64_t cur_frame, uint64_t last_frame, int holds, int gpu_owned, int video_playing, int fence_pending, uint64_t min_age) {
     if (holds || video_playing || fence_pending || !last_frame || cur_frame <= last_frame) return 0;
-    return cur_frame - last_frame >= (uint64_t)(gpu_owned ? VKTL_GPU_FRAMES : VKTL_KEEP_FRAMES);
+    if (gpu_owned && min_age < VKTL_GPU_FRAMES) min_age = VKTL_GPU_FRAMES;
+    return cur_frame - last_frame >= min_age;
 }
+static inline int vktl_evictable(uint64_t cur_frame, uint64_t last_frame, int holds, int gpu_owned, int video_playing, int fence_pending) {
+    return vktl_evictable_age(cur_frame, last_frame, holds, gpu_owned, video_playing, fence_pending, VKTL_KEEP_FRAMES);
+}
+
+// The idle age and the churn guard (the idea of DroidPlay Core 5dd44f1a, img_evict.h, MIT: clean images go only after 60 presents without a lookup, and a count of the
+// evicted ones made again; written anew for this cache). An image unused for 2 frames was a candidate, so a working set over the limit whose images come back every few
+// frames was evicted and made again over and over: Ocarina of Time on a POCO F7 Ultra in Castle Town under a 1280 MiB ceiling (the scene holds 2.2 GiB, 1.5 GiB of it
+// GPU-written and never evicted) pruned 1,651 times and ran at about 12 fps against 14.5 without the ceiling, the replay threads busy some 170 ms a frame
+// (docs/reference/memory.md "Image cache churn under a limit below the working set"). Now:
+// - an image may go only after VKTL_IDLE_FRAMES frames unused, unless memory pressure (PSI, or the major faults that stand in for it) is past VKTL_PSI_SHRINK: then the
+//   system stalls on memory now, and the old 2 frames hold (at 0.1-0.5 fps of a swap thrash 60 frames would be minutes);
+// - an evicted image's storage and shape are remembered (vktl_recent, direct-mapped: a lost entry only undercounts); one made again within VKTL_REMAKE_FRAMES of its eviction
+//   counts as remade (it was still in use);
+// - VKTL_CHURN_MIN remakes or more in a window of VKTL_CHURN_WINDOW frames, and at least a quarter of that window's and the previous one's evictions, are churn: the cache
+//   stops evicting for VKTL_CHURN_HOLD frames (it stays over its limit, the limit in effect rising to what it holds) unless memory pressure reaches VKTL_PSI_HOLD or RAM
+//   runs short (vktl_ram_short), which still evict: what is measured outranks the limit's margin and the low-RAM ceiling (vka_lowram.h). It may start again after the hold
+enum { VKTL_IDLE_FRAMES = 60, VKTL_REMAKE_FRAMES = 600, VKTL_CHURN_WINDOW = 120, VKTL_CHURN_MIN = 32, VKTL_CHURN_HOLD = 1800, VKTL_FUTILE_IDLE = 300 };
+static inline uint64_t vktl_min_idle(double psi_some10, uint64_t idle) { return psi_some10 >= VKTL_PSI_SHRINK ? VKTL_KEEP_FRAMES : idle; }
+// Futile eviction under pressure: three quarters or more of what goes is made again soon after (vktl_churn), so eviction frees nothing that stays free, and it makes the
+// pressure it answers: each remade image is read again from the game's memory, which is swapped out (a major fault a page), and those faults are what vktl_fault_psi
+// counts. Ocarina of Time walked through Hyrule Field on a POCO F7 Ultra (16 GiB, 891.14, 5.8 GiB of the game swapped): 33,864 images evicted in 190 s, 31,853 of them
+// made again, 2 million major faults, 4-6 fps (docs/reference/memory.md "Image cache eviction that feeds the pressure it answers"). While it lasts the idle age is at
+// least VKTL_FUTILE_IDLE whatever the pressure: what the scene uses stays, what it left still goes
+static inline uint64_t vktl_min_idle_futile(double psi_some10, uint64_t idle, int futile) {
+    uint64_t a = vktl_min_idle(psi_some10, idle);
+    return futile && a < VKTL_FUTILE_IDLE ? VKTL_FUTILE_IDLE : a;
+}
+typedef struct { uint64_t win0, hold_until, futile_until; uint32_t ev, ev_prev, re, re_prev; uint64_t n_ev, n_re, n_holds, n_futile; } vktl_churn;   // n_*: cumulative
+static inline int vktl_churn_futile(const vktl_churn *c, uint64_t frame) { return frame < c->futile_until; }
+static inline void vktl_churn_roll(vktl_churn *c, uint64_t frame) {
+    if (frame < c->win0 + VKTL_CHURN_WINDOW) return;
+    int next = frame < c->win0 + 2 * VKTL_CHURN_WINDOW;
+    c->ev_prev = next ? c->ev : 0; c->re_prev = next ? c->re : 0; c->ev = c->re = 0; c->win0 = frame;
+}
+static inline void vktl_churn_evicted(vktl_churn *c, uint64_t frame, uint32_t n) { vktl_churn_roll(c, frame); c->ev += n; c->n_ev += n; }
+// One evicted image made again: 1 when it starts a hold
+static inline int vktl_churn_remade(vktl_churn *c, uint64_t frame) {
+    vktl_churn_roll(c, frame); c->re++; c->n_re++;
+    if (c->re + c->re_prev >= VKTL_CHURN_MIN && 4ull * ((uint64_t)c->re + c->re_prev) >= 3ull * ((uint64_t)c->ev + c->ev_prev)) { if (frame >= c->futile_until) c->n_futile++; c->futile_until = frame + VKTL_CHURN_HOLD; }
+    if (frame < c->hold_until || c->re < VKTL_CHURN_MIN || 4ull * c->re < (uint64_t)c->ev + c->ev_prev) return 0;
+    c->hold_until = frame + VKTL_CHURN_HOLD; c->n_holds++; return 1;
+}
+// Whether eviction stops now: a hold, memory pressure below the hold mark (psi < 0: not known) and RAM not short (ram_short: MemAvailable under the reserve, or the heap's
+// usage past its budget: vktl_ram_short)
+static inline int vktl_churn_holding(const vktl_churn *c, uint64_t frame, double psi_some10, int ram_short) { return frame < c->hold_until && psi_some10 < VKTL_PSI_HOLD && !ram_short; }
+static inline int vktl_ram_short(const vktl_in *in) {
+    return (in->mem_total && in->mem_avail && in->mem_avail < vktl_reserve(in->mem_total)) || (in->heap_budget && in->heap_usage > in->heap_budget);
+}
+enum { VKTL_RECENT = 4096 };   // a power of two
+typedef struct { uint64_t key[VKTL_RECENT], frame[VKTL_RECENT]; } vktl_recent;
+// An image's key: its storage address and its shape (width, height, depth, levels, format), mixed; never 0 (an empty slot)
+static inline uint64_t vktl_key(uint64_t mem, uint64_t shape) {
+    uint64_t k = mem ^ (shape * 0x9E3779B97F4A7C15ull);
+    k ^= k >> 30; k *= 0xBF58476D1CE4E5B9ull; k ^= k >> 27; k *= 0x94D049BB133111EBull; k ^= k >> 31;
+    return k ? k : 1;
+}
+static inline void vktl_recent_put(vktl_recent *r, uint64_t key, uint64_t frame) { size_t i = (size_t)(key & (VKTL_RECENT - 1)); r->key[i] = key; r->frame[i] = frame; }
+// An image made now: 1 when it was evicted within VKTL_REMAKE_FRAMES (its entry goes either way)
+static inline int vktl_recent_take(vktl_recent *r, uint64_t key, uint64_t frame) {
+    size_t i = (size_t)(key & (VKTL_RECENT - 1));
+    if (r->key[i] != key) return 0;
+    r->key[i] = 0; return frame >= r->frame[i] && frame - r->frame[i] <= VKTL_REMAKE_FRAMES;
+}
+// Whether GPU-written images may go at all (Banana Native #700, MIT; DM_VK_IMG_GPU_AVAIL_MB): MemAvailable under gpu_avail (0: off, or not known: no). Those go last and
+// after VKTL_GPU_FRAMES unused; what is drawn again comes back empty, so it is off without the switch
+static inline int vktl_gpu_gate(uint64_t mem_avail, uint64_t gpu_avail) { return gpu_avail && mem_avail && mem_avail < gpu_avail; }
 // Eviction order: images that can be uploaded again before GPU-only ones, then least recently used first (qsort-style: < 0 = a goes first)
 static inline int vktl_order(int gpu_a, uint64_t last_a, int gpu_b, uint64_t last_b) {
     if (gpu_a != gpu_b) return gpu_a - gpu_b;

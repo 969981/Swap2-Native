@@ -101,6 +101,7 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         appContext = getApplicationContext();
+        ProfileUpdate.start(this);   // the downloaded profiles and shader deltas, in the background (the APK's copies count until one arrives)
         if (saved != null) {
             settingsPage = saved.getBoolean("settings");
             settingsCat = saved.getString("settingsCat");

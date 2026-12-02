@@ -97,13 +97,22 @@ class ShuffleLdsRewrite(unittest.TestCase):
             d = Path(d); m = compile_module(d)
             n = len(ops(m, spv.OP_GROUP_NON_UNIFORM_SHUFFLE)); before = spv.workgroup_bytes(m)
             self.assertEqual(spv.shuffle_lds(m, 32768), 8 * 128)   # two rows of a 128-invocation workgroup
-            self.assertEqual(ops(m, spv.OP_GROUP_NON_UNIFORM_SHUFFLE), [])
+            # the shuffles some lanes may not reach keep the instruction (subgroup_uniform_shuffles): the one under the branch on each lane's a, and movm's two (a
+            # function other than the entry point); the loops' (a constant trip count, one from WorkgroupID) are rewritten
+            kept = ops(m, spv.OP_GROUP_NON_UNIFORM_SHUFFLE)
+            self.assertEqual(len(kept), 3)
+            fn_of, cur = {}, None
+            for x in m.ins:
+                if x[0] & 0xffff == spv.OP_FUNCTION: cur = x[2]
+                fn_of[id(x)] = cur
+            entry = next(x[2] for x in m.ins if x[0] & 0xffff == spv.OP_ENTRY_POINT)
+            self.assertEqual(sum(1 for x in kept if fn_of[id(x)] == entry), 1)
             self.assertEqual(spv.workgroup_bytes(m), before + 8 * 128)
             xs = next(v for v, nm in m.names.items() if nm == 'dm_shuffle_rows')
             stores = [x for x in ops(m, spv.OP_STORE) if any(y[2] == x[1] and y[3] == xs for y in ops(m, spv.OP_ACCESS_CHAIN))]
             loads = [x for x in ops(m, spv.OP_LOAD) if any(y[2] == x[3] and y[3] == xs for y in ops(m, spv.OP_ACCESS_CHAIN))]
-            self.assertEqual(len(loads), n)                  # every shuffle reads once
-            self.assertEqual((n, len(stores)), (14, 9))     # LDSM's four reads of a share one store, MOVM's two of v one, the second read of b its first's
+            self.assertEqual(len(loads), n - 3)              # every rewritten shuffle reads once
+            self.assertEqual((n, len(stores)), (14, 7))     # LDSM's four reads of a share one store, the second read of b its first's
             (d / 'r.spv').write_bytes(m.data())
             r = subprocess.run(['spirv-val', '--target-env', 'vulkan1.3', str(d / 'r.spv')], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -135,6 +144,42 @@ class ShuffleLdsRewrite(unittest.TestCase):
                                                                                                                                          '#extension GL_KHR_shader_subgroup_ballot : require'))
             before = m.data()
             self.assertEqual(spv.shuffle_lds(m, 32768), 0)   # no shuffle
+            self.assertEqual(m.data(), before)
+
+
+    def test_divergent_branches_keep_the_instruction(self):
+        """A shuffle under a branch whose condition may differ between a subgroup's lanes keeps the instruction (a lane that is not there stores nothing for the
+        others to read, and the exchange's subgroup barrier is undefined there: Ocarina of Time's foliage culling, a warp's atomic base broadcast from its first lane
+        under each lane's own test, flickered on Turnip); one under a branch on a uniform value (WorkgroupID, a uniform buffer read at one address) is rewritten"""
+        src = SHADER[:SHADER.index('shared uint other')] + '''layout(set = 0, binding = 2, std140) uniform U { uint limit; } u;
+layout(set = 0, binding = 3, std430) buffer Count { uint n; } cnt;
+void main()
+{
+    uint gid = gl_GlobalInvocationID.x, a = src.w[gid], s = gl_SubgroupInvocationID & ~31u, r = 0u;
+    if (a < u.limit) {   // each lane's own test (the culling)
+        uint base = 0u;
+        if ((gl_SubgroupInvocationID & 31u) == 0u) base = atomicAdd(cnt.n, 32u);
+        r = subgroupShuffle(base, s);   // the warp's base from its first lane
+    }
+    if ((gl_WorkGroupID.x & 1u) == 0u) r ^= subgroupShuffle(a, s | 3u);   // a uniform condition
+    if (u.limit > 7u) r += subgroupShuffle(a, s | 5u);                    // a uniform buffer at one address
+    if ((gl_SubgroupInvocationID & 32u) != 0u) r -= subgroupShuffle(a, s | 1u);   // the lane's half: not uniform across the subgroup
+    dst.w[gid] = r;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); m = compile_module(d, src)
+            self.assertTrue(spv.shuffle_lds(m, 32768))
+            kept = ops(m, spv.OP_GROUP_NON_UNIFORM_SHUFFLE)
+            self.assertEqual(len(kept), 2)   # the culled lane's broadcast and the half's
+            self.assertEqual(len(ops(m, spv.OP_CONTROL_BARRIER)) > 0, True)
+            (d / 'r.spv').write_bytes(m.data())
+            r = subprocess.run(['spirv-val', '--target-env', 'vulkan1.3', str(d / 'r.spv')], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with tempfile.TemporaryDirectory() as d:   # none in uniform control flow: the module is left as it is
+            d = Path(d); m = compile_module(d, src.replace('if ((gl_WorkGroupID.x & 1u) == 0u) r ^=', 'if (a > 9u) r ^=').replace('if (u.limit > 7u) r +=', 'if (a > 8u) r +='))
+            before = m.data()
+            self.assertEqual(spv.shuffle_lds(m, 32768), 0)
             self.assertEqual(m.data(), before)
 
 

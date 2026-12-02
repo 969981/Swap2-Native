@@ -29,12 +29,24 @@ final class Profile {
     String ndsr = "";    // agl's NDSR networks (build.gradle ndsrOf): the FSR stand-in's input encoding (profile ndsr_input: sqrt or linear) when the shader map has them, else ""
     String lowRamPart = "", lowRamImg = "";   // the low-RAM keys (build.gradle lowRamOf): low_ram_place_part_mb / low_ram_img_cache_max_mb, MiB, or "" (the pack's own); the launcher passes them as DM_VK_LOW_RAM_PART_MB / DM_VK_LOW_RAM_IMG_MAX_MB
     String fpsHold = "";   // the frame hold (build.gradle fpsHoldOf): the profile's fps_hold row, "on" / "off", or "" (the pack's own); the launcher passes it as DM_FPS_HOLD
+    String eventGate = "";   // the CPU gates (build.gradle eventGateOf): the profile's event_gate row, "on" / "off", or "" (off); the launcher passes it as DM_VK_EVENT_GATE
+    String imgPark = "", imgSupersede = "";   // the image cache's give-back (build.gradle imgParkOf, imgSupersedeOf): frames, "on" / "off", or "" (the host's default, off); the launcher passes them as DM_VK_IMG_PARK / DM_VK_IMG_SUPERSEDE
     String foliage = "";   // the Ground foliage (build.gradle foliageOf): "<level>=<keys, ','>|…" from foliage_off rows, or "" (not offered)
     String grass = "";   // the Foliage option's grass programs (build.gradle meshKeysOf): the grass_mesh rows' mesh program keys, '+' between them, or ""
     String plants = "";   // and its other vegetation: the plant_mesh rows' keys, or "" (the option is offered when either is set)
     String effects = "";   // the effects Advanced graphics may turn off (build.gradle effectsOf): "<name>:<dispatch|draw>:<keys, ','>|…" from graphics_off rows, or ""
     String release = "";   // the first release date (build.gradle releaseOf): the profile's release row, "YYYY-MM-DD", or "" (none: the library's sort by release date puts it last)
+    String deltaFile = "";   // the downloaded shader delta manifest that counts for this game (ProfileFetch.apply; DMSH_VK_MANIFEST for the shader step), "" for the APK's
     String scene = "";   // the Scene resolution (build.gradle sceneOf): "<scale>/<expected original scales, ','>[/<label>=<scale>|…]" from scene_scale_palette and scene_preset, or "" (not offered)
+
+    /** The launcher's keys of a downloaded game.tsv (ProfileFetch.apply): what the launcher alone reads, never the shader or rewriter inputs, nor ndsr (the shader map's) */
+    void launcherKeys(Profile d) {
+        resolution = d.resolution; scene = d.scene; upscaler = hasNdsr() ? d.upscaler : upscaler; foliage = d.foliage; grass = d.grass; plants = d.plants;
+        effects = d.effects; fpsHold = d.fpsHold; lowRamPart = d.lowRamPart; lowRamImg = d.lowRamImg; release = d.release;
+        if (!d.imgPark.isEmpty()) imgPark = d.imgPark;
+        if (!d.imgSupersede.isEmpty()) imgSupersede = d.imgSupersede;
+        if (!d.eventGate.isEmpty()) eventGate = d.eventGate;   // (a game.tsv from before the row leaves the APK's)
+    }
 
     /** Whether Game resolution does something for this game (its profile has window_fn, res_levels or graphics_scale rows) */
     boolean hasResolution() { return resolution.equals("window") || resolution.startsWith("scale:"); }
@@ -178,6 +190,9 @@ final class Profile {
             p.effects = c.length > 18 && c[18].matches(EFFECTS) ? c[18] : "";
             p.lowRamPart = c.length > 19 && c[19].matches("[0-9]{1,5}") ? c[19] : "";
             p.lowRamImg = c.length > 20 && c[20].matches("[0-9]{1,5}") ? c[20] : "";
+            p.eventGate = c.length > 21 && c[21].matches("on|off") ? c[21] : "";
+            p.imgPark = c.length > 22 && c[22].matches("[0-9]{1,3}") ? c[22] : "";
+            p.imgSupersede = c.length > 23 && c[23].matches("on|off") ? c[23] : "";
             out.add(p);
         }
         return Collections.unmodifiableList(out);
@@ -185,10 +200,16 @@ final class Profile {
 
     private static List<Profile> all;
 
+    /** The downloaded profiles' cache (filesDir/profiles: NxApp sets it in every process), null before: the APK's profiles alone */
+    static volatile File cache;
+    static volatile String cacheChain;   // and the shader chain its delta manifests must be of (BuildConfig.NX_DMSH_VK_CHAIN, set with it)
+
+
     /** The games this APK runs: its built-in profiles in build.gradle's order (the first is the default), then the profile folders of {@link #userDir} */
     static synchronized List<Profile> all() {
         if (all == null) {
             List<Profile> l = new ArrayList<>(parse(BuildConfig.NX_PROFILES));
+            if (cache != null) for (String line : ProfileFetch.apply(cache, l, cacheChain)) System.err.println(line);   // logcat: System.err
             for (Profile u : user(userDir())) {
                 boolean built = false;
                 for (Profile p : l) built |= p.titleId.equals(u.titleId);
@@ -220,64 +241,76 @@ final class Profile {
         java.util.Arrays.sort(ds);
         for (File d : ds) {
             if (!d.getName().matches("[0-9A-F]{16}")) continue;
-            List<String[]> rows = new ArrayList<>();
-            try {
-                for (String line : Files.readAllLines(new File(d, "game.tsv").toPath(), StandardCharsets.UTF_8)) {
-                    if (line.trim().isEmpty() || line.trim().startsWith("#")) continue;
-                    String[] c = line.split("\t");
-                    for (int i = 0; i < c.length; i++) c[i] = c[i].trim();
-                    rows.add(c);
-                }
-            } catch (IOException e) { continue; }
-            String name = d.getName(), ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", release = "", lowRamPart = "", lowRamImg = "";
-            List<String> presets = new ArrayList<>(), foliage = new ArrayList<>(), grass = new ArrayList<>(), plants = new ArrayList<>(), effects = new ArrayList<>();
-            List<String> builds = new ArrayList<>(), scale = new ArrayList<>();
-            boolean window = false;
-            for (String[] c : rows) {
-                if (c[0].equals("ndsr_input") && c.length > 1) ndsrInput = c[1];
-                if (c[0].equals("ndsr_default") && c.length > 1 && c[1].equals("fsr")) upscaler = "fsr";
-                if (c[0].equals("scene_scale_palette") && c.length > 1 && scene.isEmpty()) scene = c[1] + "/" + (c.length > 2 ? c[2] : "") + scene;
-                if (c[0].equals("scene_preset") && c.length > 2) presets.add(c[1] + "=" + c[2]);
-                if (c[0].equals("release") && c.length > 1 && c[1].matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) release = c[1];
-                if (c[0].equals("low_ram_place_part_mb") && c.length > 1 && c[1].matches("[0-9]{1,5}")) lowRamPart = c[1];
-                if (c[0].equals("low_ram_img_cache_max_mb") && c.length > 1 && c[1].matches("[0-9]{1,5}")) lowRamImg = c[1];
-                if (c[0].equals("fps_hold") && c.length > 1 && (c[1].equals("on") || c[1].equals("off"))) fpsHold = c[1];
-                if (c[0].equals("foliage_off") && c.length > 2 && c[1].matches("[A-Za-z0-9_]+") && c[2].matches("[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*"))
-                    foliage.add(c[1] + "=" + c[2]);
-                if (c[0].equals("grass_mesh") || c[0].equals("plant_mesh"))
-                    for (int i = 1; i < c.length; i++) for (String k : c[i].trim().split("\\s+")) if (k.matches("[0-9a-f]{16}")) (c[0].equals("grass_mesh") ? grass : plants).add(k);
-                if (c[0].equals("graphics_off") && c.length > 3 && (c[1] + ":" + c[2] + ":" + c[3]).matches(EFFECT)) effects.add(c[1] + ":" + c[2] + ":" + c[3]);
-                if (c[0].equals("name") && c.length > 1) name = c[1].replaceAll("[\\t\\n\\\\\"]", " ");
-                else if (c[0].equals("build") && c.length > 3) {
-                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d+").matcher(c[1]);
-                    StringBuilder b = new StringBuilder(m.find() ? m.group() : c[1]);
-                    for (int i = 3; i < c.length; i++) b.append(' ').append(c[i]);
-                    builds.add(b.toString());
-                } else if (c[0].equals("window_fn") || c[0].equals("res_levels")) window = true;   // res_levels: DM_WINDOW_SIZE caps the dynamic resolution
-                else if (c[0].equals("graphics_scale") && c.length > 3) scale.add(c[1] + "=" + c[2] + "/" + c[3]);
-            }
-            int shaders = 0;
-            boolean ndsr = false;
-            try {
-                for (String line : Files.readAllLines(new File(d, "shader_map.tsv").toPath(), StandardCharsets.UTF_8))
-                    if (!line.isEmpty() && !line.startsWith("#") && !line.startsWith("package\t")) { shaders++; ndsr |= line.contains("/agl_ndsr"); }
-            } catch (IOException e) { /* no shader map yet: Prepare counts what the split finds */ }
-            Profile p = new Profile(d.getName(), name, shaders, "unknown", String.join(";", builds), "", "bring-up");
-            p.resolution = window ? "window" : scale.isEmpty() ? "" : "scale:" + String.join(",", scale);
-            p.ndsr = ndsr ? ndsrInput : "";
-            p.scene = scene.isEmpty() || presets.isEmpty() ? scene : scene + "/" + String.join("|", presets);
-            p.upscaler = upscaler;
-            p.foliage = String.join("|", foliage);
-            p.grass = String.join("+", grass);
-            p.plants = String.join("+", plants);
-            p.effects = String.join("|", effects);
-            p.fpsHold = fpsHold;
-            p.lowRamPart = lowRamPart;
-            p.lowRamImg = lowRamImg;
-            p.release = release;
-            out.add(p);
+            Profile p = read(d, d.getName(), new File(d, "game.tsv"));
+            if (p != null) out.add(p);
         }
         return out;
+    }
+
+    /** One profile folder's profile as user() reads it, from its game.tsv given (a downloaded copy elsewhere: ProfileFetch.apply) and the folder's shader_map.tsv; null without the file */
+    static Profile read(File d, String id, File gameTsv) {
+        List<String[]> rows = new ArrayList<>();
+        try {
+            for (String line : Files.readAllLines(gameTsv.toPath(), StandardCharsets.UTF_8)) {
+                if (line.trim().isEmpty() || line.trim().startsWith("#")) continue;
+                String[] c = line.split("\t");
+                for (int i = 0; i < c.length; i++) c[i] = c[i].trim();
+                rows.add(c);
+            }
+        } catch (IOException e) { return null; }
+        String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "";
+        List<String> presets = new ArrayList<>(), foliage = new ArrayList<>(), grass = new ArrayList<>(), plants = new ArrayList<>(), effects = new ArrayList<>();
+        List<String> builds = new ArrayList<>(), scale = new ArrayList<>();
+        boolean window = false;
+        for (String[] c : rows) {
+            if (c[0].equals("ndsr_input") && c.length > 1) ndsrInput = c[1];
+            if (c[0].equals("ndsr_default") && c.length > 1 && c[1].equals("fsr")) upscaler = "fsr";
+            if (c[0].equals("scene_scale_palette") && c.length > 1 && scene.isEmpty()) scene = c[1] + "/" + (c.length > 2 ? c[2] : "") + scene;
+            if (c[0].equals("scene_preset") && c.length > 2) presets.add(c[1] + "=" + c[2]);
+            if (c[0].equals("release") && c.length > 1 && c[1].matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) release = c[1];
+            if (c[0].equals("low_ram_place_part_mb") && c.length > 1 && c[1].matches("[0-9]{1,5}")) lowRamPart = c[1];
+            if (c[0].equals("low_ram_img_cache_max_mb") && c.length > 1 && c[1].matches("[0-9]{1,5}")) lowRamImg = c[1];
+            if (c[0].equals("fps_hold") && c.length > 1 && (c[1].equals("on") || c[1].equals("off"))) fpsHold = c[1];
+            if (c[0].equals("img_park") && c.length > 1 && c[1].matches("[0-9]{1,3}")) imgPark = c[1];
+            if (c[0].equals("img_supersede") && c.length > 1 && c[1].matches("on|off")) imgSupersede = c[1];
+            if (c[0].equals("event_gate") && c.length > 1 && c[1].matches("on|off")) eventGate = c[1];
+            if (c[0].equals("foliage_off") && c.length > 2 && c[1].matches("[A-Za-z0-9_]+") && c[2].matches("[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*"))
+                foliage.add(c[1] + "=" + c[2]);
+            if (c[0].equals("grass_mesh") || c[0].equals("plant_mesh"))
+                for (int i = 1; i < c.length; i++) for (String k : c[i].trim().split("\\s+")) if (k.matches("[0-9a-f]{16}")) (c[0].equals("grass_mesh") ? grass : plants).add(k);
+            if (c[0].equals("graphics_off") && c.length > 3 && (c[1] + ":" + c[2] + ":" + c[3]).matches(EFFECT)) effects.add(c[1] + ":" + c[2] + ":" + c[3]);
+            if (c[0].equals("name") && c.length > 1) name = c[1].replaceAll("[\\t\\n\\\\\"]", " ");
+            else if (c[0].equals("build") && c.length > 3) {
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\d+").matcher(c[1]);
+                StringBuilder b = new StringBuilder(m.find() ? m.group() : c[1]);
+                for (int i = 3; i < c.length; i++) b.append(' ').append(c[i]);
+                builds.add(b.toString());
+            } else if (c[0].equals("window_fn") || c[0].equals("res_levels")) window = true;   // res_levels: DM_WINDOW_SIZE caps the dynamic resolution
+            else if (c[0].equals("graphics_scale") && c.length > 3) scale.add(c[1] + "=" + c[2] + "/" + c[3]);
+        }
+        int shaders = 0;
+        boolean ndsr = false;
+        try {
+            for (String line : Files.readAllLines(new File(d, "shader_map.tsv").toPath(), StandardCharsets.UTF_8))
+                if (!line.isEmpty() && !line.startsWith("#") && !line.startsWith("package\t")) { shaders++; ndsr |= line.contains("/agl_ndsr"); }
+        } catch (IOException e) { /* no shader map yet: Prepare counts what the split finds */ }
+        Profile p = new Profile(id, name, shaders, "unknown", String.join(";", builds), "", "bring-up");
+        p.resolution = window ? "window" : scale.isEmpty() ? "" : "scale:" + String.join(",", scale);
+        p.ndsr = ndsr ? ndsrInput : "";
+        p.scene = scene.isEmpty() || presets.isEmpty() ? scene : scene + "/" + String.join("|", presets);
+        p.upscaler = upscaler;
+        p.foliage = String.join("|", foliage);
+        p.grass = String.join("+", grass);
+        p.plants = String.join("+", plants);
+        p.effects = String.join("|", effects);
+        p.fpsHold = fpsHold;
+        p.lowRamPart = lowRamPart;
+        p.lowRamImg = lowRamImg;
+        p.eventGate = eventGate;
+        p.imgPark = imgPark;
+        p.imgSupersede = imgSupersede;
+        p.release = release;
+        return p;
     }
 
     /** One effect of Profile.effects, and the whole column */

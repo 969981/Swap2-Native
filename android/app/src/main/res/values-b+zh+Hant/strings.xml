@@ -122,6 +122,11 @@
     <string name="s2_race_auto">遊戲中已開啟自動加速</string>
     <string name="s2_race_hint">請先在瑪利歐賽車的設定中開啟自動加速。此選項只會隱藏 A 踏板，不會按住 A，也不會變更遊戲設定。煞車和其他操作仍會顯示。選單、拍照模式或其他操作請選擇「傳統控制器」。</string>
     <string name="s2_touch_zelda">薩爾達傳說 時之笛</string>
+    <string name="s2_touch_splatoon_raiders">Splatoon Raiders</string>
+    <string name="s2_touch_star_fox">星際火狐</string>
+    <string name="s2_touch_fortunes_weave">Fire Emblem: Fortune\'s Weave</string>
+    <string name="s2_touch_tennis_fever">Mario Tennis Fever</string>
+    <string name="s2_touch_yoshi_book">Yoshi and the Mysterious Book</string>
     <string name="s2_zelda_hint">字母代表控制器實際的按鍵。符號是可編輯的視覺預設；劍、盾與道具的按鍵配置尚未在重製版中驗證。變更符號不會裝備道具，也不會重新配置按鍵。</string>
     <string name="s2_zelda40_hint">40 週年操作會顯示控制器的字母：每個按鍵的功能由遊戲決定。劍、盾與道具的按鍵配置尚未在重製版中驗證。為先前的薩爾達圖示選擇的符號會保留，但不會顯示。</string>
     <string name="s2_zelda_symbols">選擇按鍵符號</string>
@@ -738,6 +743,8 @@
     <string name="s2_gfx_restart">下次啟動時套用</string>
     <string name="s2_gfx_ram_saver">RAM 節省（使用儲存空間）</string>
     <string name="s2_gfx_ram_saver_note">將大型材質池保存在快取檔案中，以減輕 RAM 壓力。會使用可用的儲存空間，並在載入區域時寫入。下次啟動時套用。</string>
+    <string name="s2_gfx_gate">提前準備下一個影格</string>
+    <string name="s2_gfx_gate_note">在 GPU 仍在繪製上一個影格時準備下一個影格。可提高部分遊戲的影格率（Ocarina of Time 預設開啟）。如果遊戲停止或畫面不正確，請關閉。下次啟動時生效。</string>
     <string name="s2_add_checking_one">正在檢查 %1$s…</string>
     <string name="s2_add_checking_many">正在檢查 %1$d 款遊戲…</string>
     <string name="s2_add_not_local">該資料夾不在這支手機的儲存空間中。請選擇手機中的資料夾（內部儲存空間 › …）。</string>

@@ -4,7 +4,8 @@ The key hashes game.tsv's build rows only (the part patch_nso.py reads): a chang
 not. Another profile's patches.py is in the key when it names the module's build ID (patch_nso.py loads every patches.py). A key of the earlier formula (the whole
 game.tsv) counts with the profile's game.tsv or with the pack's copy when that copy's build rows are the profile's; a differing build row, rewriter file, module or
 patches.py is refused; rewrite keeps such a module and writes its key in the current formula, and --keep-code's upgrade_keys does the same (keeping a ' mods='
-part). The JVM part is skipped without a JDK."""
+part). A key made with an earlier rewriter file of dm/tools/rewriter_equiv counts too (Equiv), less for the builds its .not names. The JVM part is skipped
+without a JDK."""
 import hashlib
 import shutil
 import subprocess
@@ -63,12 +64,12 @@ class Tree(unittest.TestCase):   # a tree of rewriter files, two profiles, a mod
 
     def py_keys(self, mods=(), pack=None): return pack_android.rewrite_keys(self.mod, self.g, mods, pack)
 
-    def java_keys(self, pack_game=None, exefs=False, suffix=None):
+    def java_keys(self, pack_game=None, exefs=False, suffix=None, equiv=True):
         classes = self.t / 'classes'
         if not classes.is_dir():
             r = subprocess.run(['javac', '-Xlint:all', '-Werror', '-d', str(classes), str(SRC), str(TEST)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        props = [f'-Dpack.game={pack_game}'] * bool(pack_game) + ['-Dexefs=1'] * exefs + [f'-Dsuffix={suffix}'] * bool(suffix)
+        props = [f'-Dpack.game={pack_game}'] * bool(pack_game) + ['-Dexefs=1'] * exefs + [f'-Dsuffix={suffix}'] * bool(suffix) + ['-Dequiv=0'] * (not equiv)
         r = subprocess.run(['java', *props, '-cp', str(classes), 'dev.nxnative.android.RewriteKeyJvmTest', str(self.tree), str(self.mod), f'dm/games/{GAME}/', 'main',
                             BID[:0x10].hex(), *pack_android.REWRITER], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -188,6 +189,82 @@ class Formula(Tree):
         (self.pack / 'main.android.key').write_text('other target=android\n')
         pack_android.upgrade_keys({'main': self.mod}, self.pack, self.g)
         self.assertEqual((self.pack / 'main.android.key').read_text(), 'other target=android\n')
+
+
+class Equiv(Tree):
+    """dm/tools/rewriter_equiv/<file>.<commit> (from Banana Native v0.1.4): a key made with an earlier rewriter file of identical output counts as current, in
+    Python and in the launcher, unless the file's .not names the module's build (or holds anything else than build IDs and comments)"""
+    OLD = b'older patch_nso.py'
+
+    def made_with(self, files):   # the key a rewrite with these rewriter files ({name: bytes}) in place of the current ones wrote
+        tools = self.tree / 'dm/tools'; saved = {f: (tools / f).read_bytes() for f in files}
+        try:
+            for f, b in files.items(): (tools / f).write_bytes(b)
+            return pack_android.rewrite_key(self.mod, self.g)
+        finally:
+            for f, b in saved.items(): (tools / f).write_bytes(b)
+
+    def equiv(self, name, b, no=None):
+        d = self.tree / 'dm/tools/rewriter_equiv'; d.mkdir(exist_ok=True)
+        (d / name).write_bytes(b)
+        if no is not None: (d / (name + '.not')).write_text(no)
+
+    def both(self, key):   # (Python, Java) verdicts
+        py = key in self.py_keys()
+        return py, (key in self.java_keys()) if HAVE_JDK else py
+
+    def test_an_equivalent_file_counts(self):
+        old = self.made_with({'patch_nso.py': self.OLD})
+        cur = pack_android.rewrite_key(self.mod, self.g)
+        self.assertEqual(self.both(old), (False, False))
+        self.equiv('patch_nso.py.1234abcd5678', self.OLD)
+        self.assertEqual(self.both(old), (True, True))
+        self.assertEqual(pack_android.rewrite_key(self.mod, self.g), cur)   # the current key is still the first
+        self.assertEqual(self.both(self.made_with({'patch_nso.py': b'another'})), (False, False))
+        if HAVE_JDK:
+            self.assertEqual(self.java_keys(), self.py_keys())
+            self.assertEqual(self.java_keys(equiv=False), self.py_keys()[:2])   # the launcher's first pass: this rewriter's keys only
+            self.assertNotIn(old, self.java_keys(equiv=False))
+
+    def test_mixes_of_equivalent_files(self):
+        self.equiv('patch_nso.py.1234abcd5678', self.OLD); self.equiv('nso_code.py.1234abcd5678', b'older nso_code.py')
+        self.equiv('patch_nso.py.orig', b'not a commit'); self.equiv('notes.txt.1234abcd', b'not a rewriter file')
+        self.assertEqual(len(self.py_keys()), 4 * 2)   # 2 x 2 mixes, each in the current and the v1 formula
+        self.assertEqual(self.both(self.made_with({'patch_nso.py': self.OLD, 'nso_code.py': b'older nso_code.py'})), (True, True))
+        self.assertEqual(self.both(self.made_with({'patch_nso.py': b'not a commit'})), (False, False))
+        if HAVE_JDK: self.assertEqual(self.java_keys(), self.py_keys())
+
+    def test_not_for_the_builds_its_list_names(self):
+        old = self.made_with({'sdk_patches.py': b'older sdk_patches.py'})
+        bid = BID[:0x10].hex()
+        for no, ok in ((f'# a cut added since for this build\n{bid}\n', False), (f'{"ab" * 16}\r\n\n# another build\n', True), ('not a build ID\n', False),
+                       (f'{bid.upper()}\n', False), ('', True)):
+            with self.subTest(no=no):
+                self.equiv('sdk_patches.py.1234abcd5678', b'older sdk_patches.py', no)
+                self.assertEqual(self.both(old), (ok, ok))
+
+    def test_rewrite_keeps_and_upgrades(self):
+        old = self.made_with({'patch_nso.py': self.OLD})
+        self.equiv('patch_nso.py.1234abcd5678', self.OLD)
+        (self.pack / 'main.patched.bin').write_bytes(b'code'); (self.pack / 'main.android.key').write_text(old + '\n')
+        pack_android.rewrite(sys.executable, {'main': self.mod}, self.pack, 1, self.g)
+        self.assertEqual((self.pack / 'main.patched.bin').read_bytes(), b'code')   # kept: no rewrite ran
+        self.assertEqual((self.pack / 'main.android.key').read_text().strip(), pack_android.rewrite_key(self.mod, self.g))
+
+    def test_the_repository_entries(self):   # every file in dm/tools/rewriter_equiv: a REWRITER file at a commit, or its .not of build IDs
+        d = REPO / pack_android.EQUIV
+        for p in sorted(d.iterdir()):
+            with self.subTest(p=p.name):
+                if p.name.endswith('.not'):
+                    self.assertIsNotNone(pack_android.equiv_not(p.read_bytes()))
+                    self.assertTrue(p.with_name(p.name[:-4]).is_file())
+                    continue
+                m = pack_android.EQUIV_NAME.fullmatch(p.name)
+                self.assertTrue(m and m.group(1) in pack_android.REWRITER, p.name)
+                assert m
+                r = subprocess.run(['git', '-C', str(REPO), 'cat-file', 'blob', f'{m.group(2)}:dm/tools/{m.group(1)}'], capture_output=True)
+                if r.returncode == 0: self.assertEqual(r.stdout, p.read_bytes(), 'the file as its commit has it')
+                self.assertNotEqual(p.read_bytes(), (REPO / 'dm/tools' / m.group(1)).read_bytes())
 
 
 if __name__ == '__main__':

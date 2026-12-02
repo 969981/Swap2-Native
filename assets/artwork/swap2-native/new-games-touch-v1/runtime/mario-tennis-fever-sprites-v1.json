@@ -1,0 +1,491 @@
+{
+  "version": 1,
+  "profile_id": "mario-tennis-fever",
+  "title_id": "0400D4201C6EA000",
+  "image": "mario-tennis-fever-atlas-v1.png",
+  "width": 1254,
+  "height": 1254,
+  "rect_convention": "left, top, right_exclusive, bottom_exclusive; Android Rect compatible",
+  "measurement": "connected alpha > 32 components, 3 px padding; original RGBA pixels unchanged",
+  "sprite_order": [
+    "x",
+    "y",
+    "a",
+    "b",
+    "plus",
+    "minus",
+    "l",
+    "zl",
+    "r",
+    "zr",
+    "l3",
+    "r3",
+    "up",
+    "down",
+    "left",
+    "right",
+    "capture",
+    "home",
+    "c",
+    "visibility",
+    "left_stick_base",
+    "left_stick_cap",
+    "right_stick_base",
+    "right_stick_cap",
+    "settings"
+  ],
+  "sprites": {
+    "x": {
+      "rect_px": [
+        49,
+        56,
+        231,
+        244
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        52,
+        59,
+        228,
+        241
+      ]
+    },
+    "y": {
+      "rect_px": [
+        289,
+        55,
+        470,
+        244
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        292,
+        58,
+        467,
+        241
+      ]
+    },
+    "a": {
+      "rect_px": [
+        530,
+        54,
+        718,
+        246
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        533,
+        57,
+        715,
+        243
+      ]
+    },
+    "b": {
+      "rect_px": [
+        768,
+        55,
+        958,
+        246
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        771,
+        58,
+        955,
+        243
+      ]
+    },
+    "plus": {
+      "rect_px": [
+        1022,
+        95,
+        1199,
+        206
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        1025,
+        98,
+        1196,
+        203
+      ]
+    },
+    "minus": {
+      "rect_px": [
+        51,
+        331,
+        217,
+        436
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        54,
+        334,
+        214,
+        433
+      ]
+    },
+    "l": {
+      "rect_px": [
+        267,
+        329,
+        492,
+        441
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        270,
+        332,
+        489,
+        438
+      ]
+    },
+    "zl": {
+      "rect_px": [
+        512,
+        329,
+        737,
+        441
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        515,
+        332,
+        734,
+        438
+      ]
+    },
+    "r": {
+      "rect_px": [
+        755,
+        329,
+        980,
+        441
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        758,
+        332,
+        977,
+        438
+      ]
+    },
+    "zr": {
+      "rect_px": [
+        1000,
+        329,
+        1226,
+        441
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        1003,
+        332,
+        1223,
+        438
+      ]
+    },
+    "l3": {
+      "rect_px": [
+        44,
+        566,
+        233,
+        681
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        47,
+        569,
+        230,
+        678
+      ]
+    },
+    "r3": {
+      "rect_px": [
+        286,
+        566,
+        473,
+        681
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        289,
+        569,
+        470,
+        678
+      ]
+    },
+    "up": {
+      "rect_px": [
+        529,
+        543,
+        720,
+        694
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        532,
+        546,
+        717,
+        691
+      ]
+    },
+    "down": {
+      "rect_px": [
+        773,
+        545,
+        957,
+        694
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        776,
+        548,
+        954,
+        691
+      ]
+    },
+    "left": {
+      "rect_px": [
+        1021,
+        544,
+        1175,
+        695
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        1024,
+        547,
+        1172,
+        692
+      ]
+    },
+    "right": {
+      "rect_px": [
+        72,
+        781,
+        232,
+        929
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        75,
+        784,
+        229,
+        926
+      ]
+    },
+    "capture": {
+      "rect_px": [
+        284,
+        766,
+        469,
+        953
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        287,
+        769,
+        466,
+        950
+      ]
+    },
+    "home": {
+      "rect_px": [
+        527,
+        766,
+        714,
+        953
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        530,
+        769,
+        711,
+        950
+      ]
+    },
+    "c": {
+      "rect_px": [
+        768,
+        766,
+        958,
+        954
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        771,
+        769,
+        955,
+        951
+      ]
+    },
+    "visibility": {
+      "rect_px": [
+        1016,
+        766,
+        1204,
+        954
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        1019,
+        769,
+        1201,
+        951
+      ]
+    },
+    "left_stick_base": {
+      "rect_px": [
+        30,
+        1003,
+        247,
+        1225
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        33,
+        1006,
+        244,
+        1222
+      ]
+    },
+    "left_stick_cap": {
+      "rect_px": [
+        285,
+        1021,
+        473,
+        1213
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        288,
+        1024,
+        470,
+        1210
+      ]
+    },
+    "right_stick_base": {
+      "rect_px": [
+        511,
+        999,
+        737,
+        1228
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        514,
+        1002,
+        734,
+        1225
+      ]
+    },
+    "right_stick_cap": {
+      "rect_px": [
+        774,
+        1021,
+        962,
+        1212
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        777,
+        1024,
+        959,
+        1209
+      ]
+    },
+    "settings": {
+      "rect_px": [
+        1013,
+        1017,
+        1209,
+        1214
+      ],
+      "pivot": [
+        0.5,
+        0.5
+      ],
+      "opaque_bounds_px": [
+        1016,
+        1020,
+        1206,
+        1211
+      ]
+    }
+  },
+  "pressed_state": "Existing Skin.pressed SRC_IN tint over the same source alpha; no second atlas",
+  "sha256": "db372569d4a1092ea9f9852b35650c86e0c6add90942a4d35b2606761a3dc970"
+}

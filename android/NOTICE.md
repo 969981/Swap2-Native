@@ -49,7 +49,7 @@ Sampler min / max reduction in `vka_tex.c` `sampler_of` (commit `02d081a2`). The
 launcher finds on the phone or lets the user pick, and copies into the app's private files.
 
 Custom GPU drivers are never in this repository or in an APK either. The launcher's **Download…** (`DriverFetch.java`) fetches a driver zip only when the user
-taps it, from the public GitHub release pages of [MrPurple666/purple-turnip](https://github.com/MrPurple666/purple-turnip),
+taps it, from the public GitHub release pages of [mamcjr/Swap2-Turnip](https://github.com/mamcjr/Swap2-Turnip) (this project's own Turnip build), [MrPurple666/purple-turnip](https://github.com/MrPurple666/purple-turnip),
 [K11MCH1/AdrenoToolsDrivers](https://github.com/K11MCH1/AdrenoToolsDrivers), [whitebelyash/freedreno_turnip-CI](https://github.com/whitebelyash/freedreno_turnip-CI),
 [Weab-chan/freedreno_turnip-CI](https://github.com/Weab-chan/freedreno_turnip-CI) and [crueter/GameHub-8Elite-Drivers](https://github.com/crueter/GameHub-8Elite-Drivers);
 thanks to their authors. Each download keeps its own licence: Mesa's Turnip driver is MIT-licensed, Qualcomm's Adreno driver binaries are proprietary.

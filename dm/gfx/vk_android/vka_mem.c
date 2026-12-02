@@ -430,7 +430,7 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
     if (V.fd_alias == 2) {   // a hardware buffer (vka_ahb_alias.h): exported.mapped is the host's own first map of its descriptor, not the driver's
         if (g_ahb_ok < 0) g_ahb_ok = vka_ahb_load(vk.vkGetDeviceProcAddr, V.dev, &g_ahb);
         char why[200] = "a device call is missing";
-        r = g_ahb_ok ? vka_ahb_create(&g_ahb, vk.vkGetPhysicalDeviceExternalBufferProperties, V.pd, V.dev, n, V.bda, &exported, why, sizeof why) : VK_ERROR_EXTENSION_NOT_PRESENT;
+        r = g_ahb_ok ? vka_ahb_create(&g_ahb, vk.vkGetPhysicalDeviceExternalBufferProperties, V.pd, V.dev, n, V.bda, V.ahb_cpu, &exported, why, sizeof why) : VK_ERROR_EXTENSION_NOT_PRESENT;
         if (r) { static _Atomic int nred; if (atomic_fetch_add(&nred, 1) < 8) VRED("pool memory %#lx+%#llx: hardware buffer %d (%s; %.2f GiB placed so far)", (unsigned long)lo, (unsigned long long)n, r, why, g_placed_bytes / 1073741824.0); return 0; }
         s.buf = exported.buf; s.mem = exported.mem; s.fd_alias = 2;
     } else if (V.fd_alias) {
@@ -787,6 +787,11 @@ uint64_t vka_gpu_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSi
     if (!atomic_exchange(&logged, 1)) VLOG("virtual pool buffer %#llx resolves to %#llx (%llu of %llu bytes placed)",
                                            (unsigned long long)addr, (unsigned long long)physical, (unsigned long long)run, (unsigned long long)mapped);
     return run;
+}
+uint64_t vka_addr_run_need(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, const char *why) {
+    uint64_t r = vka_addr_run(addr, len, buf, off);
+    if (!r && addr) { mtl_pool_need((const void *)(uintptr_t)addr, len ? len : 1, why); r = vka_addr_run(addr, len, buf, off); }
+    return r;
 }
 int vka_gpu_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) { return len != 0 && vka_gpu_addr_run(addr, len, buf, off) == len; }
 

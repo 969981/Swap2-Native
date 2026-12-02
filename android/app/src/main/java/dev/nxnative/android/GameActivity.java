@@ -539,6 +539,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // The low-RAM keys of the APK's profile, for the same reason (vka_lowram.h: the host applies them only behind its gate and DM_VK_LOW_RAM); env.txt still overrides
             if (prof != null && !prof.lowRamPart.isEmpty()) env.add("DM_VK_LOW_RAM_PART_MB=" + prof.lowRamPart);
             if (prof != null && !prof.lowRamImg.isEmpty()) env.add("DM_VK_LOW_RAM_IMG_MAX_MB=" + prof.lowRamImg);
+            // The image cache's give-back of the APK's profile (img_park, img_supersede; vka_tex.c), for the same reason; env.txt still overrides
+            if (prof != null && !prof.imgPark.isEmpty()) env.add("DM_VK_IMG_PARK=" + prof.imgPark);
+            if (prof != null && !prof.imgSupersede.isEmpty()) env.add("DM_VK_IMG_SUPERSEDE=" + (prof.imgSupersede.equals("on") ? "1" : "0"));
             int cap = Prefs.fpsCap(this, id);   // the game's own frame rate cap (its in-game panel, its Game settings), else the main screen's (unset: the profile's fps_target)
             if (cap >= 0) env.add("DM_FPS_TARGET=" + cap);
             String gpuNote = GpuDriver.env(this, id, env);   // the game's GPU driver, else the main screen's (DM_VK_DRIVER)

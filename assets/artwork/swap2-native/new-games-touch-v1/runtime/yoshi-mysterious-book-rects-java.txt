@@ -1,0 +1,27 @@
+// yoshi-mysterious-book-atlas-v1.png — 1254 x 1254
+// Order: x, y, a, b, plus, minus, l, zl, r, zr, l3, r3, up, down, left, right, capture, home, c, visibility, left_stick_base, left_stick_cap, right_stick_base, right_stick_cap, settings
+{62, 62, 249, 252}, // x
+{298, 63, 484, 252}, // y
+{532, 62, 721, 252}, // a
+{768, 63, 955, 252}, // b
+{1004, 99, 1192, 215}, // plus
+{63, 336, 249, 449}, // minus
+{278, 335, 506, 448}, // l
+{513, 335, 743, 447}, // zl
+{748, 335, 977, 448}, // r
+{985, 335, 1214, 447}, // zr
+{74, 573, 237, 682}, // l3
+{310, 573, 473, 682}, // r3
+{535, 544, 720, 697}, // up
+{770, 544, 955, 697}, // down
+{1006, 544, 1160, 712}, // left
+{86, 779, 243, 947}, // right
+{292, 767, 491, 965}, // capture
+{527, 767, 727, 966}, // home
+{768, 775, 955, 962}, // c
+{997, 767, 1198, 965}, // visibility
+{45, 995, 266, 1219}, // left_stick_base
+{301, 1018, 482, 1198}, // left_stick_cap
+{516, 995, 738, 1219}, // right_stick_base
+{771, 1018, 952, 1198}, // right_stick_cap
+{995, 1004, 1201, 1209}, // settings

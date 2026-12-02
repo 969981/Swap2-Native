@@ -123,6 +123,11 @@
     <string name="s2_race_auto">Auto-accelerate is enabled in the game</string>
     <string name="s2_race_hint">Enable auto-accelerate in Mario Kart settings first. This option only hides the A pedal; it does not hold A or change game settings. Brake and other controls remain visible. Select Classic controller for menus, photo mode or additional controls.</string>
     <string name="s2_touch_zelda">Zelda: Ocarina of Time</string>
+    <string name="s2_touch_splatoon_raiders">Splatoon Raiders</string>
+    <string name="s2_touch_star_fox">Star Fox</string>
+    <string name="s2_touch_fortunes_weave">Fire Emblem: Fortune\'s Weave</string>
+    <string name="s2_touch_tennis_fever">Mario Tennis Fever</string>
+    <string name="s2_touch_yoshi_book">Yoshi and the Mysterious Book</string>
     <string name="s2_zelda_hint">The letters identify the actual controller inputs. Symbols are an editable visual preset; sword, shield and item bindings have not yet been verified in the remake. Changing a symbol does not equip an item or remap its button.</string>
     <string name="s2_zelda40_hint">The 40th anniversary controls show the controller letters: the game decides what each button does. Sword, shield and item bindings have not yet been verified in the remake. Symbols chosen for the earlier Zelda artwork are kept, but not shown.</string>
     <string name="s2_zelda_symbols">Choose button symbols</string>
@@ -743,6 +748,8 @@
     <string name="s2_gfx_restart">Applies at next start</string>
     <string name="s2_gfx_ram_saver">RAM saver (uses storage)</string>
     <string name="s2_gfx_ram_saver_note">Keeps large texture pools in cache files to reduce RAM pressure. Uses free storage and writes at area loads. Applies on the next launch.</string>
+    <string name="s2_gfx_gate">Prepare the next frame early</string>
+    <string name="s2_gfx_gate_note">Prepares the next frame while the GPU is still drawing the last one. It can raise the frame rate in some games (on by default in Ocarina of Time). Turn it off if a game stops or shows a wrong picture. Applies on the next launch.</string>
     <string name="s2_add_checking_one">Checking %1$s…</string>
     <string name="s2_add_checking_many">Checking %1$d games…</string>
     <string name="s2_add_not_local">That folder is not on this phone\'s storage. Pick a folder of the phone (Internal storage › …).</string>

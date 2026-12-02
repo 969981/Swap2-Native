@@ -26,7 +26,8 @@ import java.util.zip.ZipInputStream;
  * <li>{@link #shaders}: the pack has this APK's shader library (Pack.libraryProblem).</li>
  * <li>{@link #code} (slower: hashes the modules, so it runs off the main thread): the pack's code was rewritten by this APK's rewriter. The key
  *     scripts/pack_android.py writes as &lt;module&gt;.android.key (rewrite_key: the rewriter's files, the module, the profile's patches.py, another profile's
- *     patches.py that names the module's build, and game.tsv's build rows: RewriteKey, which also accepts the earlier formula's key of the same rewrite) is
+ *     patches.py that names the module's build, and game.tsv's build rows: RewriteKey, which also accepts the earlier formula's key of the same rewrite, and a key
+ *     made with an earlier rewriter file of identical output, dm/tools/rewriter_equiv) is
  *     computed here from the tools in the APK (assets/pack/tools.zip) and the folder's module. Another key is not an error: a pack made by an earlier commit
  *     usually runs; the card says so and Prepare again brings the code up to date (the shaders are kept).</li>
  * <li>{@link #mods} (part of {@link #blocking}): the pack's code has the exefs patches the mods folder has for it now (ExefsMods; android/README.md "Mods (exefs
@@ -293,7 +294,10 @@ final class PackCheck {
                 String bid = DumpCheck.nsoBuildId(nso.head(0x60), m);
                 List<ExefsMods.Entry> mods = ExefsMods.find(modsRoot(), p.titleId, bid);
                 String suffix = " target=android" + (mods.isEmpty() ? "" : " mods=" + ExefsMods.digest(mods));
-                if (!RewriteKey.keys(t, BuildConfig.NX_REWRITER.split(" "), !mods.isEmpty(), gd, m, nso::hash, bid.substring(0, 32), suffix, packGt).contains(have)) return false;
+                String[] rw = BuildConfig.NX_REWRITER.split(" ");
+                // this APK's rewriter first (one pass over the module); a pack of an earlier one also with its equivalent files (dm/tools/rewriter_equiv)
+                if (!RewriteKey.keys(t, rw, !mods.isEmpty(), gd, m, nso::hash, bid.substring(0, 32), suffix, packGt, false).contains(have)
+                        && !RewriteKey.keys(t, rw, !mods.isEmpty(), gd, m, nso::hash, bid.substring(0, 32), suffix, packGt, true).contains(have)) return false;
             } catch (IOException e) {
                 return null;
             }
@@ -301,7 +305,7 @@ final class PackCheck {
         return true;
     }
 
-    /** dm/tools/*.py and dm/games/&lt;id&gt;/{patches.py,game.tsv} from assets/pack/tools.zip; null without it (-PnxPackEngine=fake) */
+    /** dm/tools/*.py, dm/tools/rewriter_equiv/* (RewriteKey.EQUIV) and dm/games/&lt;id&gt;/{patches.py,game.tsv} from assets/pack/tools.zip; null without it (-PnxPackEngine=fake) */
     private static synchronized Map<String, byte[]> tools(Context c) {
         if (tools != null) return tools;
         Map<String, byte[]> out = new HashMap<>();
@@ -309,7 +313,8 @@ final class PackCheck {
             ZipEntry e;
             while ((e = z.getNextEntry()) != null) {
                 String n = e.getName();
-                boolean want = n.startsWith("dm/tools/") && n.indexOf('/', 9) < 0 || n.startsWith("dm/games/") && (n.endsWith("/patches.py") || n.endsWith("/game.tsv"));
+                boolean want = n.startsWith("dm/tools/") && n.indexOf('/', 9) < 0 || n.startsWith(RewriteKey.EQUIV) && n.indexOf('/', RewriteKey.EQUIV.length()) < 0
+                        || n.startsWith("dm/games/") && (n.endsWith("/patches.py") || n.endsWith("/game.tsv"));
                 if (want && !e.isDirectory()) out.put(n, z.readAllBytes());
             }
         } catch (IOException e) {

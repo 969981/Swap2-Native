@@ -1,0 +1,27 @@
+// fire-emblem-fortunes-weave-atlas-v1.png — 1254 x 1254
+// Order: x, y, a, b, plus, minus, l, zl, r, zr, l3, r3, up, down, left, right, capture, home, c, visibility, left_stick_base, left_stick_cap, right_stick_base, right_stick_cap, settings
+{60, 55, 238, 238}, // x
+{307, 55, 486, 239}, // y
+{544, 55, 724, 240}, // a
+{783, 55, 961, 239}, // b
+{1053, 88, 1173, 210}, // plus
+{87, 332, 205, 453}, // minus
+{275, 332, 503, 452}, // l
+{517, 332, 744, 453}, // zl
+{759, 332, 989, 452}, // r
+{1003, 332, 1232, 453}, // zr
+{58, 569, 246, 680}, // l3
+{299, 569, 487, 680}, // r3
+{560, 530, 703, 709}, // up
+{801, 530, 943, 709}, // down
+{1046, 530, 1188, 709}, // left
+{75, 764, 221, 940}, // right
+{298, 755, 480, 942}, // capture
+{535, 756, 718, 943}, // home
+{773, 755, 961, 944}, // c
+{1023, 755, 1209, 944}, // visibility
+{31, 985, 269, 1232}, // left_stick_base
+{304, 1020, 476, 1196}, // left_stick_cap
+{508, 985, 744, 1227}, // right_stick_base
+{783, 1020, 957, 1196}, // right_stick_cap
+{1022, 1013, 1204, 1201}, // settings

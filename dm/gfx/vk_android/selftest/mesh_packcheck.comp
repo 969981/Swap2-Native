@@ -3,6 +3,8 @@
 // info[0] workgroups of p.words each from the start of the buffer (at most p.limit), are filled with a sentinel (mode 2) before the library's
 // module runs and copied aside (mode 0), filled again before the packed module runs on the same inputs, and compared (mode 1): every word
 // either wrote, or left as the sentinel, must be the same. res[slot]: differing words, the first of them, the words compared, the workgroups.
+// Mode 3 fills the second sentinel instead (DM_VK_MESH_TWICE: the second run starts from other bytes): a word that holds the first sentinel in the copy and the second
+// one after the second run was never written and is not counted, so the words that differ are the ones whose value came from what the buffer held before the run.
 layout(local_size_x=64) in;
 layout(set=0,binding=0,std430) buffer Out { uint o[]; };
 layout(set=0,binding=1,std430) buffer Ref { uint r[]; };
@@ -12,10 +14,10 @@ layout(push_constant) uniform P { uint mode; uint words; uint slot; uint limit; 
 void main() {
     uint n = min(info[0] * p.words, p.limit);
     uint step = gl_NumWorkGroups.x * 64u;
-    if (p.mode == 2u) { for (uint k = gl_GlobalInvocationID.x; k < n; k += step) o[k] = 0x5eb7c3a1u; return; }
+    if (p.mode == 2u || p.mode == 3u) { uint v = p.mode == 2u ? 0x5eb7c3a1u : 0xa13c7b5eu; for (uint k = gl_GlobalInvocationID.x; k < n; k += step) o[k] = v; return; }
     if (p.mode == 0u) { for (uint k = gl_GlobalInvocationID.x; k < n; k += step) r[k] = o[k]; return; }
     uint bad = 0u, first = 0xffffffffu;
-    for (uint k = gl_GlobalInvocationID.x; k < n; k += step) if (r[k] != o[k]) { bad++; first = min(first, k); }
+    for (uint k = gl_GlobalInvocationID.x; k < n; k += step) if (r[k] != o[k] && !(r[k] == 0x5eb7c3a1u && o[k] == 0xa13c7b5eu)) { bad++; first = min(first, k); }
     uint b = p.slot * 4u;
     if (bad != 0u) { atomicAdd(res[b], bad); atomicMin(res[b + 1u], first); }
     if (gl_GlobalInvocationID.x == 0u) { res[b + 2u] = n; res[b + 3u] = info[0]; }

@@ -82,6 +82,15 @@ gpu_timestamps	segment
 # The Android launcher's Upscaler option (FSR 1 EASU in place of agl's NDSR networks, DM_VK_NDSR=fsr): its light upscaler fa3033d05c0a41d6 reads sqrt(colour), packed
 # as RGB9E5 by a335c1db6270c355 (its disassembly), so the stand-in squares what it gives (DM_VK_NDSR_INPUT=sqrt). Phone A/B 2026-11-08, Link's house: 30.2-30.9 -> 37.8-38.4 fps
 ndsr_input	sqrt
+# The CPU gates (DM_VK_EVENT_GATE), on: the frame's queue-1 work begins with a GPU wait on an event the CPU sets after its SyncWait on the last frame, and parked there the
+# replay recorded a frame only after the GPU had finished the one before. Hyrule Field, 2026-11-30, POCO F7 Ultra: 21.3 -> 25.2 fps on Swap2-Turnip, 25.2 -> 27.2 on 891.14
+# (docs/reference/nvn-objects.md, "The GPU idle between frames"). Only with the gates held by the host (DM_VK_GATE_HOLD, the default): the semaphore form lost the device on 891.14
+event_gate	on
+# The image cache's give-back (Banana Native #700, vka_tex.c): the game finalizes and makes again the same GPU-written targets many times a second and draws a square target
+# over one storage at a size that follows the camera, so GPU-written images piled up and the cache evicted what the scene uses. Walking in Hyrule Field, 2026-11-30, POCO F7
+# Ultra, 891.14: 4.4 / 2.6 and 4.2 / 2.7 fps without, 25.9 / 21.2 with (docs/reference/memory.md, "Image cache eviction that feeds the pressure it answers")
+img_park	30
+img_supersede	on
 # The Upscaler's default in the launcher: FSR 1. Phone A/B 2026-11-08 (POCO F7 Ultra, 891.11, Link's house, 6 min from a cold phone): 39.8 fps p50 (p10 37.5), GPU 24.5 ms,
 # frame time p95 29 ms, max 136 ms, with the 720p scene; the network 28.5-30.7 fps, GPU 32-34.5 ms, p95 36-38 ms, max 242-578 ms; the same peak and end temperatures
 ndsr_default	fsr

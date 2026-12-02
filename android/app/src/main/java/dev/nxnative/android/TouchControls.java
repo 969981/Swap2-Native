@@ -30,8 +30,9 @@ import java.util.Arrays;
  * connected and come back when the last one goes. With a gamepad nothing of them stays on the picture, the show / hide button included: the gamepad's Home button opens
  * the in-game panel (GameActivity), whose "Show the on-screen controls" box brings them back (discussion #8: the button only covered the picture).
  * Classic and Zelda draw a sprite skin (TouchProfile.Skin): Classic the standard skin v2 (drawable-nodpi/s2_standard_controls_v2.png), Zelda the 40th anniversary
- * skin (drawable-nodpi/s2_zelda40_controls.png), each with its measured rectangles and, in landscape, its own geometry (TouchProfile.placeSkin), and a gear that
- * opens the same settings and never reaches the game. Bananza and Racing keep their own artwork.
+ * skin (drawable-nodpi/s2_zelda40_controls.png), Splatoon Raiders, Star Fox, Fire Emblem Fortune's Weave, Mario Tennis Fever and Yoshi and the Mysterious Book
+ * their own skins (drawable-nodpi/s2_*_controls_v1.png, new-games-touch-v1), each with its measured rectangles and, in landscape, its own geometry
+ * (TouchProfile.placeSkin), and a gear that opens the same settings and never reaches the game. Bananza and Racing keep their own artwork.
  */
 final class TouchControls extends View {
     // DM_BTN_* (dm/host/dm_input.h, nn::hid::NpadButton order)
@@ -53,9 +54,12 @@ final class TouchControls extends View {
     private final Rect source = new Rect();
     private static final int[] ATLAS_X = {173, 476, 779, 1082}, ATLAS_Y = {178, 480, 780, 1084};
     // The sprite skins (TouchProfile.Skin): the standard skin v2 for Classic (docs/SWAP2-NATIVE-STANDARD-TOUCH-v2.md), the 40th anniversary skin for Zelda
-    // (docs/SWAP2-NATIVE-ZELDA40-TOUCH-v1.md). Each atlas is decoded once, unscaled; sprites by semantic ID; state drawn on the Canvas
-    private final Bitmap[] skinAtlas = new Bitmap[2];   // by skinIndex
-    private final boolean[] skinTried = new boolean[2];
+    // (docs/SWAP2-NATIVE-ZELDA40-TOUCH-v1.md), the new games' own skins. Only the current skin's atlas is kept (a 1254x1254 ARGB atlas is 6 MiB; seven of them
+    // would be 42): decoded once, unscaled, when the skin becomes current, and let go when another skin (or none) replaces it; sprites by semantic ID; state
+    // drawn on the Canvas
+    private Bitmap skinAtlas;              // the decoded atlas of atlasSkin; null when it did not decode
+    private TouchProfile.Skin atlasSkin;   // the skin skinAtlas belongs to
+    private TouchProfile.Skin atlasFailed; // a skin whose atlas did not decode: not tried again on every layout (plain shapes are drawn instead)
     private TouchProfile.Skin skin;   // the profile's skin; null for Bananza and Racing (their own artwork)
     private boolean skinV2;           // the skin's landscape geometry (TouchProfile.placeSkin), not an old placement the user customized
     private String baseKey;         // the profile's layout key (v1) prof was chosen for
@@ -228,7 +232,8 @@ final class TouchControls extends View {
         safeLeft = safeTop = 0; safeRight = w; safeBottom = h;
         Arrays.fill(icons, -1);
         Arrays.fill(actions, null);
-        boolean actionLayout = !TouchProfile.CLASSIC.equals(profile) && w > h;
+        // The new games' skins are drawn like Classic (the plain controller in their skin's geometry), never as an action layout
+        boolean actionLayout = !TouchProfile.CLASSIC.equals(profile) && !TouchProfile.gameSkinProfile(profile) && w > h;
         skin = wanted;
         skinV2 = skin != null && w > h && prof.startsWith("v2/");
         int left = 0, topInset = 0, right = 0, bottom = 0;
@@ -244,16 +249,19 @@ final class TouchControls extends View {
             }
             safeLeft = left; safeTop = topInset; safeRight = w - right; safeBottom = h - bottom;
         }
-        if (skin != null && !skinTried[skinIndex(skin)]) {   // decoded once, unscaled; drawing reuses it
-            int index = skinIndex(skin);
-            skinTried[index] = true;
-            BitmapFactory.Options options = new BitmapFactory.Options(); options.inScaled = false;
+        if (skin != atlasSkin) {   // decoded once per skin, unscaled; drawing reuses it. The atlas it replaces is only dropped, never recycled: a frame already
+            // recorded may still draw it, and the collector frees its pixels once nothing does
+            atlasSkin = skin; skinAtlas = null;
+        }
+        if (skin != null && skinAtlas == null && skin != atlasFailed) {
+            BitmapFactory.Options options = new BitmapFactory.Options(); options.inScaled = false;   // ARGB_8888, premultiplied: the PNG's own alpha
             Bitmap decoded = BitmapFactory.decodeResource(getResources(), skinResource(skin), options);
             if (decoded != null && (decoded.getWidth() != skin.width || decoded.getHeight() != skin.height)) {   // the measured rectangles address only that size
                 Native.note("[RED] touch artwork: " + skin.id + " decoded at " + decoded.getWidth() + "x" + decoded.getHeight() + ", not " + skin.width + "x" + skin.height + ": not used");
                 decoded = null;
             }
-            skinAtlas[index] = decoded;
+            skinAtlas = decoded;
+            atlasFailed = decoded == null ? skin : null;
             Native.note("touch artwork: " + skin.id + ", loaded=" + (decoded != null) + (decoded != null ? " " + decoded.getWidth() + "x" + decoded.getHeight() : ""));
         }
         if (skin != null && tintsFor != skin) {
@@ -626,12 +634,17 @@ final class TouchControls extends View {
     /** A sprite skin's gear: shown with the controls, it opens the controls' settings and sends nothing to the game */
     private boolean gearShown() { return skinBitmap() != null && active() && !editing; }
 
-    private static int skinIndex(TouchProfile.Skin s) { return s == TouchProfile.ZELDA40_SKIN ? 1 : 0; }
+    /** The atlas resource of a skin: each of the new games' skins its own, Zelda the anniversary atlas, Classic the standard skin v2 */
     private static int skinResource(TouchProfile.Skin s) {
+        if (s == TouchProfile.RAIDERS_SKIN) return dev.nxnative.android.R.drawable.s2_splatoon_raiders_controls_v1;
+        if (s == TouchProfile.STARFOX_SKIN) return dev.nxnative.android.R.drawable.s2_star_fox_controls_v1;
+        if (s == TouchProfile.FORTUNES_WEAVE_SKIN) return dev.nxnative.android.R.drawable.s2_fire_emblem_fortunes_weave_controls_v1;
+        if (s == TouchProfile.TENNIS_SKIN) return dev.nxnative.android.R.drawable.s2_mario_tennis_fever_controls_v1;
+        if (s == TouchProfile.MYSTERIOUS_BOOK_SKIN) return dev.nxnative.android.R.drawable.s2_yoshi_mysterious_book_controls_v1;
         return s == TouchProfile.ZELDA40_SKIN ? dev.nxnative.android.R.drawable.s2_zelda40_controls : dev.nxnative.android.R.drawable.s2_standard_controls_v2;
     }
     /** The current skin's decoded atlas; null without a skin or when it did not decode (the controls are then drawn as plain shapes) */
-    private Bitmap skinBitmap() { return skin == null ? null : skinAtlas[skinIndex(skin)]; }
+    private Bitmap skinBitmap() { return skin == null || atlasSkin != skin ? null : skinAtlas; }
     private boolean onGear(float x, float y) { float dx = x - gx, dy = y - gy; return gearShown() && dx * dx + dy * dy <= gearGrab * gearGrab; }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
@@ -798,10 +811,10 @@ final class TouchControls extends View {
     private void drawStandard(Canvas c, int i, long now, boolean motion) {
         int accent = cx[i] < getWidth() * 0.45f ? 0 : cx[i] > getWidth() * 0.55f ? 1 : 2;
         if (kind[i] == DPAD) {   // one 8-way region (the host keeps diagonals); each direction's sprite at the skin's measured offset, lit by its own bit
-            float half = vw[i] * skin.dpadSprite;
+            float reach = Math.min(vw[i], vh[i]), half = reach * skin.dpadSprite;   // a regular cross in the region's smaller half extent (a square region: either)
             for (int k = 0; k < 4; k++) {
                 float g = glow(i, DPAD_BITS[k], now, motion), s = motion ? 1 + 0.03f * g : 1;
-                drawSprite(c, skin.dpad[k], cx[i] + skin.dpadDx[k] * vw[i], cy[i] + skin.dpadDy[k] * vh[i], half * s, half * s, opacity, g, accent);
+                drawSprite(c, skin.dpad[k], cx[i] + skin.dpadDx[k] * reach, cy[i] + skin.dpadDy[k] * reach, half * s, half * s, opacity, g, accent);
             }
         } else if (kind[i] == STICK) {
             boolean left = stick[i] == 0;
@@ -920,6 +933,11 @@ final class TouchControls extends View {
     }
 
     static int profileLabel(String value) {
+        if (TouchProfile.RAIDERS.equals(value)) return dev.nxnative.android.R.string.s2_touch_splatoon_raiders;
+        if (TouchProfile.STARFOX.equals(value)) return dev.nxnative.android.R.string.s2_touch_star_fox;
+        if (TouchProfile.FORTUNES_WEAVE.equals(value)) return dev.nxnative.android.R.string.s2_touch_fortunes_weave;
+        if (TouchProfile.TENNIS.equals(value)) return dev.nxnative.android.R.string.s2_touch_tennis_fever;
+        if (TouchProfile.MYSTERIOUS_BOOK.equals(value)) return dev.nxnative.android.R.string.s2_touch_yoshi_book;
         if (TouchProfile.ZELDA.equals(value)) return dev.nxnative.android.R.string.s2_touch_zelda;
         if (TouchProfile.BANANZA.equals(value)) return dev.nxnative.android.R.string.s2_touch_bananza;
         if (TouchProfile.RACING.equals(value)) return dev.nxnative.android.R.string.s2_touch_racing;

@@ -5,6 +5,7 @@
 // Per-primitive fragment values duplicated by the mesh fallback's pulling vertex stage:
 // PerPrimitiveEXT becomes Flat and the mesh extension/capability are removed in place.
 int vka_spv_mesh_fragment(uint32_t *w, size_t *nw);
+uint32_t *vka_spv_nan_preserve(const uint32_t *w, size_t nw, size_t *out_nw);   // SignedZeroInfNanPreserve 32 on each entry point; NULL = unchanged (vka_dev.c host_csm)
 // The vertex module w (nw words) with the vec4 float Input variables at the locations of umask retyped as uvec4 and those of smask as ivec4, every load of them bit-cast back
 // to float: the shader then sees the integer register bits Maxwell's fetch gives an integer format. A malloc'd copy (*out_nw words), or NULL with the reason in err
 uint32_t *vka_spv_vin_retype(const uint32_t *w, size_t nw, uint32_t umask, uint32_t smask, size_t *out_nw, char *err, size_t errn);

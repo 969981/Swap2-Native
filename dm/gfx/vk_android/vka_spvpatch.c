@@ -600,7 +600,7 @@ static int no_result(uint32_t op) {
 uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, const vka_spv_imgsel *sel, int nsel, size_t *out_nw, char *err, size_t errn) {
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
     // tag[id]: selection + 1 | what the id is (a pointer to the array, to one element; an image; a sampled image)
-    enum { MAXS = 8, TG_PARR = 1 << 8, TG_PIMG = 2 << 8, TG_IMG = 3 << 8, TG_SIMG = 4 << 8 };
+    enum { MAXS = 16, TG_PARR = 1 << 8, TG_PIMG = 2 << 8, TG_IMG = 3 << 8, TG_SIMG = 4 << 8 };
     uint32_t *dset = NULL, *dbind = NULL, *def = NULL, *vty = NULL, *tag = NULL; uint8_t *tk = NULL, *tn = NULL; vec_t o = {0};
     if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
     if (nsel <= 0 || nsel > MAXS) { snprintf(err, errn, "%d images to retype (1 to %d)", nsel, MAXS); return NULL; }
@@ -1755,4 +1755,35 @@ int vka_spv_declares_int64(const uint32_t *w, size_t nw) {   // 1 = OpCapability
     if (nw < 5 || w[0] != 0x07230203) return 0;
     for (size_t i = 5; i < nw;) { uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len) return 0; if (op == 17 && len >= 2 && w[i + 1] == 11) return 1; if (op == 54) return 0; i += len; }   // (capabilities come first; stops at the first function)
     return 0;
+}
+// DM_VK_NAN_PRESERVE (vka_dev.c host_csm): the module asks the driver to keep signed zeros, infinities and NaNs in its 32-bit float math (SPV_KHR_float_controls'
+// SignedZeroInfNanPreserve, an execution mode on each entry point). Without it a Vulkan compiler may assume no NaN or infinity, as Metal's fast math does: the translator's
+// clamps written as x * inf then min / max (Maxwell's semantics: Unreal's film grain in Yoshi and the Mysterious Book's tonemap, nxnative's fix there was Metal's relaxed
+// math mode) can then turn into NaN, and a NaN written to an RGBA8 target is 0, black. The result: a new module (malloc), NULL = not changed (not SPIR-V, or out of memory)
+uint32_t *vka_spv_nan_preserve(const uint32_t *w, size_t nw, size_t *out_nw) {
+    enum { OpExtension = 10, OpEntryPoint = 15, OpExecutionMode = 16, OpCap = 17, CapSZINP = 4466, ModeSZINP = 4461 };
+    if (nw < 5 || w[0] != 0x07230203) return NULL;
+    size_t cap_end = 0, ep_end = 0; uint32_t eps[16]; int nep = 0, has_cap = 0, has_ext = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16; if (!len || i + len > nw) return NULL;
+        if (op == OpCap) { cap_end = i + len; if (w[i + 1] == CapSZINP) has_cap = 1; }
+        else if (op == OpExtension && len >= 2 && !strncmp((const char *)&w[i + 1], "SPV_KHR_float_controls", 4 * (len - 1))) has_ext = 1;
+        else if (op == OpEntryPoint && len >= 3) { if (nep < 16) eps[nep++] = w[i + 2]; ep_end = i + len; }
+        else if (op == OpExecutionMode && len >= 3 && w[i + 2] == ModeSZINP) return NULL;   // (already asked)
+        else if (op == 54) break;   // OpFunction: the declarations are over
+        i += len;
+    }
+    if (!cap_end || !ep_end || !nep) return NULL;
+    static const char ext[] = "SPV_KHR_float_controls"; uint32_t ew = (uint32_t)(sizeof ext + 3) / 4;   // (with its terminating zero)
+    int need_ext = !has_ext && w[1] < 0x00010400;   // (core in SPIR-V 1.4)
+    size_t add = (has_cap ? 0 : 2) + (need_ext ? 1 + ew : 0) + 4 * (size_t)nep;
+    uint32_t *o = malloc((nw + add) * 4); if (!o) return NULL;
+    size_t n = 0;
+    memcpy(o, w, cap_end * 4); n = cap_end;
+    if (!has_cap) { o[n++] = 2u << 16 | OpCap; o[n++] = CapSZINP; }
+    if (need_ext) { o[n++] = (1 + ew) << 16 | OpExtension; memset(&o[n], 0, ew * 4); memcpy(&o[n], ext, sizeof ext); n += ew; }
+    memcpy(o + n, w + cap_end, (ep_end - cap_end) * 4); n += ep_end - cap_end;
+    for (int k = 0; k < nep; k++) { o[n++] = 4u << 16 | OpExecutionMode; o[n++] = eps[k]; o[n++] = ModeSZINP; o[n++] = 32; }
+    memcpy(o + n, w + ep_end, (nw - ep_end) * 4); n += nw - ep_end;
+    *out_nw = n; return o;
 }

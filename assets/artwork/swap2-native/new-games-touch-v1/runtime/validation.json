@@ -1,0 +1,95 @@
+{
+  "image_pixels_modified": false,
+  "profiles": [
+    {
+      "profile": "splatoon-raiders",
+      "image": "splatoon-raiders-atlas-v1.png",
+      "size": [
+        1254,
+        1254
+      ],
+      "mode": "RGBA",
+      "sprite_count": 25,
+      "zero_alpha_fraction": 0.6004,
+      "near_zero_alpha_fraction": 0.6568,
+      "ring_hole_max_alpha": {
+        "left_stick_base": 0,
+        "right_stick_base": 0
+      },
+      "rectangles_non_overlapping": true,
+      "sha256": "ace1668cc3360bc6df855e965bb03fc0843b4ed2da4ba1201f9ea742d09ae961"
+    },
+    {
+      "profile": "star-fox",
+      "image": "star-fox-atlas-v1.png",
+      "size": [
+        1254,
+        1254
+      ],
+      "mode": "RGBA",
+      "sprite_count": 25,
+      "zero_alpha_fraction": 0.6499,
+      "near_zero_alpha_fraction": 0.6971,
+      "ring_hole_max_alpha": {
+        "left_stick_base": 0,
+        "right_stick_base": 0
+      },
+      "rectangles_non_overlapping": true,
+      "sha256": "da6f0e58a19b3f7ca6c3df68fbbb3949d1bee53baa7fd16c895cf100987c0fb2"
+    },
+    {
+      "profile": "fire-emblem-fortunes-weave",
+      "image": "fire-emblem-fortunes-weave-atlas-v1.png",
+      "size": [
+        1254,
+        1254
+      ],
+      "mode": "RGBA",
+      "sprite_count": 25,
+      "zero_alpha_fraction": 0.5713,
+      "near_zero_alpha_fraction": 0.6497,
+      "ring_hole_max_alpha": {
+        "left_stick_base": 0,
+        "right_stick_base": 0
+      },
+      "rectangles_non_overlapping": true,
+      "sha256": "8fce94dc080363adfabc7da9336dcf4072ea3d4380d45df40e705d80d00a3710"
+    },
+    {
+      "profile": "mario-tennis-fever",
+      "image": "mario-tennis-fever-atlas-v1.png",
+      "size": [
+        1254,
+        1254
+      ],
+      "mode": "RGBA",
+      "sprite_count": 25,
+      "zero_alpha_fraction": 0.5731,
+      "near_zero_alpha_fraction": 0.636,
+      "ring_hole_max_alpha": {
+        "left_stick_base": 1,
+        "right_stick_base": 1
+      },
+      "rectangles_non_overlapping": true,
+      "sha256": "db372569d4a1092ea9f9852b35650c86e0c6add90942a4d35b2606761a3dc970"
+    },
+    {
+      "profile": "yoshi-mysterious-book",
+      "image": "yoshi-mysterious-book-atlas-v1.png",
+      "size": [
+        1254,
+        1254
+      ],
+      "mode": "RGBA",
+      "sprite_count": 25,
+      "zero_alpha_fraction": 0.4088,
+      "near_zero_alpha_fraction": 0.63,
+      "ring_hole_max_alpha": {
+        "left_stick_base": 0,
+        "right_stick_base": 1
+      },
+      "rectangles_non_overlapping": true,
+      "sha256": "ba76841c3937fdf614fd3c32a7fa66be5b975da9fc4f05f796f92d185b3bd656"
+    }
+  ]
+}

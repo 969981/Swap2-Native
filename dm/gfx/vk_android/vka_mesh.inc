@@ -4,6 +4,8 @@
 #include "vka_mesh_control_spv.h"
 #include "vka_mesh_compact_spv.h"
 #include "vka_mesh_pack.h"
+#include <errno.h>
+#include <sys/stat.h>   // (mkdir: DM_VK_MESH_DUMP)
 // The fallback's info block (scratch of the draw): the controller's records and the host's parameters (mesh_emulate); words 0-19 are the report (its copy: 80 bytes),
 // 20-22 the dispatch of a packed module (DM_VK_MESH_PACK: half the workgroups, rounded up, selftest/mesh_control.comp)
 enum { MESH_INFO = 96 };
@@ -413,7 +415,8 @@ enum { MESH_NCHK = 256 };
 static vka_layout g_mesh_chk_layout; static VkPipeline g_mesh_chk_pipeline;
 static VkBuffer g_mesh_ref; static VkDeviceMemory g_mesh_ref_mem; static VkDeviceSize g_mesh_ref_size;
 static vka_span g_mesh_chk_res; static _Atomic uint8_t g_mesh_chk_busy[MESH_NCHK]; static unsigned g_mesh_chk_next;
-static _Atomic uint64_t g_mesh_chk_ok, g_mesh_chk_bad;
+static _Atomic uint64_t g_mesh_chk_ok, g_mesh_chk_bad, g_mesh_tw_ok[2], g_mesh_tw_bad[2];   // (DM_VK_MESH_TWICE: [0] task, [1] mesh)
+static unsigned g_mesh_twice_n;   // DM_VK_MESH_TWICE: the dispatches seen (the replay thread)
 static int mesh_check_init(void) {
     static int failed;
     if (g_mesh_chk_pipeline) return 1;
@@ -447,7 +450,7 @@ static int mesh_check_init(void) {
     vk.vkDestroyShaderModule(V.dev, mod, NULL);
     if (r) { VRED("task/mesh pack check pipeline: %d", r); return 0; }
     failed = 0;
-    VRED_ONCE("task/mesh fallback: packed modules checked against the library's (DM_VK_MESH_PACK_CHECK): each checked dispatch runs twice, GPU times are not representative");
+    VRED_ONCE("task/mesh fallback: dispatches checked by a second run (DM_VK_MESH_PACK_CHECK: against the library's module; DM_VK_MESH_TWICE: against itself): GPU times are not representative");
     return 1;
 }
 static int mesh_check_take(void) {
@@ -461,10 +464,23 @@ static int mesh_check_take(void) {
     }
     return -1;
 }
-typedef struct { int slot, stage; uint64_t key; } mesh_chk;
+typedef struct { int slot, stage; uint64_t key; int twice; } mesh_chk;
 static void mesh_check_report(void *arg) {   // the completion thread
     mesh_chk *c = arg; uint32_t r[4]; memcpy(r, g_mesh_chk_res.ptr + (size_t)c->slot * 16, 16);
     atomic_store_explicit(&g_mesh_chk_busy[c->slot], 0, memory_order_release);
+    if (c->twice) {   // DM_VK_MESH_TWICE: the module against its own first run. The words are the dispatch's workgroups' slots (r[1] / stride: the workgroup)
+        // A task program's payload may legitimately differ (a workgroup that compacts its visible groups with atomics writes them in another order each run); a mesh
+        // program's output reads the same payload both times, so a difference there is the module's own. Counted and logged per stage
+        int m = c->stage == 7; const char *sn = m ? "mesh" : "task";
+        uint64_t nb = atomic_load(&g_mesh_tw_bad[m]), ok = atomic_load(&g_mesh_tw_ok[m]);
+        if (r[0]) {
+            nb = atomic_fetch_add(&g_mesh_tw_bad[m], 1) + 1;
+            if (nb <= 100) VRED("task/mesh twice: %s %016llx, %u workgroups, %u words: %u differ between two runs on the same inputs, the first at word %u (%llu of %llu checked %s dispatches differed)",
+                               sn, (unsigned long long)c->key, r[3], r[2], r[0], r[1], (unsigned long long)nb, (unsigned long long)(nb + ok), sn);
+        } else ok = atomic_fetch_add(&g_mesh_tw_ok[m], 1) + 1;
+        if (!((nb + ok) & 1023)) VLOG("task/mesh twice: %s dispatches checked %llu, the same words twice %llu, differed %llu", sn, (unsigned long long)(nb + ok), (unsigned long long)ok, (unsigned long long)nb);
+        free(c); return;
+    }
     if (r[0]) {
         uint64_t nb = atomic_fetch_add(&g_mesh_chk_bad, 1) + 1;
         if (nb <= 64) VRED("task/mesh pack check: %s %016llx, %u workgroups, %u words: %u differ from the library's module, the first at word %u", c->stage == 6 ? "task" : "mesh",
@@ -603,8 +619,15 @@ static int mesh_compute(vka_dstate *d, vka_shader *s, int stage) {
     VkDeviceSize tsize = stage == 7 ? g_mesh_output_size : g_mesh_payload_size;
     uint32_t twords = ((const uint32_t *)g_mesh_info.ptr)[stage == 7 ? 12 : 11];   // (the host's parameters: the output stride, the payload words; the controller leaves them)
     int nchk = pk ? VKA_ENV("DM_VK_MESH_PACK_CHECK", 0) : 0;
-    if (nchk > 0 && pke->checks < nchk && twords && !draw_writes(sh, d) && mesh_check_init() && (chk = mesh_check_take()) >= 0) {
-        pke->checks++;
+    // DM_VK_MESH_TWICE=<k>: every k-th dispatch of a module that is not packed runs twice on the same inputs, the first result kept aside and compared with the second
+    // (mesh_check_pass, as the pack check). A difference means the module's result is not a function of its inputs on this device: a race between its invocations
+    // (shared memory or a subgroup assumption the device's scheduling breaks) or a read of memory a dispatch of its own changes. The first run starts from one sentinel
+    // in the words it writes, the second from another, so a module that reads an output word before writing it (what the buffer held: in normal running the previous
+    // draws' outputs) differs too; a word left unwritten by both runs is not counted
+    int ntw = pk ? 0 : VKA_ENV("DM_VK_MESH_TWICE", 0), twice = 0;
+    if (ntw > 0 && !(g_mesh_twice_n++ % (unsigned)ntw) && twords && !draw_writes(sh, d) && mesh_check_init() && (chk = mesh_check_take()) >= 0) twice = 1;
+    if (twice || (nchk > 0 && pke->checks < nchk && twords && !draw_writes(sh, d) && mesh_check_init() && (chk = mesh_check_take()) >= 0)) {
+        if (!twice) pke->checks++;
         vka_barrier(g_cb);
         mesh_check_pass(2, target, tsize, twords, chk);
         g_pd[1].n = 0; if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE, NULL)) return 0;
@@ -612,7 +635,7 @@ static int mesh_compute(vka_dstate *d, vka_shader *s, int stage) {
         vk.vkCmdDispatchIndirect(g_cb, g_mesh_info.buf, g_mesh_info.off);
         vka_barrier(g_cb);
         mesh_check_pass(0, target, tsize, twords, chk);
-        mesh_check_pass(2, target, tsize, twords, chk);
+        mesh_check_pass(twice ? 3 : 2, target, tsize, twords, chk);   // (the twice check starts its second run from another sentinel: what a module reads before it writes shows)
         g_pd[1].n = 0; if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE, NULL)) return 0;
     }
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, pk ? pk : p);
@@ -624,7 +647,7 @@ static int mesh_compute(vka_dstate *d, vka_shader *s, int stage) {
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = g_mesh_chk_res.buf, .offset = g_mesh_chk_res.off + (VkDeviceSize)chk * 16, .size = 16};
         vk.vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &hb, 0, NULL);
         mesh_chk *c = malloc(sizeof *c);
-        if (c) { *c = (mesh_chk){chk, stage, s->key}; vka_after(vka_fence_last() + 1, mesh_check_report, c); }
+        if (c) { *c = (mesh_chk){chk, stage, s->key, twice}; vka_after(vka_fence_last() + 1, mesh_check_report, c); }
         else atomic_store(&g_mesh_chk_busy[chk], 0);
     }
     if (vka_gp_active) vka_gp_compute(s->key, 0, 0, 0, 1);   // DM_VK_GPUPROF: the step the barrier below ends names the task or mesh program it ran
@@ -678,6 +701,74 @@ out:
     g_mesh_aux = 0; g_mesh_pull = g_mesh_fragment = NULL; g_mesh_compact_on = 0; return ok;
 }
 
+// ---------- One draw's fallback buffers for a comparison between drivers (DM_VK_MESH_DUMP, live, diagnostic) ----------
+// DM_VK_MESH_DUMP=<n>[,<n>...]: the frame's n-th emulated draws (counted as DM_VK_MESH_DIAG_LIMIT counts them, from 1) copy what the fallback computed into files of
+// DM_VK_MESH_DUMP_DIR (default DM_TEMP/meshdump): the task payload after the task compute (its first 4 MiB), and for each batch the controller's info block and the
+// mesh compute's output (capacity x stride bytes; info word 0 is the batch's workgroups, word 12 the stride in words). Each is a GPU copy right after the compute that
+// wrote it, into a host-visible block of its own, written to <dir>/f<frame>_d<n>_<what>.bin when the submission is done; <dir>/index.txt gets a line per file with the
+// draw's shaders. Two drivers replaying one capture (nxreplay) then compare word by word what each computed. Slow, files of up to 64 MiB a batch: a few draws only
+typedef struct { void *h; vka_span s; VkDeviceSize n; char path[600], line[300]; } mesh_dump;
+static void mesh_dump_write(void *arg) {   // the completion thread
+    mesh_dump *m = arg; FILE *f = fopen(m->path, "wb");
+    if (f) { fwrite(m->s.ptr, 1, (size_t)m->n, f); fclose(f); }
+    else VRED("task/mesh dump: %s not written (%s)", m->path, strerror(errno));
+    char ix[620]; snprintf(ix, sizeof ix, "%.*s/index.txt", (int)(strrchr(m->path, '/') - m->path), m->path);
+    FILE *g = fopen(ix, "a"); if (g) { fprintf(g, "%s %s %llu bytes\n", strrchr(m->path, '/') + 1, m->line, (unsigned long long)m->n); fclose(g); }
+    vka_static_block_free(m->h); free(m);
+}
+static int mesh_dump_want(unsigned ordinal) {
+    char v[256]; if (!vka_env_str("DM_VK_MESH_DUMP", v, sizeof v) || !*v) return 0;
+    for (char *p = v; *p; ) { char *e; unsigned long n = strtoul(p, &e, 10); if (e == p) break; if (n == ordinal) return 1; p = *e ? e + 1 : e; }
+    return 0;
+}
+static void mesh_dump_take(const vka_span *src, VkDeviceSize n, const char *what, unsigned ordinal, const char *line) {
+    if (!src->buf || !n) return;
+    char dir[512];
+    if (!vka_env_str("DM_VK_MESH_DUMP_DIR", dir, sizeof dir) || !*dir) {
+        char t[400]; if (!vka_env_str("DM_TEMP", t, sizeof t) || !*t) { VRED_ONCE("task/mesh dump: no DM_VK_MESH_DUMP_DIR and no DM_TEMP: nothing dumped"); return; }
+        snprintf(dir, sizeof dir, "%s/meshdump", t);
+    }
+    mkdir(dir, 0777);
+    mesh_dump *m = calloc(1, sizeof *m); if (!m) return;
+    m->h = vka_static_block(n, &m->s); if (!m->h) { free(m); return; }
+    m->n = n;
+    snprintf(m->path, sizeof m->path, "%s/f%llu_d%u_%s.bin", dir, (unsigned long long)vka_frame(), ordinal, what);
+    snprintf(m->line, sizeof m->line, "%s", line);
+    vka_rp_end(); vka_barrier(g_cb);   // (the compute that wrote it is done and its writes visible to the copy)
+    VkBufferCopy cp = {src->off, m->s.off, n}; vk.vkCmdCopyBuffer(g_cb, src->buf, m->s.buf, 1, &cp);
+    VkBufferMemoryBarrier hb = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = m->s.buf, .offset = m->s.off, .size = n};
+    vk.vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &hb, 0, NULL);
+    vka_barrier(g_cb);   // (the fallback's next writes to the buffer come after the copy read it)
+    vka_after(vka_fence_last() + 1, mesh_dump_write, m);
+}
+// The guest buffers a stage of the fallback read (its uniform and storage buffers as bound, g_wk's table of that stage's last walk: at most 4 MiB each, 64 KiB when the
+// size is not known), <prefix>in_<binding>.bin, the index line naming each one's guest address and size, and the stage's c0 as the host fills it, <prefix>c0.bin
+// (task stage: prefix "t"): inputs that differ between drivers were written differently earlier
+static void mesh_dump_inputs(vka_dstate *d, int stage, unsigned ordinal, const char *dline) {
+    const char *pre = stage == 6 ? "t" : ""; char what[32];
+    size_t c0n = vka_drv_size(0); void *c0h; vka_span c0s;
+    if (c0n && (c0h = vka_static_block(c0n, &c0s))) {
+        vka_drv_fill(&d->b, stage, 0, g_wk.pool[stage], c0s.ptr);
+        char dir[512], p[640];
+        if (vka_env_str("DM_VK_MESH_DUMP_DIR", dir, sizeof dir) && *dir) {
+            snprintf(p, sizeof p, "%s/f%llu_d%u_%sc0.bin", dir, (unsigned long long)vka_frame(), ordinal, pre);
+            FILE *f = fopen(p, "wb"); if (f) { fwrite(c0s.ptr, 1, c0n, f); fclose(f); }
+        }
+        vka_static_block_free(c0h);
+    }
+    for (int i = 0; i < g_wk.n[stage]; i++) {
+        const vka_res *r = &g_wk.r[stage][i]; if (r->what != VKA_R_BUF || !r->addr) continue;
+        uint64_t want = r->size ? r->size : 65536; if (want > (4u << 20)) want = 4u << 20;
+        VkBuffer b; VkDeviceSize o; uint64_t n = vka_addr_run(r->addr, want, &b, &o); if (!n) continue;
+        vka_span sp = {b, NULL, o}; char il[360];
+        snprintf(what, sizeof what, "%sin_%u", pre, r->binding);
+        snprintf(il, sizeof il, "%s; binding %u %s at %#llx size %#llx", dline, r->binding, r->desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ? "storage" : "uniform",
+                 (unsigned long long)r->addr, (unsigned long long)r->size);
+        mesh_dump_take(&sp, n, what, ordinal, il);
+    }
+}
+
 static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw) {
     vka_shader *ts = NULL, *ms = NULL, *fs = NULL; unsigned bad = 0;
     const prog_t *mp = d->bst[7];
@@ -687,14 +778,17 @@ static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_s
     { vka_shader *const tmf[3] = {ts, ms, fs}; if (draw_off(tmf, 3)) return 1; }   // DM_VK_DRAW_OFF (vka_draw.c): left out before its controller, compute and pass break
     int grass = foliage_action(ms->key);   // (DM_VK_FOLIAGE: 0 this draw is left out, 1 the controller keeps half its groups, 2 all)
     if (!grass) { g_mesh_foliage_cut[0]++; return 1; }
+    // The draw's place among the frame's emulated draws, from 1 (DM_VK_MESH_DIAG_LIMIT, DM_VK_MESH_DUMP)
+    static uint64_t ord_frame = UINT64_MAX; static unsigned ord_n;
+    if (ord_frame != vka_frame()) { ord_frame = vka_frame(); ord_n = 0; }
+    unsigned ordinal = ++ord_n;
     // Replay bisection only: omitted geometry is explicitly not a visual fix.
     int diag_limit = VKA_ENV("DM_VK_MESH_DIAG_LIMIT", 0);
     if (diag_limit > 0) {
-        static uint64_t frame = UINT64_MAX; static unsigned ordinal;
-        if (frame != vka_frame()) { frame = vka_frame(); ordinal = 0; }
-        if (++ordinal > (unsigned)diag_limit) return 1;
+        if (ordinal > (unsigned)diag_limit) return 1;
         VLOG("task/mesh diagnostic ordinal %u of limit %d", ordinal, diag_limit);
     }
+    int dump = mesh_dump_want(ordinal); char dline[300] = "";
     // DM_VK_MESH_BATCH_FIT (live, default 1): a direct draw without a task shader has exactly count mesh groups, so its batches end there, and a direct count of 0 draws
     // nothing at all (no controller, no pass break). 0 = batches over all 65535 groups, as before
     int fit = VKA_ENV("DM_VK_MESH_BATCH_FIT", 1);
@@ -725,6 +819,8 @@ static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_s
                (unsigned long long)(g_mesh_payload_size >> 10), (unsigned long long)(vka_fence_last() + 1));
           vka_after(vka_fence_last() + 1, mesh_crumb_done, (void *)(intptr_t)(cr + 1));
       } }
+    if (dump) snprintf(dline, sizeof dline, "task %016llx mesh %016llx count %d first %d indirect %#llx payload %u words stride %u capacity %u",
+                       (unsigned long long)(ts ? ts->key : 0), (unsigned long long)ms->key, dw->count, dw->first, (unsigned long long)dw->ind, pw, stride, capacity);
     uint32_t *ip = (uint32_t *)g_mesh_info.ptr; memset(ip, 0, MESH_INFO);
     ip[11] = pw; ip[12] = stride / 4; ip[13] = prims; ip[14] = topology; ip[15] = capacity; ip[16] = ts != NULL;
     int trace_mesh = VKA_ENV("DM_VK_MESH_TRACE_MS", 0);
@@ -790,6 +886,7 @@ static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_s
         if (!mesh_control(0, 0, &source, 1)) goto out;
         if (diag_stage == -1) { ok = 1; goto out; }
         if (ts && !mesh_compute(d, ts, 6)) goto out;
+        if (ts && dump) { mesh_dump_take(&g_mesh_payload, g_mesh_payload_size < (4u << 20) ? g_mesh_payload_size : (4u << 20), "payload", ordinal, dline); mesh_dump_inputs(d, 6, ordinal, dline); }
         if (!mesh_control(fuse_task ? 4 : 1, 0, &source, 0)) goto out;
         if (fuse_task) g_mesh_fused_task++;
     }
@@ -812,6 +909,17 @@ static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_s
         // (the fused controller wrote the first batch's records: the report's copy only read them, so the batch needs no controller and no barrier before its compute)
         g_mesh_batches++;
         if ((!((fuse || fuse_task) && !base) && !mesh_control(2, base, &source, base || copied)) || !mesh_compute(d, ms, 7)) goto out;
+        if (dump) {   // DM_VK_MESH_DUMP: this batch's info block and output, as the pulling draw below reads them
+            char what[32];
+            snprintf(what, sizeof what, "info_b%u", base / capacity); mesh_dump_take(&g_mesh_info, MESH_INFO, what, ordinal, dline);
+            snprintf(what, sizeof what, "out_b%u", base / capacity); mesh_dump_take(&g_mesh_output, (VkDeviceSize)capacity * stride, what, ordinal, dline);
+            // and, with the first batch, the controller's group table (binding DMSH_VK_MESH_OUT + 2) and the mesh program's inputs (mesh_dump_inputs; the task program's
+            // are dumped after its compute)
+            if (!base) {
+                snprintf(what, sizeof what, "groups"); mesh_dump_take(&g_mesh_offsets, 65536u * 8, what, ordinal, dline);
+                mesh_dump_inputs(d, 7, ordinal, dline);
+            }
+        }
         if (diag_stage == 2) continue;
         g_mesh_compact_on = mesh_compact(ms, capacity, prims, topology);
         g_mesh_pull = ms->mesh_vertex; g_mesh_fragment = fs;

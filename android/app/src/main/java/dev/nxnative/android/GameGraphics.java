@@ -13,7 +13,7 @@ import java.util.List;
 
 /** BananaNative 0.2.5 graphics choices in Swap2's settings UI, backed by the local renderer. */
 final class GameGraphics {
-    private static final String MODE = "graphics_mode", SHARP = "graphics_sharp", ASYNC = "graphics_async", TIMING = "graphics_timing", MEMORY = "graphics_memory", MESH = "graphics_mesh",
+    private static final String MODE = "graphics_mode", SHARP = "graphics_sharp", ASYNC = "graphics_async", TIMING = "graphics_timing", MEMORY = "graphics_memory", MESH = "graphics_mesh", GATE = "graphics_gate",
             FOLIAGE = "graphics_foliage", EFFECT = "graphics_effect_";
     private static final int[] MODES = {R.string.s2_up_original, R.string.s2_up_fsr1, R.string.s2_up_sgsr2, R.string.s2_up_fsr3};
     private static final int[] SHARPS = {R.string.s2_gfx_off, R.string.s2_fsr_sharp_softer, R.string.s2_fsr_sharp_soft, R.string.s2_fsr_sharp_default, R.string.s2_fsr_sharp_max};
@@ -33,6 +33,15 @@ final class GameGraphics {
      *  or "placed" (the driver maps GPU memory over it, the host's own default). A Redmagic 11 Air closes the game on every driver's placed maps and runs it on
      *  the alias (docs/reference/memory.md "A game killed from outside on placed guest memory") */
     static String memory(Context c, String id) { return Prefs.of(c).getString(key(MEMORY, id), Prefs.of(c).getString(MEMORY, "alias")); }
+    /** Prepare the next frame early (DM_VK_EVENT_GATE, vka_worker.c): "on", "off" or "profile" (the default: the game's own, its profile's event_gate row, off without
+     *  one). On, a GPU wait for an event the game's CPU sets does not park the replay: the next frame is recorded while the GPU still draws the last one */
+    static String gate(Context c, String id) { return Prefs.of(c).getString(key(GATE, id), Prefs.of(c).getString(GATE, "profile")); }
+    static boolean gateOn(Context c, String id) {
+        String g = gate(c, id);
+        if (!g.equals("profile")) return g.equals("on");
+        Profile p = id == null ? null : Profile.of(id);
+        return p != null && p.eventGate.equals("on");
+    }
     static String timing(Context c, String id) { return Prefs.of(c).getString(key(TIMING, id), Prefs.of(c).getString(TIMING, null)); }
     /** Whether the game's task/mesh geometry is drawn (default on). Off leaves every mesh draw out (DM_VK_MESH_DRAWS=0, live): in Ocarina of Time much of the foliage, the
      *  falling leaves and some models go, for about 10 fps in Kokiri Forest on the POCO F7 Ultra (GPU 48 to 30 ms a frame by the scarecrow) */
@@ -81,7 +90,7 @@ final class GameGraphics {
     static void reset(Context c, String id) {
         SharedPreferences.Editor e = Prefs.of(c).edit();
         for (String n : effects(id == null ? null : Profile.of(id))) e.remove(key(EFFECT + n, id));
-        for (String k : new String[] {MODE, SHARP, ASYNC, TIMING, MEMORY, MESH, FOLIAGE, "graphics_stretch", "graphics_ram_saver"}) e.remove(key(k, id));
+        for (String k : new String[] {MODE, SHARP, ASYNC, TIMING, MEMORY, MESH, GATE, FOLIAGE, "graphics_stretch", "graphics_ram_saver"}) e.remove(key(k, id));
         e.commit();
     }
     static void env(Context c, String id, List<String> env) {
@@ -93,6 +102,7 @@ final class GameGraphics {
             env.add("DM_MEM_FILEBACK=1");
             env.add("DM_MEM_FILEBACK_KINDS=shader,texture");
         }
+        env.add("DM_VK_EVENT_GATE=" + (gateOn(c, id) ? 1 : 0));   // (env.txt and the game's own lines come later and win)
         String ts = timing(c, id);
         if (ts != null && !ts.equals("profile")) env.add("DM_NVN_GPU_TS=" + ts);
         if (!memory(c, id).equals("placed")) env.add("DM_VK_ALIAS=prefer");
@@ -216,12 +226,19 @@ final class GameGraphics {
                     .toggle(c, effect(c, id, n), (button, on) -> effect(c, id, n, on, live)).view);
     }
 
-    /** Advanced, outside a run: RAM saver (a game's own), shaders compiled in the background, how the game's memory reaches the GPU, GPU timing */
+    /** Advanced, outside a run: RAM saver (a game's own), the next frame prepared early (the CPU gates), shaders compiled in the background, how the game's memory reaches the GPU, GPU timing */
     static void advancedRows(Context c, String id, LinearLayout box, Runnable again) {
         if (id != null) box.addView(new Ui.Setting(c, R.drawable.s2_ic_chip, c.getString(R.string.s2_gfx_ram_saver), null)
                 .value(c.getString(R.string.s2_gfx_ram_saver_note))
                 .toggle(c, Prefs.of(c).getBoolean(key("graphics_ram_saver", id), false),
                     (button, on) -> Prefs.of(c).edit().putBoolean(key("graphics_ram_saver", id), on).commit()).view);
+        String gate = gate(c, id), gateName = c.getString(gate.equals("profile") ? R.string.s2_gfx_game_default : gate.equals("on") ? R.string.s2_gfx_on : R.string.s2_gfx_off);
+        if (id != null && gate.equals("profile")) gateName += " (" + c.getString(gateOn(c, id) ? R.string.s2_gfx_on : R.string.s2_gfx_off) + ")";
+        box.addView(new Ui.Setting(c, R.drawable.s2_ic_gauge, c.getString(R.string.s2_gfx_gate), v ->
+                choose(c, id, GATE, R.string.s2_gfx_gate, names(c, new int[] {R.string.s2_gfx_game_default, R.string.s2_gfx_off, R.string.s2_gfx_on}),
+                    gate.equals("profile") ? 0 : gate.equals("off") ? 1 : 2,
+                    n -> Prefs.of(c).edit().putString(key(GATE, id), n == 0 ? "profile" : n == 1 ? "off" : "on").commit(), again))
+                .value(gateName + " · " + c.getString(R.string.s2_gfx_gate_note)).chevron(c).view);
         box.addView(new Ui.Setting(c, R.drawable.s2_ic_chip, c.getString(R.string.s2_gfx_async), v ->
                 choose(c, id, ASYNC, R.string.s2_gfx_async, names(c, new int[] {R.string.s2_gfx_off, R.string.s2_gfx_on}), async(c, id) ? 1 : 0,
                     n -> Prefs.of(c).edit().putBoolean(key(ASYNC, id), n == 1).commit(), again))

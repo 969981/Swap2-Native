@@ -1,0 +1,27 @@
+// mario-tennis-fever-atlas-v1.png — 1254 x 1254
+// Order: x, y, a, b, plus, minus, l, zl, r, zr, l3, r3, up, down, left, right, capture, home, c, visibility, left_stick_base, left_stick_cap, right_stick_base, right_stick_cap, settings
+{49, 56, 231, 244}, // x
+{289, 55, 470, 244}, // y
+{530, 54, 718, 246}, // a
+{768, 55, 958, 246}, // b
+{1022, 95, 1199, 206}, // plus
+{51, 331, 217, 436}, // minus
+{267, 329, 492, 441}, // l
+{512, 329, 737, 441}, // zl
+{755, 329, 980, 441}, // r
+{1000, 329, 1226, 441}, // zr
+{44, 566, 233, 681}, // l3
+{286, 566, 473, 681}, // r3
+{529, 543, 720, 694}, // up
+{773, 545, 957, 694}, // down
+{1021, 544, 1175, 695}, // left
+{72, 781, 232, 929}, // right
+{284, 766, 469, 953}, // capture
+{527, 766, 714, 953}, // home
+{768, 766, 958, 954}, // c
+{1016, 766, 1204, 954}, // visibility
+{30, 1003, 247, 1225}, // left_stick_base
+{285, 1021, 473, 1213}, // left_stick_cap
+{511, 999, 737, 1228}, // right_stick_base
+{774, 1021, 962, 1212}, // right_stick_cap
+{1013, 1017, 1209, 1214}, // settings

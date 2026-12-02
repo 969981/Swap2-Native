@@ -9,7 +9,7 @@
 #   nro.tsv, nro<i>.patched.bin and the rest   the NROs the game loads at run time with nn::ro (dm/tools/nro_collect.py: by the SHA-256s its NRRs list, from the RomFS or packed in
 #                a boot stub's main), collected into <work>/android-nro/ and rewritten like the modules; the host maps what nro.tsv lists (loader.c preload_nros). Not in pack.tsv's
 #                modules row: the launcher checks those against the dump's own files, and an NRO is not one
-#   build_src.sha256, rewrite_<module>.log
+#   build_src.sha256, rewrite_<module>.log, <module>.reuse.tsv (what the module's rewrite was made from and its files' SHA-256: dm/tools/rewrite_reuse.py)
 # The RomFS is not in the pack (the app gives the host <game folder>/<romfs> as DM_ROMFS) and neither is anything else of the dump but the rewritten code.
 # The game may be a NUP file instead of a folder (android/NUP.md): its packages are read in place (pack_dump.scan, dm/tools/nup.py), the modules and the RomFS are
 # named `<name>.nup:update/<version>/...` (or `:base/...`), the DLC `<name>.nup:addon/<title ID>/romfs`, and pack.tsv's paths are relative to the folder holding the file.
@@ -39,6 +39,7 @@ sys.path.insert(0, str(REPO / 'dm/gfx/tools'))
 import dmsh_chain
 sys.path.insert(0, str(REPO / 'dm/tools'))
 import exefs_patches
+import rewrite_reuse
 
 REWRITER = ('patch_nso.py', 'nso.py', 'nso_code.py', 'nso_asm.py', 'nso_match.py', 'sdk_patches.py', 'ue_cvar.py', 'ue_malloc.py', 'ue_region.py', 'loader_census.py')
 FORMAT = 2   # pack.tsv format; the launcher refuses another. 2: the pack carries game_profile.tsv (game.py runtime), which Swap2-Native's one host reads at start
@@ -56,7 +57,9 @@ class Error(Exception): pass
 # A key of the earlier formula (v1: the whole game.tsv, no other patches.py) counts as current when no other patches.py names the build and the game.tsv it
 # hashed is the profile's, or the pack's copy (<pack>/game.tsv, written after the rewrite) whose build rows are the profile's: the key proves the copy is the
 # file it was made with, and the rows the rewrite read are the same. upgrade_keys writes such a key in the current formula before the copy is replaced.
-# The launcher computes the same keys (RewriteKey.java; dm/tools/tests/test_android_rewritekey.py runs both).
+# The launcher computes the same keys (RewriteKey.java; dm/tools/tests/test_android_rewritekey.py runs both). A key made with an earlier rewriter file of identical
+# output counts too (EQUIV, below). A module whose key moved only with what its rewrite does not read (another build's row or patches) is kept by its record,
+# <module>.reuse.tsv (dm/tools/rewrite_reuse.py; the rewrite step only: the launcher still asks for Prepare, which then rewrites nothing).
 ROWS = 'game.tsv build rows'
 BUILD_ROW_TEXT = frozenset(range(0x20, 0x7f)) | {0x09}
 
@@ -92,28 +95,83 @@ def other_patches(g, data):
     return out
 
 
+# Earlier bytes of a REWRITER file whose rewrite output is the same as the current file's: dm/tools/rewriter_equiv/<file>.<commit> (the file as that commit has it,
+# commit in 7 to 40 lowercase hex digits; ported from Banana Native v0.1.4, f6eb0224). A file goes there ONLY when the rewrite output with it was checked byte-identical
+# to the current file's (docs/reference/rewriter.md "Equivalent rewriter files"); a key made with it then counts as current (rewrite_keys, the launcher's
+# RewriteKey.keys), so a change that only saves memory or time does not rewrite every prepared game again. Its <file>.<commit>.not, when there is one, lists the
+# module build IDs (32 hex digits, one a line, # comments) for which the output is not the same (a cut gated on that build since): for those modules the file is
+# not taken; a line of anything else makes the file count for no module. Each file stands for itself: a key made with any mix of current and equivalent files counts
+EQUIV = 'dm/tools/rewriter_equiv'   # under REPO
+EQUIV_NAME = re.compile(r'(.+)\.([0-9a-f]{7,40})')
+BID_LINE = re.compile(r'[0-9a-f]{32}')
+
+
+def equiv_not(b):
+    """The build IDs of a .not file (bytes), or None when a line is neither a build ID nor a comment (the file then counts for no module; RewriteKey.equivNot)"""
+    out = set()
+    for line in b.decode('latin-1').split('\n'):
+        line = line.strip(' \t\r')
+        if not line or line.startswith('#'): continue
+        if not BID_LINE.fullmatch(line): return None
+        out.add(line)
+    return out
+
+
+def equiv_files(bid=None):
+    """{REWRITER file: [earlier bytes, ...]} from EQUIV, by name, that count for a module of build ID bid (32 hex digits, or None: one whose ID is not known)"""
+    out = {}
+    eq = REPO / EQUIV
+    for p in sorted(eq.iterdir(), key=lambda p: p.name) if eq.is_dir() else []:
+        m = EQUIV_NAME.fullmatch(p.name)
+        if not m or m.group(1) not in REWRITER or not p.is_file(): continue
+        nf = p.with_name(p.name + '.not')
+        if nf.is_file() and ((no := equiv_not(nf.read_bytes())) is None or bid in no): continue
+        out.setdefault(m.group(1), []).append(p.read_bytes())
+    return out
+
+
+def module_bid(data):   # the module's build ID as other_patches and RewriteKey take it (an NSO's header +0x40, 32 hex digits), else None
+    return data[0x40:0x50].hex() if data[:4] == b'NSO0' and len(data) >= 0x60 else None
+
+
+def rewriter_variants(data):
+    """[[(REWRITER file, bytes), ...], ...]: the current files first, then each mix with earlier equivalent bytes (EQUIV) that count for the module of bytes data"""
+    eq = equiv_files(module_bid(data))
+    variants = [[]]
+    for f in REWRITER:
+        cur = (REPO / 'dm/tools' / f).read_bytes()
+        variants = [v + [(f, b)] for v in variants for b in [cur] + eq.get(f, [])]
+    return variants
+
+
 def rewrite_keys(src, g, mods=(), pack=None, xp=None):
-    """Every key that counts as the current rewriter's for the module, rewrite_key's first: the current formula, then (when no other patches.py names the build)
-    the v1 key with the profile's game.tsv, and with pack/game.tsv when pack names a pack folder whose copy has the profile's build rows (RewriteKey.keys).
-    mods: exefs_patches.find's [(label, path)]; xp: whether exefs_patches.py is hashed (default: when there are mods) and suffix as rewrite_key's"""
+    """Every key that counts as the current rewriter's for the module, rewrite_key's first: for the current REWRITER files and each mix with earlier equivalent
+    bytes (EQUIV) in their place, the current formula, then (when no other patches.py names the build) the v1 key with the profile's game.tsv, and with pack/game.tsv
+    when pack names a pack folder whose copy has the profile's build rows (RewriteKey.keys). mods: exefs_patches.find's [(label, path)]; xp: whether exefs_patches.py
+    is hashed (default: when there are mods) and suffix as rewrite_key's"""
     if xp is None: xp = bool(mods)
-    h = hashlib.sha256()
-    for f in REWRITER: part(h, f, (REPO / 'dm/tools' / f).read_bytes())
-    if xp: part(h, 'exefs_patches.py', (REPO / 'dm/tools/exefs_patches.py').read_bytes())
-    data = src.read_bytes(); part(h, src.name, data)
+    data = src.read_bytes()
+    variants = rewriter_variants(data)
     pp = g.dir / 'patches.py'
-    if pp.is_file(): part(h, 'patches.py', pp.read_bytes())
+    ppb = pp.read_bytes() if pp.is_file() else None
     gt = (g.dir / 'game.tsv').read_bytes()
     others = other_patches(g, data)
-    cur = h.copy()
-    for name, b in others: part(cur, name, b)
-    part(cur, ROWS, build_rows(gt))
-    hs = [cur]
-    if not others:
-        tails = [gt]
-        pg = pack / 'game.tsv' if pack is not None else None
-        if pg is not None and pg.is_file() and (pb := pg.read_bytes()) != gt and build_rows(pb) == build_rows(gt): tails.append(pb)
-        for b in tails: t = h.copy(); part(t, 'game.tsv', b); hs.append(t)
+    tails = [gt]
+    pg = pack / 'game.tsv' if pack is not None else None
+    if pg is not None and pg.is_file() and (pb := pg.read_bytes()) != gt and build_rows(pb) == build_rows(gt): tails.append(pb)
+    hs = []
+    for v in variants:
+        h = hashlib.sha256()
+        for f, b in v: part(h, f, b)
+        if xp: part(h, 'exefs_patches.py', (REPO / 'dm/tools/exefs_patches.py').read_bytes())
+        part(h, src.name, data)
+        if ppb is not None: part(h, 'patches.py', ppb)
+        cur = h.copy()
+        for name, b in others: part(cur, name, b)
+        part(cur, ROWS, build_rows(gt))
+        hs.append(cur)
+        if not others:
+            for b in tails: t = h.copy(); part(t, 'game.tsv', b); hs.append(t)
     suffix = ' target=android' + (f' mods={exefs_patches.digest(mods)}' if mods else '')
     return [t.hexdigest() + suffix for t in hs]
 
@@ -366,11 +424,15 @@ def rewrite(py, srcs, out, jobs, g, in_process=False, mods=None):
     mods = mods or {}
     env = dict(os.environ, DM_GAME=g.id, DM_REWRITE_J=str(max(1, (os.cpu_count() or 4) // max(1, len(srcs)))))
     todo = {}
+    def remember(m, src):   # what the module in the pack was made from (rewrite_reuse.record), for a later rewrite whose key moves; none for a module with mods
+        if mods.get(m): (out / (m + rewrite_reuse.RECORD)).unlink(missing_ok=True)
+        else: data = src.read_bytes(); rewrite_reuse.record(m, data, out, g.id, rewriter_variants(data), REPO)
     for m, src in srcs.items():
         keys = rewrite_keys(src, g, mods.get(m, ()), out); key = keys[0]; kf = out / f'{m}.android.key'
-        if (out / f'{m}.patched.bin').is_file() and kf.is_file() and (have := kf.read_text().strip()) in keys:   # the current key, or an earlier formula's of the same rewrite
+        if (out / f'{m}.patched.bin').is_file() and kf.is_file() and (have := kf.read_text().strip()) in keys:   # the current key, an equivalent rewriter's (EQUIV), an earlier formula's
             if have != key: tmp = out / f'{m}.android.key.tmp'; tmp.write_text(key + '\n'); os.replace(tmp, kf)   # its key in the current formula (upgrade_keys)
-            print(f'  {m}: unchanged, kept'); continue
+            print(f'  {m}: unchanged, kept'); remember(m, src); continue
+        if not mods.get(m) and (data := src.read_bytes()) and rewrite_reuse.keep(m, data, out, g.id, key, rewriter_variants(data), REPO): continue   # the key moved, the module's part of it did not
         todo[m] = (src, key)
     for m in todo: (out / f'{m}.android.key').unlink(missing_ok=True)   # every module to rewrite is unfinished from here on: no mix of old and new modules passes
     if in_process:
@@ -384,7 +446,7 @@ def rewrite(py, srcs, out, jobs, g, in_process=False, mods=None):
             if rc:
                 tail = (out / f'rewrite_{m}.log').read_text(errors='replace').splitlines()[-20:]
                 raise Error(f'patch_nso.py exit code {rc} on {m}:\n' + '\n'.join(tail))
-            swap_in(out, m, key)
+            swap_in(out, m, key); remember(m, src)
             print(f'  {m}: done ({time.monotonic() - t0:.1f} s)', flush=True)
         return
     procs = {}
@@ -404,7 +466,7 @@ def rewrite(py, srcs, out, jobs, g, in_process=False, mods=None):
                 if p.returncode:
                     tail = (out / f'rewrite_{m}.log').read_text(errors='replace').splitlines()[-20:]
                     raise Error(f'patch_nso.py exit code {p.returncode} on {m}:\n' + '\n'.join(tail))
-                swap_in(out, m, todo[m][1])
+                swap_in(out, m, todo[m][1]); remember(m, todo[m][0])
                 print(f'  {m}: done', flush=True)
             if procs: time.sleep(0.2)
     finally:

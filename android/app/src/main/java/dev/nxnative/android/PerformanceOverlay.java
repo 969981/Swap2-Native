@@ -32,6 +32,13 @@ final class PerformanceOverlay extends View {
     // Turnip (Mesa's open driver, VK_DRIVER_ID_MESA_TURNIP = 18) in place of Qualcomm's own: marked on the overlay, as it changes what runs (native mesh on some builds,
     // other compile times and frame rates), so a screenshot or video says which driver it came from
     private boolean turnip;
+    // The compact line's fields, each as wide as its text or its template (digits as 0, so the panel does not change width with the numbers), a gap between them
+    private static final String[] COMPACT_TEMPLATE = {"00.0 FPS", "00.0 ms", "RAM 0000 MB", "SoC 00.0°", "BAT 00.0°"};
+    private static final float[] COMPACT_SIZE = {15, 13, 13, 13, 13};
+    private static final float COMPACT_GAP = 12, COMPACT_PAD = 12, BADGE_TEXT = 10;
+    private static final Typeface FACE = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    private final float[] compactX = new float[COMPACT_TEMPLATE.length + 1];
+    private float compactW = 320;
     private final OnLayoutChangeListener parentLayout = (v,l,t,r,b,ol,ot,or,ob) -> { if (r-l != or-ol || b-t != ob-ot) { requestLayout(); post(this::place); } };
 
     PerformanceOverlay(Context c) {
@@ -53,7 +60,7 @@ final class PerformanceOverlay extends View {
     void gpu(String name, String driverName, String driverId, String customName) {
         gpu = name == null ? "GPU" : name; driver = driverName == null ? "" : driverName; custom = customName == null ? "" : customName;
         turnip = driver.toLowerCase(Locale.ROOT).contains("turnip") || "18".equals(driverId) || custom.toLowerCase(Locale.ROOT).contains("turnip");
-        requestLayout();
+        compactW = layoutCompact(); requestLayout();
         String n = gpu.toLowerCase(Locale.ROOT);
         brand = n.contains("adreno") ? "QUALCOMM" : n.contains("mali") || n.contains("immortalis") ? "ARM" : n.contains("nvidia") ? "NVIDIA" : n.contains("xclipse") ? "SAMSUNG" : "GPU";
         invalidate();
@@ -68,7 +75,10 @@ final class PerformanceOverlay extends View {
         boolean mode = Prefs.of(getContext()).getBoolean("overlay_detail", false);
         if (detail != mode) { detail = mode; requestLayout(); }
         history[0][next] = data.fps; history[1][next] = data.ms; history[2][next] = data.rss < 0 ? Float.NaN : data.rss / 1048576f;
-        next = (next + 1) % 96; count = Math.min(count + 1, 96); invalidate();
+        next = (next + 1) % 96; count = Math.min(count + 1, 96);
+        float w = layoutCompact();
+        if (Math.abs(w - compactW) > .5f) { compactW = w; requestLayout(); }
+        invalidate();
     }
 
     private void applyStyle() {
@@ -118,9 +128,21 @@ final class PerformanceOverlay extends View {
         }
         return true;
     }
-    private float compactWidth() { return turnip ? 600 : 520; }   // (room for the TURNIP badge after the battery temperature)
+    private float compactWidth() { return compactW; }
+    private String[] compactTexts() {
+        return new String[] {fps()+" FPS", number(data.ms)+" ms", "RAM "+(data.rss<0?"--":String.format(Locale.ROOT,"%.0f MB",data.rss/1048576f)), "SoC "+number(data.soc)+"°", "BAT "+number(data.battery)+"°"};
+    }
+    private float measure(String s, float size) { paint.setTextSize(size); paint.setTypeface(FACE); return paint.measureText(s); }
+    private float badgeWidth() { return measure("TURNIP", BADGE_TEXT) + 12; }
+    /** The compact line's field positions into compactX (the TURNIP badge last) and its width */
+    private float layoutCompact() {
+        String[] t = compactTexts(); float x = COMPACT_PAD;
+        for (int i = 0; i < t.length; i++) { compactX[i] = x; x += Math.max(measure(COMPACT_TEMPLATE[i], COMPACT_SIZE[i]), measure(t[i], COMPACT_SIZE[i])) + COMPACT_GAP; }
+        compactX[t.length] = x;
+        return turnip ? x + badgeWidth() + COMPACT_PAD : x - COMPACT_GAP + COMPACT_PAD;
+    }
     private void badge(Canvas c,String label,float x,float y,float w,int fill,int color) { paint.setColor(fill);c.drawRoundRect(new RectF(x,y,x+w,y+20),5,5,paint);text(c,label,x+6,y+14,10,color); }
-    private void text(Canvas c,String value,float x,float y,float size,int color) { paint.setColor(color);paint.setTextSize(size);paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));c.drawText(value,x,y,paint); }
+    private void text(Canvas c,String value,float x,float y,float size,int color) { paint.setColor(color);paint.setTextSize(size);paint.setTypeface(FACE);c.drawText(value,x,y,paint); }
     private static String number(float n) { return Float.isFinite(n) ? String.format(Locale.ROOT,"%.1f",n) : "--"; }
     private String fps() { return number(data.fps)+(Float.isFinite(data.presented) && data.presented > data.fps+1 ? " > "+number(data.presented) : ""); }
     @Override protected void onDraw(Canvas raw) {
@@ -129,12 +151,10 @@ final class PerformanceOverlay extends View {
         paint.setColor(0xE6101829); c.drawRoundRect(new RectF(0,0,width,detail?286:34),10,10,paint);
         paint.setColor(0xFF50DBEB);c.drawRoundRect(new RectF(0,8,3,detail?278:26),2,2,paint);
         if (!detail) {
-            text(c,fps()+" FPS",12,23,15,0xFF6DE6EF);
-            text(c,number(data.ms)+" ms",145,23,13,0xFFFFFFFF);
-            text(c,"RAM "+(data.rss<0?"--":String.format(Locale.ROOT,"%.0f MB",data.rss/1048576f)),235,23,13,0xFFE3EAF5);
-            text(c,"SoC "+number(data.soc)+"°",360,23,13,0xFFFFD477);
-            text(c,"BAT "+number(data.battery)+"°",443,23,13,0xFFFFD477);
-            if (turnip) badge(c,"TURNIP",522,7,66,0xFF4A2A12,0xFFFF9F43);
+            String[] t=compactTexts(); layoutCompact();
+            int[] colors={0xFF6DE6EF,0xFFFFFFFF,0xFFE3EAF5,0xFFFFD477,0xFFFFD477};
+            for (int i=0;i<t.length;i++) text(c,t[i],compactX[i],23,COMPACT_SIZE[i],colors[i]);
+            if (turnip) badge(c,"TURNIP",compactX[t.length],7,badgeWidth(),0xFF4A2A12,0xFFFF9F43);
         } else {
             // Manufacturer wordmark badge, not an unofficial recreation of a corporate logo.
             if (turnip) badge(c,"TURNIP",178,9,82,0xFF4A2A12,0xFFFF9F43);

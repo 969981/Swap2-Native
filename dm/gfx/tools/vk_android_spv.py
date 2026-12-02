@@ -936,6 +936,166 @@ def shuffle_cse(m, keep=SHUFFLE_KEEP):
     return factored, reused
 
 
+# ---- Subgroup-uniform control flow (shuffle_lds: which shuffles every lane of the subgroup reaches together) ----
+# What a value's result is uniform across the subgroup from: the ops below compute it from their id operands alone; the group operations listed give every lane one
+# result when every lane is there (Reduce: group operation 0); the built-ins listed are one value a subgroup (SubgroupId: per subgroup)
+UNI_PURE = (set(range(109, 125)) | set(range(126, 162)) | set(range(164, 206)) | {83, 80, 156, 157, 158, 159, 160, 161})   # conversions, arithmetic, logic, compares, bit ops
+UNI_GROUP_ALL = {334, 335, 336, 338, 339, 343, 344}   # All, Any, AllEqual, BroadcastFirst, Ballot, BallotFindLSB / MSB: (type, id, scope, operand...)
+UNI_GROUP_REDUCE = {342} | set(range(349, 363))       # BallotBitCount and the arithmetic / bitwise group operations: uniform with Reduce only
+UNI_BUILTINS = {24, 25, 26, 36, 38, 40}               # NumWorkgroups, WorkgroupSize, WorkgroupId, SubgroupSize, NumSubgroups, SubgroupId
+UNI_MEMORY = {SC_UNIFORM_CONSTANT, SC_UNIFORM, SC_PUSH_CONSTANT}
+
+
+def _cfg(body):
+    """{label: [successor labels ('exit' for a return, kill or unreachable)]}, [labels in order], {label: [instructions]}, {label: (its conditional branch's condition
+    or switch selector, or None)} of one function's body"""
+    succ, order, ins, cond, cur = {}, [], {}, {}, None
+    for x in body:
+        op = x[0] & 0xffff
+        if op == OP_LABEL: cur = x[1]; order.append(cur); succ[cur], ins[cur], cond[cur] = [], [], None; continue
+        if cur is None: continue
+        ins[cur].append(x)
+        if op == OP_BRANCH: succ[cur] = [x[1]]
+        elif op == OP_BRANCH_CONDITIONAL: succ[cur] = [x[2], x[3]]; cond[cur] = x[1]
+        elif op == OP_SWITCH: succ[cur] = [x[2]] + [x[k] for k in range(4, len(x), 2)]; cond[cur] = x[1]
+        elif op in (OP_RETURN, OP_RETURN_VALUE, OP_KILL, 255, OP_TERMINATE_INVOCATION): succ[cur] = ['exit']
+    return succ, order, ins, cond
+
+
+def _ipdom(succ, order):
+    """{label: its immediate post-dominator ('exit' when only the function's end post-dominates it)}: post-dominator sets as bit masks, by iteration over the blocks"""
+    nodes = order + ['exit']; bit = {n: 1 << i for i, n in enumerate(nodes)}; full = (1 << len(nodes)) - 1
+    pd = {n: full for n in order}; pd['exit'] = bit['exit']
+    changed = True
+    while changed:
+        changed = False
+        for n in reversed(order):
+            acc = full
+            for s in succ[n] or ['exit']: acc &= pd.get(s, bit['exit'])
+            v = acc | bit[n]
+            if v != pd[n]: pd[n] = v; changed = True
+    out = {}
+    for n in order:
+        strict = pd[n] & ~bit[n]
+        out[n] = max((d for d in nodes if strict & bit[d]), key=lambda d: bin(pd[d]).count('1'))   # the closest: the one with the most post-dominators of its own
+    return out
+
+
+def subgroup_uniform_shuffles(m, debug=None):
+    """{id(x): level} of the 32-bit shuffles (is_shuffle32) in the entry point's function whose control flow is uniform: level 0, no conditional branch whose condition
+    may differ between the lanes of a subgroup decides whether the block runs, so every lane of the subgroup that entered the function is there; level 1, the conditions
+    differ at most between the subgroup's 32-lane halves (the translator's warps: the lane's half, lane & 0x60, and what is computed from it, as a warp's half of a ballot),
+    so each half is there whole or not at all. A divergence analysis over
+    the translator's code (registers in Function variables): values start uniform and become varying from lane ids, memory other than uniform / push constant, calls,
+    shuffles and other varying group results, atomics and image reads, phis at the join of a varying branch, and Function variables stored a varying value or in varying
+    code (a memory or image read takes its address's and coordinates' level: every lane there reads one value); a block is varying between a branch on a varying value
+    and the branch's immediate post-dominator (a loop on a varying condition, everything after a lane may
+    have returned). shuffle_lds rewrites only these: a subgroup barrier where some lanes are not there is undefined (Qualcomm's driver lost the device on Ocarina of Time's
+    foliage culling with it, and on Turnip the culled foliage flickered: Castle Town, 2026-11-27)"""
+    entry = next((x[2] for x in m.ins if x[0] & 0xffff == OP_ENTRY_POINT), None)
+    k0 = next((k for k, x in enumerate(m.ins) if x[0] & 0xffff == OP_FUNCTION and x[2] == entry), None)
+    if k0 is None: return set()
+    k1 = next(k for k in range(k0, len(m.ins)) if m.ins[k][0] & 0xffff == OP_FUNCTION_END)
+    body = m.ins[k0 + 1:k1]
+    succ, order, ins, cond = _cfg(body)
+    if not order: return set()
+    ipd = _ipdom(succ, order)
+    builtin = {v: d[DEC_BUILTIN][0] for v, d in m.decos.items() if DEC_BUILTIN in d}
+    fvars = {x[2] for x in body if x[0] & 0xffff == OP_VARIABLE and len(x) > 3 and x[3] == SC_FUNCTION}
+    has_result = lambda x: len(x) >= 3 and x[1] in m.types and x[0] & 0xffff != OP_STORE   # (an instruction with a result type: its result is x[2])
+    base = {}   # access chain → its root variable
+    for x in body:
+        if x[0] & 0xffff in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_PTR_ACCESS_CHAIN): base[x[2]] = base.get(x[3], x[3])
+    root = lambda p: base.get(p, p)
+    cval = lambda i: m.consts[i][1][0] if i in m.consts and len(m.consts[i][1]) == 1 else None
+    # functions whose results (and what they write through their pointer arguments) are as uniform as their arguments: no lane id or other varying input, no atomic,
+    # no group operation, and only calls of such functions (the translator's helpers: texel fetch scaling, the raw memory search and its loads)
+    fbody, fn = {}, None
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op == OP_FUNCTION: fn = x[2]; fbody[fn] = []
+        elif op == OP_FUNCTION_END: fn = None
+        elif fn is not None: fbody[fn].append(x)
+    impure = set()
+    for f, xs in fbody.items():
+        for x in xs:
+            op = x[0] & 0xffff
+            if (227 <= op <= 242 or 333 <= op <= 366 or op in (4396, 4397, 5000)
+                    or (op == OP_LOAD and m.vars.get(x[3], (0, None))[1] == SC_INPUT and builtin.get(x[3]) not in UNI_BUILTINS)):
+                impure.add(f); break
+    while True:
+        more = {f for f, xs in fbody.items() if f not in impure and any(x[0] & 0xffff == OP_FUNCTION_CALL and x[3] in impure for x in xs)}
+        if not more: break
+        impure |= more
+    called = {p for x in body if x[0] & 0xffff == OP_FUNCTION_CALL and x[3] in impure for p in x[4:]}
+    # levels: 0 uniform across the subgroup, 1 uniform within each 32-lane half (the translator's warp: (lane & 0x60), its half of a ballot), 2 varying
+    lev, lane, vlev, blev, jlev = {}, set(), {root(p): 2 for p in called if root(p) in fvars}, {}, {}
+    L = lambda i: lev.get(i, 0)
+    changed = True
+    while changed:
+        changed = False
+        def put(i, v):
+            nonlocal changed
+            if v > lev.get(i, 0): lev[i] = v; changed = True
+        for lab in order:
+            bl = blev.get(lab, 0)
+            for x in ins[lab]:
+                op = x[0] & 0xffff
+                if op == OP_STORE:
+                    r = root(x[1])
+                    if r in fvars:
+                        v = max(bl, L(x[2]), L(x[1]))
+                        if v > vlev.get(r, 0): vlev[r] = v; changed = True
+                    continue
+                if not has_result(x) or op == OP_VARIABLE: continue   # (a variable's pointer is one for all; what it holds is vlev's)
+                res = x[2]
+                if op in (OP_BITCAST, OP_COPY_OBJECT) and x[3] in lane:
+                    if res not in lane: lane.add(res); changed = True
+                    put(res, 2); continue
+                if op == OP_BITWISE_AND and (x[3] in lane or x[4] in lane):   # lane & c with no bit under 32: the lane's half
+                    c = cval(x[4] if x[3] in lane else x[3]); v = 1 if c is not None and not c & 0x1f else 2
+                elif op == OP_SHR_LOGICAL and x[3] in lane: v = 1 if (cval(x[4]) or 0) >= 5 else 2
+                elif op in UNI_PURE or op == OP_SELECT: v = max(L(a) for a in x[3:]) if len(x) > 3 else 0
+                elif op == OP_COMPOSITE_EXTRACT: v = L(x[3])
+                elif op in (OP_COMPOSITE_INSERT, OP_VECTOR_SHUFFLE): v = max(L(x[3]), L(x[4]))
+                elif op == OP_EXT_INST: v = max((L(a) for a in x[5:]), default=0)
+                elif op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_PTR_ACCESS_CHAIN): v = max(L(a) for a in x[3:])
+                elif op == OP_LOAD:
+                    p_, r = x[3], root(x[3])
+                    if r in fvars: v = max(L(p_), vlev.get(r, 0))
+                    elif r in m.vars and m.vars[r][1] == SC_INPUT:
+                        b_ = builtin.get(r)
+                        if b_ == BUILTIN_SUBGROUP_LOCAL_INVOCATION_ID and res not in lane: lane.add(res); changed = True
+                        v = 0 if b_ in UNI_BUILTINS else 2
+                    else: v = L(p_)   # memory read at one address by every lane there, in step: one value (an atomic is not a load: varying)
+                elif 86 <= op <= 107: v = max((L(a) for a in x[3:]), default=0)
+                elif op == OP_FUNCTION_CALL and x[3] not in impure:   # its result and what it writes through its pointers: the arguments' level (and the code's)
+                    v = max([bl] + [max(L(a), vlev.get(root(a), 0)) for a in x[4:]])
+                    for a in x[4:]:
+                        if root(a) in fvars and v > vlev.get(root(a), 0): vlev[root(a)] = v; changed = True   # images: one texel read at the same coordinates (and sampler) by every lane there
+                elif op == OP_PHI:   # its incoming values, the code they come from, and the branch it joins: which value a lane takes
+                    v = max([L(x[k]) for k in range(3, len(x), 2)] + [blev.get(x[k], 0) for k in range(4, len(x), 2)]
+                            + [jl for h, jl in jlev.items() if ipd[h] == lab])
+                # one result for every lane there, whatever each lane gives (a ballot of a varying predicate is one mask): as uniform as the code it runs in
+                elif op in UNI_GROUP_ALL and m.consts.get(x[3], (0, [0]))[1] == [SCOPE_SUBGROUP]: v = bl
+                elif op in UNI_GROUP_REDUCE and m.consts.get(x[3], (0, [0]))[1] == [SCOPE_SUBGROUP] and len(x) > 4 and x[4] == 0: v = bl
+                elif op == 337 and m.consts.get(x[3], (0, [0]))[1] == [SCOPE_SUBGROUP]: v = max(bl, L(x[5]))   # Broadcast: as uniform as the lane it reads
+                else: v = 2
+                put(res, v)
+        # the blocks a branch on a non-uniform value decides: from its successors up to (not into) its immediate post-dominator, at that value's level
+        for h in order:
+            c = cond[h]
+            if c is None or L(c) <= jlev.get(h, 0): continue
+            jl = jlev[h] = L(c); changed = True
+            stop, todo, seen = ipd[h], list(succ[h]), set()
+            while todo:
+                n = todo.pop()
+                if n == stop or n == 'exit' or n in seen: continue
+                seen.add(n); blev[n] = max(blev.get(n, 0), jl); todo.extend(succ[n])
+    if debug is not None: debug.update(lev=lev, lane=lane, vlev=vlev, blev=blev, jlev=jlev, cond=cond, ins=ins, order=order)   # (for a look at why)
+    return {id(x): blev.get(lab, 0) for lab in order if blev.get(lab, 0) < 2 for x in ins[lab] if is_shuffle32(m, x)}
+
+
 def shuffle_lds(m, shared_max):
     """The 32-bit subgroup shuffles of a compute module through workgroup memory (the library's DMSH_VK_MOD_SHUFFLE_LDS module, for drivers without an arbitrary-index
     shuffle instruction): each lane stores the value at its slot of its subgroup's row (SubgroupId * SubgroupSize + lane), a subgroup barrier, the slot of the lane asked
@@ -943,10 +1103,15 @@ def shuffle_lds(m, shared_max):
     for the translator's LDSM / MOVM gathers (agl's upscaler network on Donkey Kong Bananza: 389 loops, 10.7 ms a dispatch on the Adreno 840 against 2.0 ms this way);
     Qualcomm's driver shuffles natively and is faster with its base module (1.7 ms against 1.9). Two rows alternate, so a store comes after the other row's reads only
     with the barrier of the exchange between them; an exchange of the value a row still holds in the same block reads it without a store or barrier (LDSM's four reads of
-    one address, MOVM's two); the last exchange before the block ends or another function is called gets a trailing barrier. The module is rewritten in place.
+    one address, MOVM's two); the last exchange before the block ends or another function is called gets a trailing barrier. Only the shuffles of the entry point's
+    subgroup-uniform control flow are rewritten (subgroup_uniform_shuffles): a shuffle that some lanes of the subgroup may not reach keeps the instruction, since the
+    exchange's subgroup barrier is undefined there, and a lane that is not there stores nothing for the others to read where the instruction would have read its register
+    (the translator makes NVIDIA's predicated instructions branches, so a lane whose predicate is off is not there, yet a SHFL on NVIDIA reads its register: Ocarina of
+    Time's foliage culling counted plants from stale slots and they flickered on Turnip, 2026-11-27). The module is rewritten in place.
     → bytes of workgroup memory added (0: not a compute module with such shuffles, or over shared_max with them; the module is then unchanged)"""
     if m.model != 'cs': return 0
-    shuf = [x for x in m.ins if is_shuffle32(m, x)]
+    uni = {i: l for i, l in subgroup_uniform_shuffles(m).items() if l == 0}   # (level 1 would rest on a half's lanes running in step: not taken)
+    shuf = [x for x in m.ins if is_shuffle32(m, x) and id(x) in uni]
     ls = next((x[1:4] for x in m.modes if x[0] == EXEC_MODE_LOCAL_SIZE), None)   # (m.modes: the entry point's, without its id)
     used = workgroup_bytes(m)
     if not shuf or ls is None or used is None: return 0
@@ -961,7 +1126,11 @@ def shuffle_lds(m, shared_max):
     if CAP_GROUP_NON_UNIFORM not in m.caps:
         at = max(k for k, x in enumerate(m.ins) if x[0] & 0xffff == OP_CAPABILITY); m.ins.insert(at + 1, [2 << 16 | OP_CAPABILITY, CAP_GROUP_NON_UNIFORM])
     nm = lit_string('dm_shuffle_rows'); m.ins.insert(next(k for k, y in enumerate(m.ins) if y[0] & 0xffff in (OP_NAME, OP_DECORATE)), [(2 + len(nm)) << 16 | OP_NAME, xs, *nm])
-    barrier = [4 << 16 | OP_CONTROL_BARRIER, C[SCOPE_SUBGROUP], C[SCOPE_SUBGROUP], C[SEM_ACQ_REL_WORKGROUP]]
+    # the exchange's barrier: a subgroup control barrier where the whole subgroup is there (level 0); where only each 32-lane half is known to be there together (level 1),
+    # a memory barrier, which needs no lane to wait for another: a half runs in step (its lanes are one wave's), and its reads stay in its half (the translator's index:
+    # (lane & 0x60) | a lane of the warp, HelperFunctionManager GenerateSubgroupShuffleIndex)
+    barriers = {0: [4 << 16 | OP_CONTROL_BARRIER, C[SCOPE_SUBGROUP], C[SCOPE_SUBGROUP], C[SEM_ACQ_REL_WORKGROUP]],
+                1: [3 << 16 | OP_MEMORY_BARRIER, C[SCOPE_SUBGROUP], C[SEM_ACQ_REL_WORKGROUP]]}
     m.index()
     want = {id(x) for x in shuf}
     calls, cur = {}, None   # functions that exchange, themselves or through a call: a call of one ends the caller's run of exchanges
@@ -975,12 +1144,12 @@ def shuffle_lds(m, shared_max):
         more = {f for f, (_, c) in calls.items() if f not in exch and c & exch}
         if not more: break
         exch |= more
-    out, trail = [], []   # trail: positions in out after an exchange's read that take a barrier
+    out, trail = [], {}   # trail: positions in out after an exchange's read that take a barrier → its level
     V = BlockValues(m)
-    rows, dirty, last = [None, None], [False, False], None   # the value each row holds in this block, rows read since the last barrier, the last exchange's read
+    rows, dirty, last, lvl = [None, None], [False, False], None, 0   # the value each row holds in this block, rows read since the last barrier, the last exchange's read, its level
     def close():   # the block ends or a function that exchanges runs: the last exchange gets a trailing barrier, and the rows' contents count as unknown after it
         nonlocal rows, dirty, last
-        if last is not None: trail.append(last)
+        if last is not None: trail[last] = max(trail.get(last, 0), lvl)
         rows, dirty, last = [None, None], [False, False], None
     def em(op, ty, *ops):
         r = m.new_id(); out.append([(3 + len(ops)) << 16 | op, ty, r, *ops]); return r
@@ -990,23 +1159,24 @@ def shuffle_lds(m, shared_max):
         V.see(x)
         if op != OP_GROUP_NON_UNIFORM_SHUFFLE or id(x) not in want: out.append(x); continue
         key = V(x[4])   # (a value number: the same in two shuffles of this block only when every lane's value is the same)
+        lvl = uni[id(x)]
         row = next((r for r in (0, 1) if rows[r] == key), None)
         sg = em(OP_IMUL, u32, em(OP_LOAD, u32, sgid), em(OP_LOAD, u32, sgsz))
         if row is None:   # store into a row nothing has read since the last barrier
             clean = [r for r in (0, 1) if not dirty[r]]
-            if not clean: trail.append(last); clean = [0, 1]
+            if not clean: trail[last] = max(trail.get(last, 0), lvl); clean = [0, 1]
             row = next((r for r in clean if rows[r] is None), clean[0])
             base = sg if row == 0 else em(OP_IADD, u32, sg, row_off[1])
             v = x[4] if x[1] == u32 else em(OP_BITCAST, u32, x[4])
             out.append([3 << 16 | OP_STORE, em(OP_ACCESS_CHAIN, p_u, xs, em(OP_IADD, u32, base, em(OP_LOAD, u32, sgl))), v])
-            out.append(list(barrier))
+            out.append(list(barriers[lvl]))
             rows[row] = key; dirty = [False, False]   # the barrier orders every earlier read
         else: base = sg if row == 0 else em(OP_IADD, u32, sg, row_off[1])
         dirty[row] = True
         r = em(OP_LOAD, u32, em(OP_ACCESS_CHAIN, p_u, xs, em(OP_IADD, u32, base, x[5])))
         out.append([4 << 16 | (OP_COPY_OBJECT if x[1] == u32 else OP_BITCAST), x[1], x[2], r])
         last = len(out)
-    for k in sorted(set(trail), reverse=True): out.insert(k, list(barrier))
+    for k in sorted(trail, reverse=True): out.insert(k, list(barriers[trail[k]]))
     m.ins = out; m.index()
     return 8 * words
 

@@ -604,6 +604,19 @@ public final class PackService extends Service {
         PackEngine.setenv("DMSH_VK_RESULTS", xlate.getPath());
         // the delta update: entries of the pack's older libraries that the profile's manifest has unchanged are kept, only the rest translated (android/SHADERS.md#delta-updates)
         PackEngine.setenv("DMSH_VK_DELTA_FROM", new File(pack, "shaders").getPath());
+        // the delta manifest vk_android_build.py reads (dm/games/<id>/vk_delta.tsv of the unpacked tools): the downloaded one when it fits this APK (ProfileFetch.apply),
+        // else the APK's, kept beside it as vk_delta.tsv.apk (android/PROFILES.md). Not a library input: the libraries' version and stamp stay as they are
+        Profile.reload();   // the launcher may have fetched a newer copy since this process read the profiles
+        Profile dp = Profile.of(j.titleId());
+        if (s.equals("shaders") && !engine.simulated()) {
+            String line;
+            try {
+                line = "shader delta manifest: " + ProfileFetch.useDelta(new File(PackNative.repo(), "dm/games/" + j.titleId()), dp == null ? "" : dp.deltaFile) + "\n";
+            } catch (IOException e) {
+                line = "[RED] the downloaded shader delta manifest was not put in place (" + e.getMessage() + "): the APK's counts\n";
+            }
+            Files.write(log.toPath(), line.getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+        }
         PackEngine.setenv("XLATE", "libdmsh_xlate.so");
         PackEngine.setenv("SPIRV_VAL", "libSPIRV-Tools-shared.so");
         PackEngine.setenv("DMSH_VK_REQUIRE_ALL", "1");   // a library without every shader is a failed step, never a finished one

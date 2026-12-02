@@ -233,8 +233,9 @@ static int qs_on(void) {
         e = getenv("DM_VK_EVENT_PARK_MS"); double ms = e ? atof(e) : 200; if (!(ms >= 0)) ms = 200;
         g_qs.run = qs_run_cb; g_qs.done = qs_done_cb; g_qs.now = qs_now_cb; g_qs.timeout = qs_timeout_cb; g_qs.park_ns = g_park_cfg = (uint64_t)(ms * 1e6); if (atomic_load(&g_park_hold)) g_qs.park_ns = 0;
         e = getenv("DM_VK_EVENT_LOG"); g_evlog = e ? atoi(e) : 0; g_qs.note = qs_note_cb;   // (the log's first n, and the trace's: DM_VK_QS_TRACE)
-        // Off by default here (DM_VK_EVENT_GATE=1 on): with the gates on, Ocarina of Time on Qualcomm 891.14 lost the device in 4 of 4 runs in Hyrule Field at the same
-        // place (frame ~4,000, a GPU instruction-pointer fault, VK_EXT_device_fault type 6), and in 0 of 1 with them off on the same build (2026-11-24; its note). Cause open
+        // Off without the variable, which the launcher sets from the profile (event_gate; Ocarina of Time: on). With the gates as semaphores (DM_VK_GATE_HOLD=0) that game on
+        // Qualcomm 891.14 lost the device in Hyrule Field in every run, at the same place (frame ~4,000, a GPU instruction-pointer fault, VK_EXT_device_fault type 6;
+        // 2026-11-24, cause open); held by the host (the default) it did not in about ten runs (2026-11-30)
         e = getenv("DM_VK_EVENT_GATE"); g_gate_on = e && atoi(e); if (g_gate_on) g_qs.gate = qs_gate_cb;
         VLOG("GPU waits across NVN queues: %s%s", g_qs_on ? "a wait parks its queue until its producer is replayed (DM_VK_EVENT_WAIT=0: every wait passes)" : "every wait passes (DM_VK_EVENT_WAIT=0)",
              !g_qs_on ? "" : g_gate_on ? "; a wait for an event the CPU sets is replayed at once and the GPU waits (DM_VK_EVENT_GATE=1)" : "; waits for the CPU park too (DM_VK_EVENT_GATE=1: gated)");

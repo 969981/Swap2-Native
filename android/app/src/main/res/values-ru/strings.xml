@@ -125,6 +125,11 @@
     <string name="s2_race_auto">В игре включено автоускорение</string>
     <string name="s2_race_hint">Сначала включите автоускорение в настройках Mario Kart. Этот параметр только скрывает педаль A; он не удерживает A и не меняет настройки игры. Тормоз и другие элементы управления остаются видимыми. Для меню, фоторежима или дополнительного управления выберите «Классический контроллер».</string>
     <string name="s2_touch_zelda">Zelda: Ocarina of Time</string>
+    <string name="s2_touch_splatoon_raiders">Splatoon Raiders</string>
+    <string name="s2_touch_star_fox">Star Fox</string>
+    <string name="s2_touch_fortunes_weave">Fire Emblem: Fortune\'s Weave</string>
+    <string name="s2_touch_tennis_fever">Mario Tennis Fever</string>
+    <string name="s2_touch_yoshi_book">Yoshi and the Mysterious Book</string>
     <string name="s2_zelda_hint">Буквы обозначают реальные кнопки контроллера. Символы — изменяемый визуальный набор; назначения меча, щита и предметов в ремейке ещё не проверены. Смена символа не экипирует предмет и не переназначает кнопку.</string>
     <string name="s2_zelda40_hint">Управление к 40-летию показывает буквы кнопок контроллера: что делает каждая кнопка, решает игра. Назначения меча, щита и предметов в ремейке ещё не проверены. Символы, выбранные для прежнего оформления Zelda, сохраняются, но не показываются.</string>
     <string name="s2_zelda_symbols">Выбрать символы кнопок</string>
@@ -753,6 +758,8 @@
     <string name="s2_gfx_restart">Применяется при следующем запуске</string>
     <string name="s2_gfx_ram_saver">Экономия RAM (использует хранилище)</string>
     <string name="s2_gfx_ram_saver_note">Хранит большие пулы текстур в файлах кэша, чтобы снизить нагрузку на RAM. Использует свободное место и пишет при загрузке областей. Применяется при следующем запуске.</string>
+    <string name="s2_gfx_gate">Готовить следующий кадр заранее</string>
+    <string name="s2_gfx_gate_note">Готовит следующий кадр, пока GPU ещё рисует предыдущий. Может повысить частоту кадров в некоторых играх (в Ocarina of Time включено по умолчанию). Выключите, если игра останавливается или показывает неверную картинку. Действует со следующего запуска.</string>
     <string name="s2_add_checking_one">Проверка %1$s…</string>
     <string name="s2_add_checking_many">Проверка игр: %1$d…</string>
     <string name="s2_add_not_local">Эта папка не находится в памяти телефона. Выберите папку на телефоне (Внутренняя память › …).</string>

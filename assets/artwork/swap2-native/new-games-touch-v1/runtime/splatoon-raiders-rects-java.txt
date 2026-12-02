@@ -1,0 +1,27 @@
+// splatoon-raiders-atlas-v1.png — 1254 x 1254
+// Order: x, y, a, b, plus, minus, l, zl, r, zr, l3, r3, up, down, left, right, capture, home, c, visibility, left_stick_base, left_stick_cap, right_stick_base, right_stick_cap, settings
+{58, 64, 231, 243}, // x
+{301, 64, 474, 242}, // y
+{535, 63, 714, 245}, // a
+{776, 63, 951, 243}, // b
+{1029, 101, 1196, 210}, // plus
+{74, 343, 216, 438}, // minus
+{277, 333, 505, 450}, // l
+{512, 332, 739, 450}, // zl
+{747, 332, 977, 449}, // r
+{985, 333, 1224, 450}, // zr
+{70, 567, 229, 684}, // l3
+{307, 567, 471, 684}, // r3
+{551, 550, 703, 702}, // up
+{786, 550, 942, 703}, // down
+{1035, 550, 1186, 701}, // left
+{67, 787, 221, 941}, // right
+{307, 783, 470, 946}, // capture
+{543, 781, 709, 945}, // home
+{776, 775, 953, 955}, // c
+{1030, 785, 1191, 946}, // visibility
+{29, 1001, 255, 1230}, // left_stick_base
+{299, 1031, 469, 1204}, // left_stick_cap
+{512, 1000, 739, 1231}, // right_stick_base
+{784, 1032, 953, 1205}, // right_stick_cap
+{1022, 1026, 1195, 1205}, // settings

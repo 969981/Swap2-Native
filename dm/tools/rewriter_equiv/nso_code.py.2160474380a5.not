@@ -1,0 +1,4 @@
+# nso_code.py of 0.1.8.7-beta to 0.1.9.3-beta (2160474) has no sead_find / sead_locked (the sead frame-rate gate, b089126): Splatoon Raiders' main (fps_decouple sead), v0 and v65536.
+# See patch_nso.py.2160474380a5.not
+abb30e2fb1cdf3bf618a0da346b6e427
+663c2e087a083f05307f229dfc4042d5

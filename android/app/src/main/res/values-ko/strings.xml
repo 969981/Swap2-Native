@@ -122,6 +122,11 @@
     <string name="s2_race_auto">게임에서 자동 액셀이 켜져 있음</string>
     <string name="s2_race_hint">먼저 마리오 카트 설정에서 자동 액셀을 켜세요. 이 옵션은 A 페달만 숨기며, A를 누르고 있거나 게임 설정을 바꾸지 않습니다. 브레이크와 다른 컨트롤은 계속 표시됩니다. 메뉴, 사진 모드, 추가 컨트롤에는 클래식 컨트롤러를 선택하세요.</string>
     <string name="s2_touch_zelda">젤다의 전설 시간의 오카리나</string>
+    <string name="s2_touch_splatoon_raiders">스플래툰 레이더스</string>
+    <string name="s2_touch_star_fox">스타폭스</string>
+    <string name="s2_touch_fortunes_weave">Fire Emblem: Fortune\'s Weave</string>
+    <string name="s2_touch_tennis_fever">마리오 테니스 피버</string>
+    <string name="s2_touch_yoshi_book">Yoshi and the Mysterious Book</string>
     <string name="s2_zelda_hint">문자는 실제 컨트롤러 입력을 나타냅니다. 기호는 편집 가능한 시각적 프리셋이며, 검, 방패, 아이템 할당은 리메이크판에서 아직 확인되지 않았습니다. 기호를 바꿔도 아이템이 장비되거나 버튼이 재할당되지 않습니다.</string>
     <string name="s2_zelda40_hint">40주년 컨트롤은 컨트롤러 문자를 표시합니다: 각 버튼의 동작은 게임이 정합니다. 검, 방패, 아이템 할당은 리메이크판에서 아직 확인되지 않았습니다. 이전 젤다 아트워크용으로 고른 기호는 유지되지만 표시되지 않습니다.</string>
     <string name="s2_zelda_symbols">버튼 기호 선택</string>
@@ -738,6 +743,8 @@
     <string name="s2_gfx_restart">다음 시작 시 적용</string>
     <string name="s2_gfx_ram_saver">RAM 절약 (저장 공간 사용)</string>
     <string name="s2_gfx_ram_saver_note">큰 텍스처 풀을 캐시 파일에 보관하여 RAM 부담을 줄입니다. 여유 저장 공간을 사용하며 지역을 불러올 때 기록합니다. 다음 실행 시 적용됩니다.</string>
+    <string name="s2_gfx_gate">다음 프레임 미리 준비</string>
+    <string name="s2_gfx_gate_note">GPU가 이전 프레임을 그리는 동안 다음 프레임을 준비합니다. 일부 게임에서 프레임 속도가 올라갈 수 있습니다(Ocarina of Time에서는 기본으로 켜짐). 게임이 멈추거나 화면이 잘못 나오면 끄세요. 다음 실행부터 적용됩니다.</string>
     <string name="s2_add_checking_one">%1$s 확인 중…</string>
     <string name="s2_add_checking_many">게임 %1$d개 확인 중…</string>
     <string name="s2_add_not_local">이 폴더는 휴대폰 저장소에 있지 않습니다. 휴대폰의 폴더를 선택하세요 (내부 저장소 › …).</string>

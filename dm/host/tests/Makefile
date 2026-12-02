@@ -71,6 +71,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_placedkill
 	$(B)/t_android_place
 	$(B)/t_android_psogate
+	$(B)/t_android_vrs
 	$(B)/t_android_deadly
 	$(B)/t_android_hostmem
 	$(B)/t_android_gbar
@@ -408,6 +409,9 @@ $(B)/t_android_place: t_android_place.c $(VKA)/vka_place.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_place.c
 # The background pipeline compiles' gate: slots by MemAvailable and the maps' headroom, the frame's compiles before prewarm's and the optimizer's, the asynchronous
 # queue's order (vka_psogate.h; vka_pso.c gate_enter, as_main)
+run: $(B)/t_android_vrs
+$(B)/t_android_vrs: t_android_vrs.c $(VKA)/vka_vrs.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_vrs.c
 run: $(B)/t_android_psogate
 $(B)/t_android_psogate: t_android_psogate.c $(VKA)/vka_psogate.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_psogate.c

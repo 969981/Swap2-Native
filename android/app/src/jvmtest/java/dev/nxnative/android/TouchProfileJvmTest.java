@@ -70,7 +70,116 @@ public final class TouchProfileJvmTest {
         }
         standard();
         zelda40();
+        newGames();
         System.out.println("ok " + checks);
+    }
+
+    /** The five new games' skins (new-games-touch-v1): routing, the measured sprite tables, the full controller with no invented input, anchors and geometry. */
+    private static void newGames() {
+        String[] titles = {TouchProfile.SPLATOON_RAIDERS, TouchProfile.STAR_FOX, TouchProfile.FIRE_EMBLEM_FW, TouchProfile.MARIO_TENNIS_FEVER, TouchProfile.YOSHI_BOOK};
+        String[] profiles = {TouchProfile.RAIDERS, TouchProfile.STARFOX, TouchProfile.FORTUNES_WEAVE, TouchProfile.TENNIS, TouchProfile.MYSTERIOUS_BOOK};
+        TouchProfile.Skin[] skins = {TouchProfile.RAIDERS_SKIN, TouchProfile.STARFOX_SKIN, TouchProfile.FORTUNES_WEAVE_SKIN, TouchProfile.TENNIS_SKIN, TouchProfile.MYSTERIOUS_BOOK_SKIN};
+        TouchProfile.Skin standard = TouchProfile.STANDARD_SKIN, zelda = TouchProfile.ZELDA40_SKIN;
+        // The older skins keep their 44 dp buttons and their per-half vertical anchoring
+        check(standard.minHitDp == 22 && zelda.minHitDp == 22, "standard and anniversary hit radius unchanged");
+        for (TouchProfile.StandardItem it : standard.items()) check(it.vAnchor == TouchProfile.ANCHOR_AUTO, "standard items keep their half's anchor");
+        for (TouchProfile.StandardItem it : zelda.items()) check(it.vAnchor == TouchProfile.ANCHOR_AUTO, "anniversary items keep their half's anchor");
+        // DK, Mario Kart and Zelda resolve as before, and no other title picks up a new skin
+        check(TouchProfile.resolve(TouchProfile.DK, "auto").equals(TouchProfile.BANANZA) && TouchProfile.resolve(TouchProfile.MKW, "auto").equals(TouchProfile.RACING)
+                && TouchProfile.resolve(TouchProfile.OOT, "auto").equals(TouchProfile.ZELDA), "existing profiles unchanged");
+        check(!TouchProfile.gameSkinProfile(TouchProfile.CLASSIC) && !TouchProfile.gameSkinProfile(TouchProfile.ZELDA) && !TouchProfile.gameSkinProfile(TouchProfile.BANANZA)
+                && !TouchProfile.gameSkinProfile(TouchProfile.RACING) && !TouchProfile.gameSkinProfile(null), "only the new profiles are game skins");
+        Set<String> skinIds = new HashSet<>();
+        for (int g = 0; g < titles.length; g++) {
+            String title = titles[g], profile = profiles[g];
+            TouchProfile.Skin z = skins[g];
+            check(skinIds.add(z.id), "unique skin ID");
+            check(TouchProfile.resolve(title, "auto").equals(profile), "automatic " + profile);
+            check(TouchProfile.resolve(title.toLowerCase(java.util.Locale.ROOT), "auto").equals(profile), "case normalized " + profile);
+            check(TouchProfile.resolve(title, profile).equals(profile), "explicit " + profile);
+            check(TouchProfile.resolve(title, "classic").equals(TouchProfile.CLASSIC), "Classic override " + profile);
+            check(TouchProfile.skin(TouchProfile.resolve(title, "classic")) == standard, "Classic keeps the standard skin on " + profile);
+            check(TouchProfile.skin(TouchProfile.resolve(title, "auto")) == z && TouchProfile.gameSkin(profile) == z && TouchProfile.gameSkinProfile(profile), "skin of " + profile);
+            check(java.util.Arrays.equals(TouchProfile.choices(title), new String[] {TouchProfile.AUTO, profile, TouchProfile.CLASSIC}), "selector " + profile);
+            for (String other : profiles) if (!other.equals(profile)) check(!TouchProfile.resolve(title, other).equals(other), "another game's skin is not offered on " + profile);
+            check(z.width == 1254 && z.height == 1254 && Math.abs(z.opacity - .65f) < 1e-6f && Math.abs(z.pressedAlpha - .24f) < 1e-6f && z.minHitDp == 24, "atlas size, opacity, tint, 48 dp " + profile);
+            // Sprites: 25, inside the atlas, not overlapping, by semantic ID
+            for (int k = 0; k < z.count(); k++) {
+                int l = z.rect(k, 0), t = z.rect(k, 1), r = z.rect(k, 2), b = z.rect(k, 3);
+                check(l >= 0 && t >= 0 && r > l && b > t && r <= z.width && b <= z.height, "sprite inside the atlas: " + profile + " " + z.spriteId(k));
+                for (int j = 0; j < k; j++) check(r <= z.rect(j, 0) || z.rect(j, 2) <= l || b <= z.rect(j, 1) || z.rect(j, 3) <= t, "sprites apart: " + profile + " " + z.spriteId(k));
+            }
+            check(z.count() == 25, "25 sprites " + profile);
+            for (int bit = 0; bit < 16; bit++) check(z.spriteFor(0, 1L << bit, 0) >= 0, "every guest bit has a sprite " + profile);
+            check(z.dpad[0] == z.sprite("up") && z.dpad[1] == z.sprite("right") && z.dpad[2] == z.sprite("down") && z.dpad[3] == z.sprite("left"), "D-pad sprites by ID " + profile);
+            check(z.leftCap == z.sprite("left_stick_cap") && z.rightCapSprite == z.sprite("right_stick_cap"), "cap sprites " + profile);
+            check(z.cap > .5f && z.cap < 1 && z.rightCap > .5f && z.rightCap < 1 && z.travel == .2f && z.rightTravel == .2f, "measured caps, 0.20 travel " + profile);
+            for (int k = 0; k < 4; k++) check(Math.hypot(z.dpadDx[k], z.dpadDy[k]) + z.dpadSprite <= 1.001f, "D-pad cross inside its reach " + profile);
+            // Controls: the full controller, ABI masks, no Home / Capture / C, the gear and the show / hide button send nothing
+            TouchProfile.StandardItem[] items = z.items();
+            java.util.Map<String, TouchProfile.StandardItem> by = new java.util.HashMap<>();
+            long bits = 0; int sticks = 0, app = 0;
+            for (TouchProfile.StandardItem it : items) {
+                check(by.put(it.action, it) == null, "unique action " + profile + " " + it.action);
+                check(!it.sprite.equals("home") && !it.sprite.equals("capture") && !it.sprite.equals("c"), "Home / Capture / C hidden " + profile);
+                check(it.sprite.isEmpty() || z.sprite(it.sprite) >= 0, "item sprite exists " + profile + " " + it.action);
+                check(it.vAnchor == TouchProfile.ANCHOR_TOP || it.vAnchor == TouchProfile.ANCHOR_BOTTOM, "explicit vertical anchor " + profile + " " + it.action);
+                check(it.anchor == (it.x < 1000 ? TouchProfile.ANCHOR_LEFT : it.x > 1000 ? TouchProfile.ANCHOR_RIGHT : TouchProfile.ANCHOR_CENTER), "side anchor " + profile + " " + it.action);
+                if (it.kind == TouchProfile.STANDARD_APP) { app++; check(it.buttons == 0, "app controls send no guest input"); continue; }
+                check((bits & it.buttons) == 0, "one control per bit " + profile);
+                bits |= it.buttons;
+                if (it.kind == 1) sticks |= 1 << it.stick;
+                if (it.kind == 0) check(z.spriteFor(0, it.buttons, 0) == z.sprite(it.sprite), "glyph matches its bit: " + profile + " " + it.action);
+            }
+            check(bits == 0xffff && sticks == 3 && app == 2 && by.containsKey("settings") && by.containsKey("visibility"), "full controller plus settings and visibility " + profile);
+            check(items.length - app <= 24, "native ABI capacity " + profile);
+            String[][] glyph = {{"face_a", "a"}, {"face_b", "b"}, {"face_x", "x"}, {"face_y", "y"}, {"left_click", "l3"}, {"right_click", "r3"}, {"shoulder_left", "l"},
+                {"shoulder_right", "r"}, {"trigger_left", "zl"}, {"trigger_right", "zr"}, {"plus", "plus"}, {"minus", "minus"}, {"move", "left_stick_base"}, {"camera", "right_stick_base"}};
+            for (String[] gl : glyph) check(by.get(gl[0]).sprite.equals(gl[1]), "handoff mapping " + profile + " " + gl[0]);
+            TouchProfile.StandardItem a = by.get("face_a"), b = by.get("face_b"), x = by.get("face_x"), y = by.get("face_y"), dpad = by.get("directions");
+            check(x.y < a.y && x.y < y.y && b.y > a.y && b.y > y.y && y.x < x.x && a.x > x.x, "Nintendo order " + profile);
+            check(a.vAnchor == b.vAnchor && a.vAnchor == x.vAnchor && a.vAnchor == y.vAnchor, "ABXY anchored together " + profile);
+            check(dpad.kind == 2 && dpad.buttons == 0xf000, "one D-pad region keeps diagonals " + profile);
+            // Namespaces: apart from Classic's (old and skin), from the profile's v1 key and from the other games
+            String key = TouchProfile.skinLayoutKey(title, z, "20x9");
+            check(key.equals("v2/" + title + "/" + z.id + "/20x9"), "namespace " + profile);
+            check(!key.equals(TouchProfile.standardLayoutKey(title, "20x9")) && !key.equals(TouchProfile.layoutKey(title, TouchProfile.CLASSIC, "20x9"))
+                    && !key.equals(TouchProfile.layoutKey(title, profile, "20x9")), "separate edits " + profile);
+            // layouts-v1.json at scale 1 on its 2000x1000 canvas: reproduced exactly, nothing shrunk
+            float[][] ref = TouchProfile.placeSkin(z, 2000, 1000, 1, 1);
+            check(Math.abs(ref[items.length][0] - 1) < 1e-3f, "reference unit " + profile);
+            for (int i = 0; i < items.length; i++) check(Math.abs(ref[i][0] - items[i].x) < .5f && Math.abs(ref[i][1] - items[i].y) < .5f, "reference " + profile + " " + items[i].action);
+            // A 20:9 phone at density 3: every button has a 48 dp target, unless a neighbour's touch circle leaves less room (then the two circles meet)
+            float[][] phone = TouchProfile.placeSkin(z, 2400 - 36, 1080 - 36, 3, 1);
+            for (int i = 0; i < items.length; i++) {
+                if (items[i].kind != 0 || phone[i][4] >= 72 - .01f) continue;
+                boolean limited = false;
+                for (int j = 0; j < items.length; j++)
+                    if (j != i && items[j].kind != TouchProfile.STANDARD_APP && Math.hypot(phone[i][0] - phone[j][0], phone[i][1] - phone[j][1]) <= phone[i][4] + phone[j][4] + .01f) limited = true;
+                check(limited, "48 dp target " + profile + " " + items[i].action);
+            }
+            for (float scale : new float[] {.6f, 1, 1.5f})
+            for (float[] size : new float[][] {{640,360,1}, {800,360,1}, {1920,1080,3}, {2400,1080,3}, {2520,1080,3}, {3200,1440,4}, {2080,900,2.75f}, {1600,1200,2}, {1880,810,2.75f}}) {
+                float[][] p = TouchProfile.placeSkin(z, size[0], size[1], size[2], scale);
+                float u = p[items.length][0];
+                check(u > 0 && u <= size[1] / 1000f * scale + 1e-4f, "unit never above the requested size " + profile);
+                for (int i = 0; i < items.length; i++) {
+                    check(p[i][0] - p[i][2] >= -.01f && p[i][0] + p[i][2] <= size[0] + .01f && p[i][1] - p[i][3] >= -.01f && p[i][1] + p[i][3] <= size[1] + .01f,
+                            "inside safe area " + profile + " " + items[i].action);
+                    check(Math.abs(p[i][2] / p[i][3] - items[i].halfW / items[i].halfH) < 1e-3f, "artwork aspect preserved " + profile);
+                    check(p[i][4] >= Math.max(p[i][2], p[i][3]) - .01f, "touch circle covers the artwork " + profile);
+                    for (int j = 0; j < i; j++) check(TouchProfile.standardApart(p[i], p[j]), "overlap " + profile + " " + items[i].action + " / " + items[j].action);
+                }
+                // ABXY stays one diamond at every size: X above A and Y, B below them
+                int ia = indexOf(items, "face_a"), ib = indexOf(items, "face_b"), ix = indexOf(items, "face_x"), iy = indexOf(items, "face_y");
+                check(p[ix][1] < p[ia][1] && p[ib][1] > p[ia][1] && Math.abs(p[ia][1] - p[iy][1]) < .5f && p[ix][1] > p[indexOf(items, "shoulder_right")][1], "ABXY diamond " + profile);
+            }
+        }
+    }
+
+    private static int indexOf(TouchProfile.StandardItem[] items, String action) {
+        for (int i = 0; i < items.length; i++) if (items[i].action.equals(action)) return i;
+        throw new AssertionError("no " + action);
     }
 
     /** Zelda's 40th anniversary skin: routing, the measured sprite table, the Zelda profile's control IDs and bits, Nintendo order, geometry. */

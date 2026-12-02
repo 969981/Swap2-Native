@@ -45,6 +45,10 @@ def dirty = gitOut(['status', '--porcelain', '--untracked-files=no']) ? '+dirty'
 def buildTime = new Date().format('yyyy-MM-dd HH:mm')
 // Lossless Scaling frame generation (GPL-3.0-or-later, dm/gfx/vk_android/lsfg): in by default, which makes the APK GPL-3.0-or-later; -PnxLsfg=false builds without it (the packer's libdmsh_xlate.so is GPL-3.0-or-later too: android/NOTICE.md)
 def nxLsfg = providers.gradleProperty('nxLsfg').getOrElse('true') != 'false'
+// Where the launcher downloads profiles and shader delta manifests (ProfileFetch, android/PROFILES.md): the data-only "profiles" branch of the public repository,
+// raw files over https; -PnxProfileUrl= (empty) turns the download off (the APK's copies alone)
+def nxProfileUrl = providers.gradleProperty('nxProfileUrl').getOrElse('https://raw.githubusercontent.com/mamcjr/Swap2-Native/profiles/')
+if (nxProfileUrl && !(nxProfileUrl ==~ /https:\/\/[A-Za-z0-9.\/_-]+\//)) throw new GradleException("nxProfileUrl must be an https URL ending in /: $nxProfileUrl")
 // Preparing the game on the phone (android/ONDEVICE.md): "+ Add game" on a dump without a usable pack offers Prepare, which runs PackService (a foreground service
 // in :pack) with the embedded packer: CPython 3.14 with the repository's tools, the translator (libdmsh_xlate.so) and SPIRV-Tools (libSPIRV-Tools-shared.so). Part of
 // every APK (test and play). -PnxPackStage=<android/ondevice/build.sh work dir>/stage (or NX_PACK_STAGE) names the native side's stage; -PnxPackEngine=fake builds a
@@ -108,6 +112,15 @@ def foliageOf = { String game -> tsvRows(game, 'foliage_off').collect { c ->
 // row changed takes the APK's (a pack's game_profile.tsv is written once, when it is prepared)
 def fpsHoldOf = { String game -> def v = tsvRows(game, 'fps_hold').collect { it[1].trim() }.find() ?: ''
     if (v && !(v in ['on', 'off'])) throw new GradleException("dm/games/$game/game.tsv: fps_hold must be on or off, not $v"); v }
+// and the CPU gates (Profile.eventGate): the profile's event_gate row, on or off, empty without one (off). The launcher passes it as DM_VK_EVENT_GATE
+def eventGateOf = { String game -> def v = tsvRows(game, 'event_gate').collect { it[1].trim() }.find() ?: ''
+    if (v && !(v in ['on', 'off'])) throw new GradleException("dm/games/$game/game.tsv: event_gate must be on or off, not $v"); v }
+// and the image cache's give-back (Profile.imgPark, Profile.imgSupersede): the profile's img_park (frames) and img_supersede (on / off) rows, empty without one. The launcher
+// passes them as DM_VK_IMG_PARK and DM_VK_IMG_SUPERSEDE
+def imgParkOf = { String game -> def v = tsvRows(game, 'img_park').collect { it[1].trim() }.find() ?: ''
+    if (v && !(v ==~ /\d{1,3}/)) throw new GradleException("dm/games/$game/game.tsv: img_park takes frames, not $v"); v }
+def imgSupersedeOf = { String game -> def v = tsvRows(game, 'img_supersede').collect { it[1].trim() }.find() ?: ''
+    if (v && !(v in ['on', 'off'])) throw new GradleException("dm/games/$game/game.tsv: img_supersede must be on or off, not $v"); v }
 // and the first release date (Profile.release: the library's sort by release date): the profile's release row, YYYY-MM-DD, empty without one
 def releaseOf = { String game -> def v = tsvRows(game, 'release').collect { it[1].trim() }.find() ?: ''
     if (v && !(v ==~ /\d{4}-\d{2}-\d{2}/)) throw new GradleException("dm/games/$game/game.tsv: release must be YYYY-MM-DD, not $v"); v }
@@ -125,7 +138,7 @@ def effectsOf = { String game -> tsvRows(game, 'graphics_off').collect { c ->
 // passes them as DM_VK_LOW_RAM_PART_MB / DM_VK_LOW_RAM_IMG_MAX_MB, so a pack prepared before the rows takes the APK's (the host still applies them only behind vka_lowram.h's gate)
 def lowRamOf = { String game, String key -> def v = tsvRows(game, key).collect { it[1].trim() }.find() ?: ''
     if (v && !(v ==~ /\d{1,5}/)) throw new GradleException("dm/games/$game/game.tsv: $key takes MiB, not $v"); v }
-def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), ndsrOf(g), sceneOf(g), ndsrDefaultOf(g), foliageOf(g), fpsHoldOf(g), releaseOf(g), meshKeysOf(g, 'grass_mesh'), meshKeysOf(g, 'plant_mesh'), effectsOf(g), lowRamOf(g, 'low_ram_place_part_mb'), lowRamOf(g, 'low_ram_img_cache_max_mb')].join('\\t') }.join('\\n')
+def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), ndsrOf(g), sceneOf(g), ndsrDefaultOf(g), foliageOf(g), fpsHoldOf(g), releaseOf(g), meshKeysOf(g, 'grass_mesh'), meshKeysOf(g, 'plant_mesh'), effectsOf(g), lowRamOf(g, 'low_ram_place_part_mb'), lowRamOf(g, 'low_ram_img_cache_max_mb'), eventGateOf(g), imgParkOf(g), imgSupersedeOf(g)].join('\\t') }.join('\\n')
 def lockOf = { String key -> def f = new File(repo, 'dm/gfx/tools/dmsh_chain.lock'); f.isFile() ? (f.readLines().find { it.startsWith(key + '\t') }?.split('\t')?.getAt(1) ?: 'unknown') : 'unknown' }
 
 android {
@@ -153,6 +166,7 @@ android {
         buildConfigField 'boolean', 'NX_PLAY', "${nxPlay || nxLive}"
         // The shader library the host loads: <pack>/shaders/v-<DMSH_VK_CHAIN>/dmsh_vk.lib (vka_shader.c); the launcher checks a pack has it before starting the game
         buildConfigField 'String', 'NX_DMSH_CHAIN', "\"${defineOf('dm/gfx/nvn/dmsh_chain.h', 'DMSH_CHAIN')}\""
+        buildConfigField 'String', 'NX_PROFILE_URL', "\"$nxProfileUrl\""
         buildConfigField 'String', 'NX_DMSH_VK_CHAIN', "\"${defineOf('dm/gfx/nvn/dmsh_chain_vk.h', 'DMSH_VK_CHAIN')}\""
         // Its ABI: a library of another version with it plays while the shader update makes this version's (ShaderLibs.playable, as vka_shader.c lib_load)
         buildConfigField 'String', 'NX_DMSH_VK_ABI', "\"${defineOf('dm/gfx/nvn/dmsh_chain_vk.h', 'DMSH_VK_ABI')}\""
@@ -302,6 +316,7 @@ if (nxPackEngine == 'native') {
             include 'scripts/*.py', 'dm/tools/*.py', 'dm/games/*.py', 'dm/gfx/nvn/*.h'
             nxGames.each { include "dm/games/$it/**" }   // the profile of each game the APK runs
             include 'dm/games/*/patches.py'   // every profile's rewriter patches: patch_nso.py lists them all in build_src.sha256, as on the Mac
+            include 'dm/tools/rewriter_equiv/*'   // earlier rewriter files of identical output: their pack keys still count (pack_android.py EQUIV, RewriteKey)
             include 'dm/gfx/tools/*.py', 'dm/gfx/tools/*.lock', 'dm/gfx/tools/*.metal', 'dm/gfx/tools/*.tsv', 'dm/gfx/tools/dmsh_xlate/Program.cs', 'dm/gfx/tools/dmsh_xlate/*.csproj'
             // the other files DMSH_CHAIN hashes (dmsh_chain.py FILES): vk_android_build.py recomputes the version on the phone
             include 'dm/ios/tools/ios_metal.py', 'dm/third_party/ryujinx/src/**/*.cs', 'dm/third_party/ryujinx/src/**/*.csproj'

@@ -31,6 +31,7 @@
     X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) \
     X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) X(vkCmdSetDepthBiasEnable) \
     X(vkCmdSetRasterizerDiscardEnable) X(vkCmdSetPrimitiveRestartEnable) X(vkCmdSetBlendConstants) X(vkCmdSetLineWidth) \
+    X(vkCmdSetColorBlendEnableEXT) X(vkCmdSetColorBlendEquationEXT) X(vkCmdSetColorWriteMaskEXT) \
     X(vkCmdPushDescriptorSetKHR) X(vkCmdSetVertexInputEXT) X(vkCmdPushConstants) X(vkCmdDrawMeshTasksEXT) X(vkCmdDrawMeshTasksIndirectEXT) \
     X(vkCmdBeginQuery) X(vkCmdEndQuery)
 #define ENC_ID(f) E_##f,
@@ -208,17 +209,19 @@ static void VKAPI_CALL e_vkCmdClearAttachments(VkCommandBuffer cb, uint32_t na, 
 }
 static void VKAPI_CALL e_vkCmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo *ri) {
     DIRECT(vkCmdBeginRendering, cb, ri);
-    int pn = ri->pNext != NULL;
+    const VkRenderingFragmentShadingRateAttachmentInfoKHR *sr = ri->pNext;   // (the one structure the replay chains: vka_vrs.c)
+    int pn = sr && (sr->sType != VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR || sr->pNext);
     for (uint32_t k = 0; k < ri->colorAttachmentCount; k++) pn |= ri->pColorAttachments[k].pNext != NULL;
     if (ri->pDepthAttachment) pn |= ri->pDepthAttachment->pNext != NULL;
     if (ri->pStencilAttachment) pn |= ri->pStencilAttachment->pNext != NULL;
     if (pn) FALLBACK(vkCmdBeginRendering, cb, ri);
     size_t na = ri->colorAttachmentCount * sizeof(VkRenderingAttachmentInfo), one = sizeof(VkRenderingAttachmentInfo);
-    BEGIN(r_rend, E_vkCmdBeginRendering, A8(na) + 2 * A8(one));
+    BEGIN(r_rend, E_vkCmdBeginRendering, A8(na) + 2 * A8(one) + (sr ? A8(sizeof *sr) : 0));
     r->ri = *ri;
     r->ri.pColorAttachments = (void *)cpy(&at, ri->pColorAttachments, na);
     r->ri.pDepthAttachment = ri->pDepthAttachment ? (void *)cpy(&at, ri->pDepthAttachment, one) : NULL;
     r->ri.pStencilAttachment = ri->pStencilAttachment ? (void *)cpy(&at, ri->pStencilAttachment, one) : NULL;
+    r->ri.pNext = sr ? (void *)cpy(&at, sr, sizeof *sr) : NULL;
     END();
 }
 static void VKAPI_CALL e_vkCmdEndRendering(VkCommandBuffer cb) { DIRECT(vkCmdEndRendering, cb); BEGIN(r_val, E_vkCmdEndRendering, 0); END(); }
@@ -279,6 +282,11 @@ static void VKAPI_CALL e_vkCmdSetViewport(VkCommandBuffer cb, uint32_t first, ui
 static void VKAPI_CALL e_vkCmdSetScissor(VkCommandBuffer cb, uint32_t first, uint32_t n, const VkRect2D *v) {
     DIRECT(vkCmdSetScissor, cb, first, n, v); BEGIN(r_vps, E_vkCmdSetScissor, A8(n * sizeof *v)); r->first = first; r->n = n; r->p = cpy(&at, v, n * sizeof *v); END();
 }
+// EDS3's per-attachment colour blend state (vka_draw.c blend_dyn): an array each, copied into the ring as the viewports are
+#define ARR(f, T) static void VKAPI_CALL e_##f(VkCommandBuffer cb, uint32_t first, uint32_t n, const T *v) { \
+    DIRECT(f, cb, first, n, v); BEGIN(r_vps, E_##f, A8(n * sizeof *v)); r->first = first; r->n = n; r->p = cpy(&at, v, n * sizeof *v); END(); }
+ARR(vkCmdSetColorBlendEnableEXT, VkBool32) ARR(vkCmdSetColorBlendEquationEXT, VkColorBlendEquationEXT) ARR(vkCmdSetColorWriteMaskEXT, VkColorComponentFlags)
+#undef ARR
 #define ONE(f, T) static void VKAPI_CALL e_##f(VkCommandBuffer cb, T v) { DIRECT(f, cb, v); BEGIN(r_val, E_##f, 0); r->v[0] = (uint32_t)v; END(); }
 ONE(vkCmdSetCullMode, VkCullModeFlags) ONE(vkCmdSetFrontFace, VkFrontFace) ONE(vkCmdSetPrimitiveTopology, VkPrimitiveTopology)
 ONE(vkCmdSetDepthTestEnable, VkBool32) ONE(vkCmdSetDepthWriteEnable, VkBool32) ONE(vkCmdSetDepthCompareOp, VkCompareOp) ONE(vkCmdSetDepthBoundsTestEnable, VkBool32)
@@ -381,6 +389,9 @@ static void run(const hdr *h) {
     case E_vkCmdDispatchIndirect: { C(r_ind); R.vkCmdDispatchIndirect(r->cb, r->b, r->o); break; }
     case E_vkCmdSetViewport: { C(r_vps); R.vkCmdSetViewport(r->cb, r->first, r->n, r->p); break; }
     case E_vkCmdSetScissor: { C(r_vps); R.vkCmdSetScissor(r->cb, r->first, r->n, r->p); break; }
+    case E_vkCmdSetColorBlendEnableEXT: { C(r_vps); R.vkCmdSetColorBlendEnableEXT(r->cb, r->first, r->n, r->p); break; }
+    case E_vkCmdSetColorBlendEquationEXT: { C(r_vps); R.vkCmdSetColorBlendEquationEXT(r->cb, r->first, r->n, r->p); break; }
+    case E_vkCmdSetColorWriteMaskEXT: { C(r_vps); R.vkCmdSetColorWriteMaskEXT(r->cb, r->first, r->n, r->p); break; }
     case E_vkCmdSetCullMode: { C(r_val); R.vkCmdSetCullMode(r->cb, r->v[0]); break; }
     case E_vkCmdSetFrontFace: { C(r_val); R.vkCmdSetFrontFace(r->cb, (VkFrontFace)r->v[0]); break; }
     case E_vkCmdSetPrimitiveTopology: { C(r_val); R.vkCmdSetPrimitiveTopology(r->cb, (VkPrimitiveTopology)r->v[0]); break; }

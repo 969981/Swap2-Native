@@ -115,6 +115,7 @@ static void test_made(void) {
 // ---------- The walker ----------
 static uint8_t g_mem[4096];   // "guest memory" at address 0x10000 for the read callback
 static int rd(void *ctx, uint64_t a, void *out, size_t n) { (void)ctx; if (a < 0x10000 || a + n > 0x10000 + sizeof g_mem) return 0; memcpy(out, g_mem + (a - 0x10000), n); return 1; }
+static int slot0_known(int id) { return id == 300; }   // (the pool slot 0 case: a texture registered at host ID 300 only)
 
 static void test_walk(void) {
     static vka_bstate s; memset(&s, 0, sizeof s);
@@ -189,6 +190,37 @@ static void test_walk(void) {
             CHECK(zr[2].what == VKA_R_TEX && zr[2].tid == 5 && zr[2].sid == VKA_SAMP_ZERO, "a uniform handle with sampler ID 0 takes the reserved sampler, not the pool base: %d/%d", zr[2].tid, zr[2].sid);
             CHECK(zr[3].what == VKA_R_TEX && zr[3].sid == VKA_SAMP_ZERO, "a shader's constant sampler ID 0 is the reserved sampler: %d", zr[3].sid);
         }
+    }
+    {   // Texture ID 0 in a handle that is not empty: the bound pool's slot 0 when a texture is registered there (upstream nxnative 9f0aa5475f), only for a pool past the
+        // first (base above 0: ID 0 of the replay's table is "none"); an empty handle, HANDLE_NONE and an unregistered slot 0 stay unbound
+        static vka_bstate p; memset(&p, 0, sizeof p);
+        p.ubo[1][0] = (vka_range){0x10000, 256}; p.tex_base = 300; p.tex_known = slot0_known;
+        p.tex[1][1] = 2u << 20;          // a bound handle of slot 0 with sampler 2 (bind_handles left the 0 without the base)
+        p.tex[1][2] = 0xffffffffu;       // HANDLE_NONE
+        p.tex[1][3] = 0;                 // empty
+        uint32_t ph = 3u << 20; memcpy(g_mem + 0x40, &ph, 4);   // a uniform handle of slot 0 with sampler 3
+        uint32_t pn = 0xffffffffu; memcpy(g_mem + 0x44, &pn, 4);
+        dmsh_vk_bind pb[] = {
+            {.kind = DMSH_VK_KIND_TEX, .desc = 1, .binding = 1, .count = 1, .reg = 1, .dim = 1},
+            {.kind = DMSH_VK_KIND_TEX, .desc = 1, .binding = 2, .count = 1, .reg = 2, .dim = 1},
+            {.kind = DMSH_VK_KIND_TEX, .desc = 1, .binding = 3, .count = 1, .reg = 3, .dim = 1},
+            {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 4, .count = 1, .reg = 0, .off = 0x40, .dim = 1},
+            {.kind = DMSH_VK_KIND_TEX_UBO, .desc = 1, .binding = 5, .count = 1, .reg = 0, .off = 0x44, .dim = 1},
+        };
+        dmsh_vk_entry pe = {.stage = DMSH_VK_STAGE_FS, .bind_count = sizeof pb / sizeof *pb};
+        vka_res pr[8]; char pwhy[200] = "";
+        int pn_ = vka_walk(&p, 1, &pe, pb, 0, 64, rd, NULL, pr, 8, NULL, pwhy, sizeof pwhy);
+        CHECK(pn_ == 5 && pr[0].what == VKA_R_TEX && pr[0].tid == 300 && pr[1].what == VKA_R_NULL && pr[2].what == VKA_R_NULL && pr[3].what == VKA_R_TEX && pr[3].tid == 300
+              && pr[4].what == VKA_R_NULL, "slot 0 of a second pool: %d, %d/%d %d %d %d/%d %d (%s)", pn_, pr[0].what, pr[0].tid, pr[1].what, pr[2].what, pr[3].what, pr[3].tid, pr[4].what, pwhy);
+        p.tex_base = 400;   // nothing registered at its slot 0
+        pn_ = vka_walk(&p, 1, &pe, pb, 0, 64, rd, NULL, pr, 8, NULL, pwhy, sizeof pwhy);
+        CHECK(pn_ == 5 && pr[0].what == VKA_R_NULL && pr[3].what == VKA_R_NULL, "an unregistered slot 0 stays unbound: %d %d", pr[0].what, pr[3].what);
+        p.tex_base = 0;     // the first pool: ID 0 is "none" (open)
+        pn_ = vka_walk(&p, 1, &pe, pb, 0, 64, rd, NULL, pr, 8, NULL, pwhy, sizeof pwhy);
+        CHECK(pn_ == 5 && pr[0].what == VKA_R_NULL && pr[3].what == VKA_R_NULL, "the first pool's slot 0: none (%d %d)", pr[0].what, pr[3].what);
+        p.tex_base = 300; p.tex_known = NULL;
+        pn_ = vka_walk(&p, 1, &pe, pb, 0, 64, rd, NULL, pr, 8, NULL, pwhy, sizeof pwhy);
+        CHECK(pn_ == 5 && pr[0].what == VKA_R_NULL && pr[3].what == VKA_R_NULL, "no registration known: none (%d %d)", pr[0].what, pr[3].what);
     }
     // A storage buffer off the device's alignment is refused (SHADERS.md open problem 2)
     dmsh_vk_bind un = {.kind = DMSH_VK_KIND_SBUF, .desc = 7, .binding = 256, .count = 1, .reg = 4};

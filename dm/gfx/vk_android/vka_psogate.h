@@ -86,4 +86,23 @@ static inline int vkpg_may_enter_apart(const vkpg_state *s, int slots, int frame
     if (s->frame_heavy_wait > 0) return 0;   // draining the frame's compiles for its long one
     return s->frame_busy < slots;
 }
+
+// Which graphics draws wait (DM_VK_PSO_WAIT_MS) for a pipeline still being made in the background and which are skipped (Banana Native #660, MIT): a draw whose outputs later
+// passes or frames read, or that paints the opaque scene, waits; only a blended single-target draw on a full-size target with no memory, depth / stencil or discard side effects
+// (a translucent particle, decal or overlay, whose absence costs one frame of that object alone) is skipped. 1 = waits
+enum { VKPG_SMALL_TARGET_PX = 960 * 540 };
+static inline int vkpg_draw_waits(int writes_mem, int rast_discard, int writes_ds, int writes_opaque, uint32_t ncolor_written, uint32_t target_w, uint32_t target_h) {
+    return writes_mem || rast_discard || writes_ds || ncolor_written > 1 || writes_opaque || (target_w && target_h && (uint64_t)target_w * target_h <= VKPG_SMALL_TARGET_PX);
+}
+
+// The pipeline cache saver's debounce (vka_pso.c vka_pso_save / saver_main): how many nanoseconds remain before a pending save (slow = 1: a compile over 1 s asked for
+// DM_VK_PCACHE_SAVE_SLOW_S, else DM_VK_PCACHE_SAVE_S) may run after the last save at last_ns (0: no save yet, due at once). A save requested during the debounce waits
+// for the remainder on the saver thread instead of being dropped
+static inline uint64_t vkpg_save_wait_ns(uint64_t now_ns, uint64_t last_ns, int slow, int slow_s, int norm_s) {
+    if (!last_ns) return 0;
+    int s = slow ? slow_s : norm_s;
+    if (s < 1) s = 1;
+    uint64_t period = (uint64_t)s * 1000000000ull;
+    return now_ns >= last_ns && now_ns - last_ns < period ? period - (now_ns - last_ns) : 0;
+}
 #endif

@@ -1,0 +1,5 @@
+# sdk_patches.py of 0.1.8.7-beta to 0.1.9.3-beta (2160474) lacks the node area cuts of these two SDK builds (added in 4651b0c): their sdk is rewritten differently now
+# SDK 20.5.15 for the Switch 2 (Yoshi and the Mysterious Book v131072, Hyrule Warriors: Age of Imprisonment v196608)
+820cd7d096aac448693f504400cc2375
+# SDK 22.2.0 for the Switch 2 (Fire Emblem Fortune's Weave v131072)
+5b1602f3a2965f44ab13124cadbdf148

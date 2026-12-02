@@ -122,6 +122,11 @@
     <string name="s2_race_auto">ゲーム内でオートアクセルを有効にしている</string>
     <string name="s2_race_hint">先にマリオカートの設定でオートアクセルを有効にしてください。このオプションは A のペダルを隠すだけで、A を押し続けたりゲームの設定を変えたりはしません。ブレーキなどのコントロールは表示されたままです。メニュー、写真モード、そのほかの操作にはクラシックコントローラーを選んでください。</string>
     <string name="s2_touch_zelda">ゼルダの伝説 時のオカリナ</string>
+    <string name="s2_touch_splatoon_raiders">スプラトゥーン レイダース</string>
+    <string name="s2_touch_star_fox">スターフォックス</string>
+    <string name="s2_touch_fortunes_weave">Fire Emblem: Fortune\'s Weave</string>
+    <string name="s2_touch_tennis_fever">マリオテニス フィーバー</string>
+    <string name="s2_touch_yoshi_book">Yoshi and the Mysterious Book</string>
     <string name="s2_zelda_hint">文字は実際のコントローラーの入力を示します。記号は編集できる見た目のプリセットで、剣、盾、アイテムの割り当てはリメイク版ではまだ確認されていません。記号を変えてもアイテムを装備したりボタンを割り当て直したりはしません。</string>
     <string name="s2_zelda40_hint">40周年版のコントロールはコントローラーの文字を表示します。各ボタンの働きはゲームが決めます。剣、盾、アイテムの割り当てはリメイク版ではまだ確認されていません。以前のゼルダのアートワーク用に選んだ記号は保持されますが、表示されません。</string>
     <string name="s2_zelda_symbols">ボタンの記号を選ぶ</string>
@@ -738,6 +743,8 @@
     <string name="s2_gfx_restart">次回の起動から反映</string>
     <string name="s2_gfx_ram_saver">RAM 節約(ストレージを使用)</string>
     <string name="s2_gfx_ram_saver_note">大きなテクスチャープールをキャッシュファイルに置き、RAM の負担を減らします。空きストレージを使い、エリアの読み込み時に書き込みます。次回の起動から反映されます。</string>
+    <string name="s2_gfx_gate">次のフレームを先に準備</string>
+    <string name="s2_gfx_gate_note">GPUが前のフレームを描画している間に、次のフレームを準備します。一部のゲームでフレームレートが上がることがあります（Ocarina of Timeでは初期設定でオン）。ゲームが止まる、または画面がおかしい場合はオフにしてください。次回の起動から有効です。</string>
     <string name="s2_add_checking_one">%1$s を確認中…</string>
     <string name="s2_add_checking_many">%1$d 本のゲームを確認中…</string>
     <string name="s2_add_not_local">そのフォルダーはこのスマートフォンのストレージにありません。スマートフォン内のフォルダー(内部ストレージ › …)を選んでください。</string>

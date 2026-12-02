@@ -405,3 +405,5 @@ To enroll a cut for any game's own module:
 ## Checking a rewriter change
 
 Rewrite every extracted module of every title with the old and the new `patch_nso.py` and compare all outputs; only `build_src.sha256` (the rewriter's own hash) may differ for titles the change is not meant for.
+
+A change of a REWRITER file (`scripts/pack_android.py`) whose outputs all came out identical should also keep the games already prepared: put the old file in `dm/tools/rewriter_equiv/<file>.<commit>` (`git cat-file blob <commit>:dm/tools/<file>`, the bytes the old APK hashed), with a `.not` file of the build IDs whose output did change, and add its row and check to [the entry](packing.md#every-prepared-game-rewritten-again-after-an-update-whose-rewriter-output-is-the-same). Each file there multiplies the mixes the launcher hashes an old pack's modules with: one for a version that prepared no pack (no APK or test build of it) is not worth it.

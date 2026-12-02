@@ -38,7 +38,7 @@ class LibraryScanJvm(unittest.TestCase):
             (d / 'stub/android/os').mkdir(parents=True)
             (d / 'stub/BuildConfig.java').write_text(STUB)
             (d / 'stub/android/os/StatFs.java').write_text(STATFS)
-            srcs = [MAIN / f'{c}.java' for c in ('LibraryScan', 'PackFind', 'Pack', 'Nup', 'Zstd', 'Profile', 'ShaderLibs', 'Switch2Layout', 'Frontend', 'DumpLayout', 'GameFlow', 'PackFacts')]
+            srcs = [MAIN / f'{c}.java' for c in ('LibraryScan', 'PackFind', 'Pack', 'Nup', 'Zstd', 'Profile', 'ProfileFetch', 'ShaderLibs', 'Switch2Layout', 'Frontend', 'DumpLayout', 'GameFlow', 'PackFacts')]
             srcs += [APP / 'ondevice/java/dev/nxnative/android/DumpCheck.java', TEST, d / 'stub/BuildConfig.java', d / 'stub/android/os/StatFs.java']
             r = subprocess.run(['javac', '-Xlint:all,-try', '-Werror', '-encoding', 'UTF-8', '-d', str(d / 'classes'), *map(str, srcs)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

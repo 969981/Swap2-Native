@@ -155,6 +155,15 @@ vks_img *vks_new(VkImage img, uint32_t type, uint32_t w, uint32_t h, uint32_t le
     int single = (sr[k].formatProperties.flags & VK_SPARSE_IMAGE_FORMAT_SINGLE_MIPTAIL_BIT) != 0;
     s->ntail = s->mtfl < levels && sr[k].imageMipTailSize ? (single ? 1 : layers) : 0;
     s->tail_each = (uint32_t)((sr[k].imageMipTailSize + TILE - 1) / TILE);
+    if (s->ntail) { static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 8) VLOG("sparse image with a mip tail: %ux%u layers %u levels %u, tiles %ux%u, tail from level %u: %u of %llu bytes at %llu, stride %llu, flags %#x, %u binds each", w, h, layers, levels, tw, th,
+        sr[k].imageMipTailFirstLod, s->ntail, (unsigned long long)sr[k].imageMipTailSize, (unsigned long long)sr[k].imageMipTailOffset, (unsigned long long)sr[k].imageMipTailStride, sr[k].formatProperties.flags, s->tail_each); }
+    // Qualcomm's 891.14 faults inside its own vkQueueBindSparse (a null read, CRASH addr=0x8) at the batch that follows the first image with a mip tail, Mario Kart World's
+    // 1024x1024 x68 array (about 114 s into a run, 2026-11-30, two runs of two); images without one bind and run. The driver's code is not ours to fix, so on it an image with a
+    // mip tail is dense. DM_VK_SPARSE_TAIL=1 makes it sparse all the same, 0 dense on every driver
+    if (s->ntail && !VKA_ENV("DM_VK_SPARSE_TAIL", V.driver_id != VK_DRIVER_ID_QUALCOMM_PROPRIETARY)) {
+        VRED_ONCE("sparse image: a mip tail on this driver (DM_VK_SPARSE_TAIL): dense images instead");
+        free(s); return NULL;
+    }
     s->slot = calloc((size_t)s->per_layer * layers + 1, sizeof *s->slot);
     s->tail = calloc((size_t)s->ntail * s->tail_each + 1, sizeof *s->tail);
     if (!s->slot || !s->tail) { free(s->slot); free(s->tail); free(s); return NULL; }
@@ -236,6 +245,8 @@ static int cmp_img(const void *a, const void *b) {
     CMPK(p->b.offset.y, q->b.offset.y); CMPK(p->b.offset.x, q->b.offset.x); CMPK(p->seq, q->seq); return 0;
 }
 static int cmp_opq(const void *a, const void *b) { const popq *p = a, *q = b; CMPK((uintptr_t)p->s, (uintptr_t)q->s); CMPK(p->seq, q->seq); return 0; }
+// Binds or unbinds wait for the next submission to the queue
+int vks_pending(void) { pthread_mutex_lock(&g_ks); int n = g_stl && (g_npi || g_npo); pthread_mutex_unlock(&g_ks); return n; }
 void vks_queue_locked(uint32_t *nw, VkSemaphore *ws, uint64_t *wv, VkPipelineStageFlags *wst) {
     pthread_mutex_lock(&g_ks);
     if (!g_stl) { pthread_mutex_unlock(&g_ks); return; }   // no sparse image yet

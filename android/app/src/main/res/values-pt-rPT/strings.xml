@@ -124,6 +124,11 @@
     <string name="s2_race_auto">A aceleração automática está ativada no jogo</string>
     <string name="s2_race_hint">Ativa primeiro a aceleração automática nas definições do Mario Kart. Esta opção só oculta o pedal A; não mantém A premido nem altera as definições do jogo. O travão e os outros controlos continuam visíveis. Escolhe Comando clássico para os menus, o modo de fotografia ou mais controlos.</string>
     <string name="s2_touch_zelda">Zelda: Ocarina of Time</string>
+    <string name="s2_touch_splatoon_raiders">Splatoon Raiders</string>
+    <string name="s2_touch_star_fox">Star Fox</string>
+    <string name="s2_touch_fortunes_weave">Fire Emblem: Fortune\'s Weave</string>
+    <string name="s2_touch_tennis_fever">Mario Tennis Fever</string>
+    <string name="s2_touch_yoshi_book">Yoshi and the Mysterious Book</string>
     <string name="s2_zelda_hint">As letras identificam os botões reais do comando. Os símbolos são uma predefinição visual editável; as atribuições de espada, escudo e itens ainda não foram verificadas no remake. Mudar um símbolo não equipa um item nem reatribui o botão.</string>
     <string name="s2_zelda40_hint">Os controlos do 40.º aniversário mostram as letras do comando: é o jogo que decide o que cada botão faz. As atribuições de espada, escudo e itens ainda não foram verificadas no remake. Os símbolos escolhidos para a arte anterior do Zelda são mantidos, mas não são mostrados.</string>
     <string name="s2_zelda_symbols">Escolher símbolos dos botões</string>
@@ -748,6 +753,8 @@
     <string name="s2_gfx_restart">Aplica-se no próximo arranque</string>
     <string name="s2_gfx_ram_saver">Poupança de RAM (usa o armazenamento)</string>
     <string name="s2_gfx_ram_saver_note">Mantém grandes conjuntos de texturas em ficheiros de cache para aliviar a RAM. Usa armazenamento livre e escreve ao carregar zonas. Aplica-se no próximo arranque.</string>
+    <string name="s2_gfx_gate">Adiantar o próximo fotograma</string>
+    <string name="s2_gfx_gate_note">Prepara o próximo fotograma enquanto a GPU ainda desenha o anterior. Pode aumentar os FPS em alguns jogos (ligado por predefinição em Ocarina of Time). Desligue se um jogo parar ou mostrar uma imagem errada. Aplica-se no próximo arranque.</string>
     <string name="s2_add_checking_one">A verificar %1$s…</string>
     <string name="s2_add_checking_many">A verificar %1$d jogos…</string>
     <string name="s2_add_not_local">Essa pasta não está no armazenamento deste telemóvel. Escolhe uma pasta do telemóvel (Armazenamento interno › …).</string>

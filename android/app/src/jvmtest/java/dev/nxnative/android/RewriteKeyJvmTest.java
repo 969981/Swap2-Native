@@ -18,7 +18,8 @@ import java.util.stream.Stream;
  * --rows &lt;file&gt;  → RewriteKey.buildRows of the file, as it is
  * </pre>
  * The tree stands for the APK's tools.zip: every file under it by its relative path. -Dpack.game=&lt;file&gt;: the pack's copy of game.tsv; -Dexefs=1: the module has
- * exefs patches (exefs_patches.py is hashed); -Dsuffix=&lt;text&gt;: what follows the digest (default " target=android").
+ * exefs patches (exefs_patches.py is hashed); -Dsuffix=&lt;text&gt;: what follows the digest (default " target=android"); -Dequiv=0: the current rewriter files only
+ * (no mix with dm/tools/rewriter_equiv's).
  */
 public final class RewriteKeyJvmTest {
     public static void main(String[] a) throws IOException {
@@ -41,7 +42,7 @@ public final class RewriteKeyJvmTest {
                 int k;
                 while ((k = in.read(b)) > 0) h.update(b, 0, k);
             }
-        }, a[4].equals("-") ? null : a[4], System.getProperty("suffix", " target=android"), packGame);
+        }, a[4].equals("-") ? null : a[4], System.getProperty("suffix", " target=android"), packGame, !"0".equals(System.getProperty("equiv")));
         for (String k : keys) System.out.println(k);
     }
 }

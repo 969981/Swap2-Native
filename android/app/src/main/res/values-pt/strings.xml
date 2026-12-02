@@ -124,6 +124,11 @@
     <string name="s2_race_auto">Aceleração automática ativada no jogo</string>
     <string name="s2_race_hint">Ative a aceleração automática nas opções do Mario Kart primeiro. Esta opção apenas oculta o pedal A; não mantém A pressionado nem altera o jogo. Freio e demais controles continuam visíveis. Use o controle clássico nos menus, modo foto ou para comandos adicionais.</string>
     <string name="s2_touch_zelda">Zelda: Ocarina of Time</string>
+    <string name="s2_touch_splatoon_raiders">Splatoon Raiders</string>
+    <string name="s2_touch_star_fox">Star Fox</string>
+    <string name="s2_touch_fortunes_weave">Fire Emblem: Fortune\'s Weave</string>
+    <string name="s2_touch_tennis_fever">Mario Tennis Fever</string>
+    <string name="s2_touch_yoshi_book">Yoshi and the Mysterious Book</string>
     <string name="s2_zelda_hint">As letras identificam as entradas reais do controle. Os símbolos são uma proposta visual editável; espada, escudo e itens ainda não foram conferidos no remake. Mudar o símbolo não equipa um item nem remapeia o botão.</string>
     <string name="s2_zelda40_hint">Os controles do 40.º aniversário mostram as letras do controle: o jogo decide o que cada botão faz. Espada, escudo e itens ainda não foram conferidos no remake. Os símbolos escolhidos para a arte anterior do Zelda ficam guardados, mas não são exibidos.</string>
     <string name="s2_zelda_symbols">Escolher símbolos dos botões</string>
@@ -748,6 +753,8 @@
     <string name="s2_gfx_restart">Vale na próxima abertura</string>
     <string name="s2_gfx_ram_saver">Economizar RAM (usa armazenamento)</string>
     <string name="s2_gfx_ram_saver_note">Mantém grandes pools de texturas em arquivos de cache para reduzir a pressão de RAM. Usa espaço livre e grava ao carregar áreas. Vale na próxima abertura do jogo.</string>
+    <string name="s2_gfx_gate">Adiantar o próximo quadro</string>
+    <string name="s2_gfx_gate_note">Prepara o próximo quadro enquanto a GPU ainda desenha o anterior. Pode aumentar o FPS em alguns jogos (ligado por padrão em Ocarina of Time). Desligue se um jogo travar ou mostrar a imagem errada. Vale na próxima abertura.</string>
     <string name="s2_add_checking_one">Verificando %1$s…</string>
     <string name="s2_add_checking_many">Verificando %1$d jogos…</string>
     <string name="s2_add_not_local">Essa pasta não está no armazenamento deste celular. Escolha uma pasta do celular (Armazenamento interno › …).</string>

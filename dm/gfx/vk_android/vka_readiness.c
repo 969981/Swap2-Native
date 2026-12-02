@@ -110,8 +110,8 @@ static int placed_unadvertised(PFN_vkGetInstanceProcAddr gipa, VkInstance inst, 
         put(o, "memory.fdAliasProbe=%s\n", why);
     }
     if (!ok && !*fd_alias && ahb_ext && vka_ahb_enabled()) {
-        char why[240]; int a = vka_ahb_probe(vkGetDeviceProcAddr, (PFN_vkGetPhysicalDeviceExternalBufferProperties)gipa(inst, "vkGetPhysicalDeviceExternalBufferProperties"),
-                                             pd, dev, &mp, 0, bda.bufferDeviceAddress, why, sizeof why);
+        char why[480]; uint64_t cpu; int a = vka_ahb_probe(vkGetDeviceProcAddr, (PFN_vkGetPhysicalDeviceExternalBufferProperties)gipa(inst, "vkGetPhysicalDeviceExternalBufferProperties"),
+                                             pd, dev, &mp, 0, bda.bufferDeviceAddress, &cpu, why, sizeof why);
         put(o, "memory.ahbAlias=%d\nmemory.ahbAliasProbe=%s\n", a, why);
         if (a) *fd_alias = 2;
     }

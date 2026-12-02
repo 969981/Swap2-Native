@@ -123,6 +123,11 @@
     <string name="s2_race_auto">Auto-Gas ist im Spiel aktiviert</string>
     <string name="s2_race_hint">Aktiviere zuerst Auto-Gas in den Einstellungen von Mario Kart. Diese Option blendet nur das A-Pedal aus; sie hält A nicht gedrückt und ändert keine Spieleinstellungen. Bremse und andere Steuerelemente bleiben sichtbar. Wähle „Klassischer Controller“ für Menüs, Fotomodus oder weitere Steuerelemente.</string>
     <string name="s2_touch_zelda">Zelda: Ocarina of Time</string>
+    <string name="s2_touch_splatoon_raiders">Splatoon Raiders</string>
+    <string name="s2_touch_star_fox">Star Fox</string>
+    <string name="s2_touch_fortunes_weave">Fire Emblem: Fortune\'s Weave</string>
+    <string name="s2_touch_tennis_fever">Mario Tennis Fever</string>
+    <string name="s2_touch_yoshi_book">Yoshi and the Mysterious Book</string>
     <string name="s2_zelda_hint">Die Buchstaben bezeichnen die echten Controller-Eingaben. Symbole sind eine bearbeitbare optische Vorlage; Schwert-, Schild- und Item-Belegungen sind im Remake noch nicht überprüft. Ein Symbol zu ändern rüstet kein Item aus und belegt seine Taste nicht neu.</string>
     <string name="s2_zelda40_hint">Die Steuerung zum 40. Jubiläum zeigt die Controller-Buchstaben: Das Spiel entscheidet, was jede Taste tut. Schwert-, Schild- und Item-Belegungen sind im Remake noch nicht überprüft. Für die frühere Zelda-Grafik gewählte Symbole bleiben erhalten, werden aber nicht angezeigt.</string>
     <string name="s2_zelda_symbols">Tastensymbole wählen</string>
@@ -743,6 +748,8 @@
     <string name="s2_gfx_restart">Gilt ab dem nächsten Start</string>
     <string name="s2_gfx_ram_saver">RAM-Sparmodus (nutzt Speicherplatz)</string>
     <string name="s2_gfx_ram_saver_note">Hält große Texturpools in Cache-Dateien, um den RAM zu entlasten. Nutzt freien Speicherplatz und schreibt beim Laden von Gebieten. Gilt ab dem nächsten Start.</string>
+    <string name="s2_gfx_gate">Nächstes Bild früher vorbereiten</string>
+    <string name="s2_gfx_gate_note">Bereitet das nächste Bild vor, während die GPU noch das vorherige zeichnet. Kann die Bildrate in manchen Spielen erhöhen (in Ocarina of Time standardmäßig an). Schalte es aus, wenn ein Spiel stehen bleibt oder ein falsches Bild zeigt. Gilt ab dem nächsten Start.</string>
     <string name="s2_add_checking_one">%1$s wird geprüft…</string>
     <string name="s2_add_checking_many">%1$d Spiele werden geprüft…</string>
     <string name="s2_add_not_local">Dieser Ordner liegt nicht im Speicher dieses Handys. Wähle einen Ordner des Handys (Interner Speicher › …).</string>

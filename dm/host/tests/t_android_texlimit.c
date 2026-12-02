@@ -1,9 +1,12 @@
 // The texture cache's limit and eviction policy (dm/gfx/vk_android/vka_texlimit.h): the limit follows RAM and the heap budget, the override-free floor holds, images used in
 // the current or the previous frame are never candidates, and a simulated working set larger than the limit is not uploaded again frame after frame (the thrash the old
 // array-order, age-1 policy caused: Mario Kart World at a 1,536 MiB limit, Ocarina of Time at 512 MiB); a 12 GB device keeps an eighth of RAM, below the reserve the
-// limit takes the deficit back, and memory pressure (PSI) stops the cache's growth, then shrinks it
+// limit takes the deficit back, and memory pressure (PSI) stops the cache's growth, then shrinks it. And the idle age and churn guard: a working set over the limit whose
+// images come back every few frames is not evicted and made again (Ocarina of Time in Castle Town under a 1,280 MiB ceiling), evicted images made again stop the eviction
+// for a while, and memory pressure still evicts
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "../../gfx/vk_android/vka_texlimit.h"
 
 static int fails;
@@ -34,6 +37,37 @@ static int run(int n, int use, uint64_t each, uint64_t limit, int frames, int *u
         uploads += up; if (f == (uint64_t)frames) *uploads_last = up;
     }
     free(im); free(c); return uploads;
+}
+
+// The idle age and the churn guard (vka_tex.c vka_tex_prune_pressure_locked, churn_note_make): n images of one size, image id used every `period` frames (at frames where
+// (id + f) % period == 0); a miss prunes when over the limit (unless the guard holds), evicting the least recently used of those unused for min_age frames down to the
+// target and remembering them, then makes the image, counting it as made again when it was evicted lately. Returns the uploads in frames [from, frames]
+typedef struct { uint64_t uploads, evicted, remade, holds; } sim_out;
+static vktl_recent g_rec;
+static sim_out run_idle(int n, int period, uint64_t each, uint64_t limit, int frames, int from, uint64_t min_age, int guard, double psi) {
+    img *im = calloc((size_t)n, sizeof *im); img **c = malloc((size_t)n * sizeof *c); uint64_t bytes = 0; sim_out o = {0};
+    vktl_churn ch = {0}; memset(&g_rec, 0, sizeof g_rec);
+    for (uint64_t f = 1; f <= (uint64_t)frames; f++) {
+        for (int id = 0; id < n; id++) {
+            if ((id + f) % (uint64_t)period) continue;
+            if (!im[id].live) {
+                if (bytes > limit && !(guard && vktl_churn_holding(&ch, f, psi, 0))) {
+                    int nc = 0; uint32_t ev = 0;
+                    for (int i = 0; i < n; i++) if (im[i].live && vktl_evictable_age(f, im[i].last, 0, 0, 0, 0, min_age)) c[nc++] = &im[i];
+                    qsort(c, (size_t)nc, sizeof *c, cmp);
+                    for (int i = 0; i < nc && bytes > vktl_target(limit); i++) { c[i]->live = 0; bytes -= each; ev++; vktl_recent_put(&g_rec, vktl_key((uint64_t)(c[i] - im) + 1, 7), f); }
+                    if (ev) vktl_churn_evicted(&ch, f, ev);
+                    o.evicted += ev;
+                }
+                if (vktl_recent_take(&g_rec, vktl_key((uint64_t)id + 1, 7), f)) { o.remade++; vktl_churn_remade(&ch, f); }
+                im[id].live = 1; bytes += each;
+                if (f >= (uint64_t)from) o.uploads++;
+            }
+            im[id].last = f;
+        }
+    }
+    o.holds = ch.n_holds;
+    free(im); free(c); return o;
 }
 
 int main(void) {
@@ -104,6 +138,53 @@ int main(void) {
     // Under the limit: one upload each
     up = run(1200, 600, 2 * MIB, 1536 * MIB, 120, &last);
     CHECK(up == 600 && last == 0, "under the limit: one upload each (%d, last frame %d)", up, last);
+
+    // The idle age: an image unused for fewer than VKTL_IDLE_FRAMES stays, unless memory pressure is past the shrink mark (then the old 2 frames)
+    CHECK(vktl_min_idle(-1, VKTL_IDLE_FRAMES) == 60 && vktl_min_idle(VKTL_PSI_HOLD, VKTL_IDLE_FRAMES) == 60 && vktl_min_idle(VKTL_PSI_SHRINK, VKTL_IDLE_FRAMES) == VKTL_KEEP_FRAMES,
+          "idle age: 60 frames, 2 past the shrink mark");
+    CHECK(!vktl_evictable_age(100, 41, 0, 0, 0, 0, 60) && vktl_evictable_age(100, 40, 0, 0, 0, 0, 60), "59 frames unused: kept; 60: a candidate");
+    CHECK(!vktl_evictable_age(100, 10, 0, 1, 0, 0, 60) && vktl_evictable_age(200, 10, 0, 1, 0, 0, 60), "GPU content: VKTL_GPU_FRAMES still the longer");
+    CHECK(vktl_evictable(100, 98, 0, 0, 0, 0) == vktl_evictable_age(100, 98, 0, 0, 0, 0, VKTL_KEEP_FRAMES), "vktl_evictable is the 2-frame age");
+    // Remembered evictions: made again within VKTL_REMAKE_FRAMES counts, later does not, and each entry counts once
+    { static vktl_recent r; uint64_t k = vktl_key(0x7000001000ull, 1920 | 1080ull << 16);
+      CHECK(k && k != vktl_key(0x7000001000ull, 1280 | 720ull << 16) && k != vktl_key(0x7000002000ull, 1920 | 1080ull << 16), "keys of storage and shape differ");
+      vktl_recent_put(&r, k, 100); CHECK(vktl_recent_take(&r, k, 150) && !vktl_recent_take(&r, k, 151), "made again 50 frames after its eviction: once");
+      vktl_recent_put(&r, k, 100); CHECK(!vktl_recent_take(&r, k, 100 + VKTL_REMAKE_FRAMES + 1), "made again much later: not counted"); }
+    // Churn: many remakes against few evictions holds; a scene change that evicts thousands and gets a few back does not
+    { vktl_churn ch = {0}; vktl_churn_evicted(&ch, 10, 2000); int h = 0; for (int i = 0; i < 100; i++) h |= vktl_churn_remade(&ch, 20);
+      CHECK(!h && !vktl_churn_holding(&ch, 21, -1, 0), "2,000 evicted, 100 made again: no hold");
+      vktl_churn c2 = {0}; vktl_churn_evicted(&c2, 10, 60); h = 0; for (int i = 0; i < VKTL_CHURN_MIN; i++) h |= vktl_churn_remade(&c2, 30);
+      CHECK(h && vktl_churn_holding(&c2, 31, -1, 0) && vktl_churn_holding(&c2, 31, VKTL_PSI_HOLD - 0.1, 0) && !vktl_churn_holding(&c2, 31, VKTL_PSI_HOLD, 0) && !vktl_churn_holding(&c2, 31, -1, 1),
+            "32 of 60 made again: a hold, which memory pressure or short RAM lifts");
+      CHECK(!vktl_churn_holding(&c2, 30 + VKTL_CHURN_HOLD, -1, 0), "the hold ends");
+      vktl_in r0 = {.mem_total = 15 * GIB, .mem_avail = 700 * MIB}, r1 = {.mem_total = 15 * GIB, .mem_avail = 400 * MIB}, r2 = {.heap_budget = 4 * GIB, .heap_usage = 4 * GIB + MIB}, r3 = {0};
+      CHECK(!vktl_ram_short(&r0) && vktl_ram_short(&r1) && vktl_ram_short(&r2) && !vktl_ram_short(&r3), "RAM short: under the reserve, or the heap past its budget"); }
+
+    // Castle Town's shape: a working set of 1,800 MiB (900 images of 2 MiB) over a 1,280 MiB limit, each image used every 10 frames. Evicting at 2 frames unused uploads
+    // the set again and again (the 1,651 prunes); at 60 frames it is uploaded once and stays over the limit
+    sim_out a2 = run_idle(900, 10, 2 * MIB, 1280 * MIB, 600, 200, VKTL_KEEP_FRAMES, 0, -1), a60 = run_idle(900, 10, 2 * MIB, 1280 * MIB, 600, 200, VKTL_IDLE_FRAMES, 0, -1);
+    CHECK(a2.uploads > 1000, "every 10 frames at a 2-frame age: %llu uploads in frames 200-600", (unsigned long long)a2.uploads);
+    CHECK(a60.uploads == 0 && a60.evicted == 0, "every 10 frames at a 60-frame age: %llu uploads, %llu evictions", (unsigned long long)a60.uploads, (unsigned long long)a60.evicted);
+    // Each image every 100 frames (past the idle age): evicted and made again; the guard counts the remakes and stops evicting, so the set is uploaded about twice, not every
+    // 100 frames
+    sim_out b0 = run_idle(900, 100, 2 * MIB, 1280 * MIB, 1700, 400, VKTL_IDLE_FRAMES, 0, -1), b1 = run_idle(900, 100, 2 * MIB, 1280 * MIB, 1700, 400, VKTL_IDLE_FRAMES, 1, -1);
+    CHECK(b0.uploads > 1000 && b0.remade > 1000, "every 100 frames, no guard: %llu uploads in frames 400-1700, %llu made again", (unsigned long long)b0.uploads, (unsigned long long)b0.remade);
+    CHECK(b1.holds >= 1 && b1.uploads == 0, "every 100 frames, the guard: %llu holds, %llu uploads in frames 400-1700", (unsigned long long)b1.holds, (unsigned long long)b1.uploads);
+    // Memory pressure: at the hold mark the guard does not hold (evictions go on at 60 frames); past the shrink mark the age is 2 frames again
+    sim_out b2 = run_idle(900, 100, 2 * MIB, 1280 * MIB, 1700, 400, vktl_min_idle(VKTL_PSI_HOLD, VKTL_IDLE_FRAMES), 1, VKTL_PSI_HOLD);
+    CHECK(b2.uploads > 1000, "pressure at the hold mark: the guard does not hold (%llu uploads)", (unsigned long long)b2.uploads);
+    sim_out a3 = run_idle(900, 10, 2 * MIB, 1280 * MIB, 600, 200, vktl_min_idle(VKTL_PSI_SHRINK, VKTL_IDLE_FRAMES), 1, VKTL_PSI_SHRINK);
+    CHECK(a3.evicted > 0, "pressure past the shrink mark: images 2 frames unused go again (%llu evicted)", (unsigned long long)a3.evicted);
+    // Futile eviction: three quarters of two windows' evictions made again raise the idle age past any pressure; a scene change's does not, and it ends
+    CHECK(vktl_min_idle_futile(VKTL_PSI_SHRINK, VKTL_IDLE_FRAMES, 0) == VKTL_KEEP_FRAMES && vktl_min_idle_futile(VKTL_PSI_SHRINK, VKTL_IDLE_FRAMES, 1) == VKTL_FUTILE_IDLE &&
+          vktl_min_idle_futile(-1, 900, 1) == 900, "futile: at least VKTL_FUTILE_IDLE, whatever the pressure");
+    { vktl_churn f = {0};   // a steady thrash: 200 evicted and 190 made again a window
+      uint64_t fr = 10; for (int w = 0; w < 4; w++, fr += VKTL_CHURN_WINDOW) { vktl_churn_evicted(&f, fr, 200); for (int i = 0; i < 190; i++) vktl_churn_remade(&f, fr + 60); }
+      CHECK(vktl_churn_futile(&f, fr) && f.n_futile == 1, "a steady thrash is futile (%llu times)", (unsigned long long)f.n_futile);
+      CHECK(!vktl_churn_futile(&f, fr + 2 * VKTL_CHURN_HOLD), "and ends once nothing is made again");
+      vktl_churn g = {0}; vktl_churn_evicted(&g, 10, 2000); for (int i = 0; i < 1000; i++) vktl_churn_remade(&g, 40);
+      CHECK(!vktl_churn_futile(&g, 41), "half of 2,000 made again: not futile"); }
+    CHECK(vktl_gpu_gate(700 * MIB, 1024 * MIB) && !vktl_gpu_gate(1100 * MIB, 1024 * MIB) && !vktl_gpu_gate(700 * MIB, 0) && !vktl_gpu_gate(0, 1024 * MIB), "the GPU-written gate follows MemAvailable");
     if (!fails) printf("t_android_texlimit: ok\n");
     return fails != 0;
 }

@@ -28,8 +28,15 @@ static uint64_t ubo_word(const vka_bstate *s, int st, int reg, unsigned off, uns
 // DeferredShading, VolumetricColorGrading and MeteorAreaRatePreCalculate: the slot's neighbours hold ordinary handles). It binds nothing, as a handle of 0 does; before, it
 // read as unbound behind a [RED] line for a texture ID no pool registers (vka_draw.c), which named a fault where there was none. The reads are the same: zeros
 #define HANDLE_NONE 0xffffffffu
-static int slot_tid(uint64_t h) { return (uint32_t)h == HANDLE_NONE ? 0 : (int)(h & 0xfffff); }   // a texture slot's or c2 handle's texture ID
-static int ubo_tex_id(const vka_bstate *s, uint32_t h) { int t = (int)(h & 0xfffff); return t && h != HANDLE_NONE ? t + s->tex_base : 0; }
+// Texture ID 0 in a handle that is not empty (not 0, not HANDLE_NONE: a sampler ID beside it, or bits such as 1.0f's 0x3f800000) names the bound pool's slot 0, a texture
+// the game may register there (upstream nxnative 9f0aa5475f: STORY OF SEASONS: Friends of Mineral Town binds its depth target at slot 0, and its depth-of-field composite
+// read the zero texture, a blur over the whole scene). It was read as no texture. A bound handle's ID has its pool's base added already, except slot 0 of a pool past the
+// first (hle_nvn.c bind_handles adds it to a nonzero ID only); a handle from memory gets the base here. Slot 0 resolves to the pool's base when a texture is registered
+// there (tex_known; none registered: no texture, without a "not registered" line), and only for a base above 0: ID 0 of the replay's table is "no texture" in vka_res and
+// in vka_tex.c (id > 0), so the first pool's slot 0 still reads as none (open: that takes a "none" other than 0 through vka_draw.c and vka_tex.c)
+static int slot0_tid(const vka_bstate *s) { int b = s->tex_base; return b > 0 && b < (1 << 20) && s->tex_known && s->tex_known(b) ? b : 0; }
+static int slot_tid(const vka_bstate *s, uint64_t h) { uint32_t w = (uint32_t)h; if (!w || w == HANDLE_NONE) return 0; int t = (int)(w & 0xfffff); return t ? t : slot0_tid(s); }   // a texture slot's or c2 handle's texture ID
+static int ubo_tex_id(const vka_bstate *s, uint32_t h) { if (!h || h == HANDLE_NONE) return 0; int t = (int)(h & 0xfffff); return t ? t + s->tex_base : slot0_tid(s); }
 static int ubo_samp_id(const vka_bstate *s, uint32_t h) { if (h == HANDLE_NONE) return 0; int x = (int)(h >> 20); return x ? x + s->samp_base : h ? VKA_SAMP_ZERO : 0; }
 // A bound handle's sampler ID: 0 in a handle that is not empty is the pool's slot 0, NVN's reserved sampler (vka.h VKA_SAMP_ZERO); an empty handle (0 or HANDLE_NONE) has none
 static int bound_samp_id(uint64_t h) { uint32_t w = (uint32_t)h; if (w == HANDLE_NONE) return 0; int x = (int)(w >> 20 & 0xfff); return x || !w ? x : VKA_SAMP_ZERO; }
@@ -86,17 +93,17 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
                 break; }
             case DMSH_VK_KIND_TEX: case DMSH_VK_KIND_TEX_UBO: case DMSH_VK_KIND_TEX_C2A: {
                 int tid = b->kind == DMSH_VK_KIND_TEX_UBO ? (noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off, 4, rd, ctx)))
-                        : b->kind == DMSH_VK_KIND_TEX_C2A ? slot_tid(vka_c2_handle(s, st, b->off + 8u * k))
-                        : noslot ? 0 : slot_tid(vka_tex_slot(s, st, (unsigned)reg));
+                        : b->kind == DMSH_VK_KIND_TEX_C2A ? slot_tid(s, vka_c2_handle(s, st, b->off + 8u * k))
+                        : noslot ? 0 : slot_tid(s, vka_tex_slot(s, st, (unsigned)reg));
                 int sid = b->skind ? samp_of(s, st, b, k, rd, ctx) : 0;
                 if (tid) { r.what = VKA_R_TEX; r.tid = tid; r.sid = sid; }
                 break; }
             case DMSH_VK_KIND_TBUF: {
-                int tid = noslot ? 0 : slot_tid(vka_tex_slot(s, st, (unsigned)reg));
+                int tid = noslot ? 0 : slot_tid(s, vka_tex_slot(s, st, (unsigned)reg));
                 if (tid) { r.what = VKA_R_TBUF; r.tid = tid; }
                 break; }
             case DMSH_VK_KIND_IMG: {
-                int tid = noslot || reg >= 32 ? 0 : slot_tid(s->img[st][reg]);
+                int tid = noslot || reg >= 32 ? 0 : slot_tid(s, s->img[st][reg]);
                 if (tid) { r.what = VKA_R_IMG; r.tid = tid; }
                 break; }
             case DMSH_VK_KIND_IMG_UBO: {   // the image handle the game keeps in its uniform buffer (Unreal Engine 5 on the Switch 2: c[3]), read at bind time as tex_ubo's (Banana Native ebb5dd96)
