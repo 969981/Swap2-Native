@@ -1,0 +1,126 @@
+# The Legend of Zelda: Ocarina of Time (Switch 2, update v131072). Provisional: in bring-up on Android (Swap2-Native), not run yet
+# Nintendo EPD's engine (sead / agl / gsys, Phive, RSDB, ELink2 / SLink2), NVN2 (Ampere shaders), as Donkey Kong Bananza and Mario Kart World; modules main + subsdk0 + sdk.
+# The dump is a NUP file (android/NUP.md) with the base (v65536) and update 131072. Shaders: Shader/*.Nin_Ounce_NVN2.bfsha.zs and Layout2Shader/ (BNSH with Ampere code).
+# Keys taken from Donkey Kong Bananza's profile (same engine, same Switch 2 memory model) until a run here says otherwise (the game note, dm/games/0400486024DEC000/README.md).
+
+# ---- Identity ----
+title_id	0400486024DEC000
+program_id	0400486024DEC000
+
+# ---- App ----
+name	The Legend of Zelda: Ocarina of Time
+release	2026-11-05
+ipa	ZeldaOcarinaOfTime.ipa
+app_category	public.app-category.adventure-games
+pad_layout	full
+
+# ---- Versions ----
+build	v131072	1.1.1	main=e0f3ccfaf50065ae4ea01eb5aeb13b1a	subsdk0=b0110087a7b339ef74588d3bd0b4dd5d	sdk=1643a838814f9c10c696f930ed681e7f
+package	v131072
+shader_versions	v131072
+
+# ---- Files ----
+modules	main subsdk0 sdk
+romfs_marker	System/Resource/ResourceSizeTable.Product.111.Nin_Ounce_NVN2.rsizetable.zs
+zip_store	.zs:.bwav:.webm:.metallib
+
+# ---- Memory ----
+# Virtual address memory: the NPDM declares a system resource (24 MB in the base, 48 MB in update 131072), so the SDK's IsVirtualAddressMemoryEnabled is true. The game
+# takes both a 6.2 GB heap (nninitStartup: SetHeapSize 0x18ce00000) and an address region of the rest of the pool (main+0x9c2130) after the 1 GB node area (its sdk has
+# no reviewed node-area implementation). The verified BananaNative layout gives the alias region 8 GB, with a 9.125 GB heap region (the note, What it needs). A 256 MB heap region
+# (mem_reserve 0x2d0000000, mem_alias 0x2a0000000) stops the boot at SetHeapSize (OOM: req 0x18ce00000 > cap 0x10000000; 2026-11-06)
+mem_reserve	0x468000000
+mem_alias	0x200000000
+# Upstream nxnative f7ae8a3a (#3103) also moved to an 8 GiB alias region: at 4 GiB the Chamber of Sages transition finds no gap for a 50.03 MiB address region (SDK 22.2.8
+# returns 0x1803) and the game shows a white frame. This layout has had 8 GiB since the restart; mem_map_limit is on by default (dm/games/README.md)
+# Old installed runtime layouts eligible for the build-gated Android metadata migration (reserve, alias).
+android_memory_update	0x380000000 0x120000000
+mem_stack	0x10000000
+app_pool	0x240000000
+# The packed version's NPDM's (pack_android.py takes it from the NPDM; this is the value for update 131072)
+sys_resource	0x3000000
+# Android, devices of 12 GiB or less (vka_lowram.h, as upstream Banana Native #524; on a 16 GB phone the 1280 MiB ceiling slowed Castle Town): pools of 64 MiB or more
+# placed in parts and the texture cache at most 1280 MiB; no low_ram_app_pool_mb (not ported), as main sizes SetHeapSize as TotalMemorySize - 2.80 GiB and needs the
+# 9216 MiB total for its 6.20 GiB heap
+low_ram_place_part_mb	64
+low_ram_img_cache_max_mb	1280
+# The NPDM's cores (ThreadInfo cores 0-5, main thread core 0), as on every Switch 2 application: GetInfo(CoreMask) answers them (pack_android.py takes the NPDM's)
+core_mask	0x3f
+ideal_core	0
+
+# ---- Shader split (shader_split.py) ----
+shader_groups	/Shader/=shader /Effect/=effect /UI/=layout /Layout2Shader/=layout
+shader_note	The Legend of Zelda: Ocarina of Time shaders
+
+# ---- Frame rate ----
+# The Switch version runs at 30 fps: the frame ratio main+0x6e6cc4 computes is base / the fps the game's controller picked (60 / 30 = 2 at every frame). patches.py FRAME_STEP (v131072 main)
+# swaps in the host's step, so the host presents at 60 fps, 30 when 60 does not hold, and game time = real time at either rate. 0 = the Switch original
+# Off until it is checked on the phone (2026-11-13): with the cap at 60 and a pack whose main was rewritten before patches.py had the stub, the game would run at twice
+# real time. The stub is in patches.py and does nothing at target 0 (the state page holds 0: every frame takes the game's own fdiv)
+# fps_target	60
+# 30 (2026-11-15, the plan of that day, P1): the Switch's own rate, with the frame step's ratio at the host's 2 vsyncs, so game time is real time. At 0 the ratio stays 2
+# whatever the frame took: the POCO F7 Ultra's Kokiri Forest without frame generation runs 28-33 ms frames (30-36 fps), so the game ran up to 1.17 times real time, and its
+# frames showed 25 and 33 ms in turn. With 30: 30.0 fps in all six runs (dm/tools/android_bench.py), every frame 33.3 ms on screen at p50 and p95, 78-80 % of frames
+# within 2 ms of 33.3 (docs/RESULTADOS-ETAPA1-2026-11-15.md). 60 with fps_hold went to a 3-vsync hold (22.9 fps) in one of two runs: the frame costs about 2.1 vsyncs there
+fps_target	30
+# fps_hold off (2026-11-16): at the 30 cap the hold stays at 2 vsyncs, a frame that runs long shows for 3 and the time it lost is paid back with steps of 3, so game time
+# stays real time. With on, three late frames (loading's, at every start) stepped the hold to 3 for good: the GPU clock falls at the longer hold, so the cost never looked
+# like 2 vsyncs again. POCO F7 Ultra (891.14), Link's porch, two runs each (dm/tools/android_bench.py): mesh geometry off, on 20.0 / 20.0 fps, off 30.0 / 30.0 fps
+# (frames 33.3 ms at p50, 35.5-35.7 at p95, game time 1.004 of real time); mesh geometry on, on 19.9 / 17.9 fps, off 22.2 / 20.9 fps at 1.002-1.003 of real time (frames
+# shown 33 and 50 ms in turn where on held a steady 50). (On 2026-11-12, before the payback, off ran the door's 25 fps at about 0.83 of real time.) The launcher passes this
+# row as DM_FPS_HOLD (Profile.fpsHold), so packs prepared before it take it too
+fps_hold	off
+
+# ---- Graphics ----
+# agl's render buffer binding wraps its clears in render conditions in Donkey Kong Bananza and Mario Kart World (same engine); assumed here (open)
+render_cond	on
+# Timestamp reports carry the GPU time of their place in the submission, as on hardware: the game's dynamic resolution reads the GPU time between a frame's reports, and with
+# one time per submission it reads 0 ms and never lowers the 3D scene. Upstream Banana Native's profile has had this key since v0.3.12; its v0.3.14 made it work with the GPU
+# waits on (reports carried to a later signal keep their slot's times, vka_exec.c sh_save; there Castle Town's scene went from 1440x810 down to 854x480 by itself). Not
+# checked on our phone yet (open); DM_NVN_GPU_TS=submission turns it off for an A/B. Reaches the host through the pack's game_profile.tsv (Prepare again)
+gpu_timestamps	segment
+# The Android launcher's Upscaler option (FSR 1 EASU in place of agl's NDSR networks, DM_VK_NDSR=fsr): its light upscaler fa3033d05c0a41d6 reads sqrt(colour), packed
+# as RGB9E5 by a335c1db6270c355 (its disassembly), so the stand-in squares what it gives (DM_VK_NDSR_INPUT=sqrt). Phone A/B 2026-11-08, Link's house: 30.2-30.9 -> 37.8-38.4 fps
+ndsr_input	sqrt
+# The CPU gates (DM_VK_EVENT_GATE), on: the frame's queue-1 work begins with a GPU wait on an event the CPU sets after its SyncWait on the last frame, and parked there the
+# replay recorded a frame only after the GPU had finished the one before. Hyrule Field, 2026-11-30, POCO F7 Ultra: 21.3 -> 25.2 fps on Swap2-Turnip, 25.2 -> 27.2 on 891.14
+# (docs/reference/nvn-objects.md, "The GPU idle between frames"). Only with the gates held by the host (DM_VK_GATE_HOLD, the default): the semaphore form lost the device on 891.14
+event_gate	on
+# The image cache's give-back (Banana Native #700, vka_tex.c): the game finalizes and makes again the same GPU-written targets many times a second and draws a square target
+# over one storage at a size that follows the camera, so GPU-written images piled up and the cache evicted what the scene uses. Walking in Hyrule Field, 2026-11-30, POCO F7
+# Ultra, 891.14: 4.4 / 2.6 and 4.2 / 2.7 fps without, 25.9 / 21.2 with (docs/reference/memory.md, "Image cache eviction that feeds the pressure it answers")
+img_park	30
+img_supersede	on
+# The Upscaler's default in the launcher: FSR 1. Phone A/B 2026-11-08 (POCO F7 Ultra, 891.11, Link's house, 6 min from a cold phone): 39.8 fps p50 (p10 37.5), GPU 24.5 ms,
+# frame time p95 29 ms, max 136 ms, with the 720p scene; the network 28.5-30.7 fps, GPU 32-34.5 ms, p95 36-38 ms, max 242-578 ms; the same peak and end temperatures
+ndsr_default	fsr
+# The Android launcher's Scene resolution 720p: dm/tools/gsys_dynres.py writes this ResolutionReduceScale into every level of DynamicResolutionParam's palettes
+# (Pack/Bootup.Nin_Ounce_NVN2.pack.zs), checked against the originals that follow, as a RomFS overlay made on the phone from the player's files (DM_ROMFS_OVERLAY).
+# The scene is not linear in the scale: 0.625 gave 1304x734, 0.6135 gives 1275x717 (seen on the phone 2026-11-07)
+scene_scale_palette	0.6135	0.75,0.71112,0.66667,0.62223,0.58334,0.53334,0.5,0.4445,0.37223,0.33334
+# The Scene resolution's choices (scene_preset <label> <scale>, in the order shown; without rows the one choice is 720p at scene_scale_palette's scale). Lower ones from the
+# erickmendes22/Swap2-Native Ocarina fork (ocarina-v11-ios-perf-from-v101, Prefs.OCARINA_SCENE_SCALES, its "performance" presets in a 60 fps video on an Adreno 840,
+# 2026-11-11); the labels are the heights they aim at, the scale is not linear in the size (above): read the real size from the log's render targets
+scene_preset	720p	0.6135
+scene_preset	540p	0.46875
+scene_preset	480p	0.4166667
+scene_preset	360p	0.3125
+# The Android launcher's Ground foliage (Game settings): dm/tools/gsys_foliage.py writes false into these booleans of every scene's ResFoliageScene in
+# Pack/Foliage.pack.zs, as a RomFS overlay made on the phone from the player's files (DM_ROMFS_OVERLAY), so the game places none of those layers (the task/mesh
+# foliage they draw goes with them). reduced: the moss and the stones; lowest: also the two undergrowth layers, where 4 of the 61 scenes' cuttable plants
+# (Land_Kokiri_Plant_E_02 / _E_04) drop hearts, magic and rupees. The grass (IsEnableTurf) stays. AnkaNative's measurement (POCO F8 Pro, Link's porch): all four off,
+# 78.8 to 55-56 ms of GPU; grass density, LOD distances, SSAO, depth of field, bloom and shadow resolution at half: within the noise. Ours: the game's note
+# Commented out (2026-11-16): on this phone the edited pack is read but the porch's picture, mesh draws and GPU time do not change, not even with the grass off
+# (the game's note, Open): uncomment when a run shows the layers gone
+# foliage_off	reduced	IsEnableMoss,IsEnableStone
+# foliage_off	lowest	IsEnableMoss,IsEnableStone,IsEnableUndergrowth4,IsEnableUndergrowth8
+# The Advanced graphics Foliage option (dm/games/README.md grass_mesh): the grass's mesh programs, every pass of them (colour, shadow, depth prepass),
+# found on the phone by leaving one Foliage.Product shader family out at a time in Hyrule Field (the game's note, Foliage levels): the tall grass
+# (Foliage.Product BNSH 0x238000) and the short grass (0x216000). The trees' leaves (0x185000, 0x159000, which also draws bushes) are in neither list
+grass_mesh	3fa631a86435d3e8 a203347bb7bdbd03 a667b8bba94befa2 6311cb728285f17d
+grass_mesh	edeefae4c37b0257 3a6340a04bf09797 a934ed1af79131cc bc05374f59a92b2b
+# Advanced graphics (the Android launcher): effects the player may turn off (graphics_off <name> <dispatch | draw> <keys>; dm/games/README.md).
+# volume_fog: agl's volume_fog program (AglShader.sharcb, its 15 variants in the shader map), four compute steps a frame over a 3D froxel grid; the last writes the
+# accumulated optical depth, in-scattered light and shadow, which read as zero mean no fog, so the steps are left out and those images cleared (DM_VK_DISPATCH_OFF).
+# Hyrule Field on Turnip V39, POCO F7 Ultra, 2026-11-22: GPU 37.3 -> 35.2 ms a frame (the game's compute 7.0 -> 4.7 ms), 22.6-23.3 -> 24.2-24.4 fps; the picture clean
+graphics_off	volume_fog	dispatch	856424a0069b04f8,9e6b00b050e30801,6ad776ca0a3d72b4,bcb82bfa39eaca53,739ed28066f58ca3,6b65ea05fc1e816c,109fc917f6f88db5,2503f644249ad387,3044d7555ebdd427,f2e5a4e0899b3013,f01717f643536e86,9ed48d1011f1b48b,2445e600f3887bc2,5b2bb0924ecc403b,b78bb1280606e796
