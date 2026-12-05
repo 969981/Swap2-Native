@@ -231,10 +231,14 @@ final class Readiness {
     /** Of a game's environment (KEY=VALUE, in start's order), the lines that pick its GPU driver and what its loader reads (vka_driver.c): what the readiness facts must be read on */
     static String[] driverEnv(List<String> env) {
         List<String> out = new ArrayList<>();
-        // (the check opens the driver once for the process, so whatever the driver loader reads must be here: DM_QGL writes its settings file under DM_TEMP)
-        for (String kv : env) if (kv.startsWith("DM_VK_DRIVER=") || kv.startsWith("DM_VK_HOOKDIR=") || kv.startsWith("DM_QGL=") || kv.startsWith("DM_TEMP=")) out.add(kv);
+        // (the check opens the driver once for the process, so whatever the driver loader reads must be here: DM_QGL writes its settings file under DM_TEMP. So must the
+        // driver's own keys: Mesa reads TU_DEBUG and the like once, at the process's first instance, which is this check's; before 2026-12-04 a game's TU_DEBUG=nolrz
+        // reached the game's environment and was ignored)
+        for (String kv : env) if (kv.startsWith("DM_VK_DRIVER=") || kv.startsWith("DM_VK_HOOKDIR=") || kv.startsWith("DM_QGL=") || kv.startsWith("DM_TEMP=") || driverKey(kv)) out.add(kv);
         return out.toArray(new String[0]);
     }
+    /** a key a Mesa driver (Turnip) reads itself, once per process (nxlaunch.c readiness sets the same) */
+    static boolean driverKey(String kv) { return kv.startsWith("TU_") || kv.startsWith("FD_") || kv.startsWith("IR3_") || kv.startsWith("MESA_"); }
 
     /** label in the phone's language (the fact keys stay as they are) */
     private static String shownLabel(Words w, String fact) { return fact.equals("ram_gib") ? say(w, "label_ram", label(fact)) : label(fact); }

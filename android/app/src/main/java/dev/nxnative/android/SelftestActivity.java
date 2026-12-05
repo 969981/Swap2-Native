@@ -7,6 +7,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -15,12 +17,14 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 /**
  * The graphics selftest, in a process of its own (":selftest"), with no game and no pack: a full-screen SurfaceView whose surface goes to nxhost_vk_selftest(window, 600)
- * on a thread of its own. The replay clears a texture in placed guest memory to a colour with a white 128x128 square, reads two texels back and presents it for 600 frames
+ * on a thread of its own, with the main screen's GPU driver. The replay clears a texture in placed guest memory to a colour with a white 128x128 square, reads two texels back and presents it for 600 frames
  * (about 10 s) while the colour goes round the hues. The result is shown as PASS or FAIL with the return code, and the log (logs/selftest-*.log) is what Share log sends next.
  * The game's on-screen controls are drawn over it, so their layout and settings can be tried without a game.
  */
@@ -52,7 +56,20 @@ public final class SelftestActivity extends Activity implements SurfaceHolder.Ca
         if (Native.openLog(log.getPath()) != 0) { status.setText(getString(R.string.s2s_selftest_no_log, log.getPath())); return; }
         Native.note("graphics selftest: Swap2-Native " + BuildConfig.VERSION_NAME + " (" + BuildConfig.NX_COMMIT + "); device " + Build.MANUFACTURER + " " + Build.MODEL
                 + ", Android " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + "), " + Build.SUPPORTED_ABIS[0]);
+        Native.note(driver());
         status.setText(Native.hasSelftest() ? R.string.s2s_selftest_waiting : R.string.s2s_selftest_missing);
+    }
+
+    /** The main screen's GPU driver, as a game without a pick of its own gets it: set in this process's environment, where the replay reads it. The line for the log */
+    private String driver() {
+        List<String> env = new ArrayList<>();
+        String note = GpuDriver.env(this, null, env);
+        for (String line : env) {
+            int eq = line.indexOf('=');
+            try { Os.setenv(line.substring(0, eq), line.substring(eq + 1), true); }
+            catch (ErrnoException e) { return "[RED] graphics selftest: " + line.substring(0, eq) + " not set (" + e.getMessage() + "): the system driver"; }
+        }
+        return note;
     }
 
     @Override public void surfaceCreated(SurfaceHolder h) {

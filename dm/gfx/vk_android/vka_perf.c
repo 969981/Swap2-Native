@@ -303,4 +303,42 @@ void mtl_gpu_extra(uint64_t f, char *out, size_t n) {
     else if (g_tsq[q].f == f && g_tsq[q].state == 1 && o < n) snprintf(out + o, n - o, "; busiest threads: not read yet");
     pthread_mutex_unlock(&g_tsmu);
 }
+// ---------- Thermal state ----------
+// The frame step's thermal cap (hle_nvn.c thermal_capped: 30 fps while the state is 2 or more, back after 30 s below it) and its "the game slowed down" gates read
+// dm_thermal_now, which only iOS defined (NSProcessInfo thermalState: 0 nominal, 1 fair, 2 serious, 3 critical); on Android the weak default said "unknown" (-1), so a hot
+// phone kept asking for 60 fps while its clocks fell. Here the same scale from the platform's thermal service (NDK AThermal, API 30; the headroom from 31): status NONE 0,
+// LIGHT and MODERATE 1, SEVERE 2, CRITICAL and above 3, and a headroom of 1.0 or more (the device at its throttling point within the next 10 s) at least 2. Thresholds after
+// TOTKRecompAndroid's thermal hold (MIT, Peiikai; runtime/nvn/objects.c, commit dee03892), which holds 30 fps from SEVERE or a headroom of 1.0. Read at most once a
+// second (callers ask every frame; the headroom answers NaN to faster calls, and then the last reading stands). DM_THERMAL_FAKE=<0-3> (live) answers that value instead,
+// to try the cap on a cool phone; DM_THERMAL_CAP=0 turns the cap off (hle_nvn.c)
+typedef struct AThermalManager AThermalManager;
+int dm_thermal_now(void) {
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    static int tried, state = -1; static uint64_t last; static float head = -1;
+    static AThermalManager *m; static int (*status)(AThermalManager *); static float (*headroom)(AThermalManager *, int);
+    const char *fk = getenv("DM_THERMAL_FAKE"); if (fk && *fk) return atoi(fk);
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    if (pthread_mutex_trylock(&mu)) return state;   // (another thread is reading it: the last state)
+    if (!tried) {
+        tried = 1;
+        void *h = dlopen("libandroid.so", RTLD_NOW);
+        AThermalManager *(*acq)(void) = h ? (AThermalManager *(*)(void))dlsym(h, "AThermal_acquireManager") : NULL;
+        status = h ? (int (*)(AThermalManager *))dlsym(h, "AThermal_getCurrentThermalStatus") : NULL;
+        headroom = h ? (float (*)(AThermalManager *, int))dlsym(h, "AThermal_getThermalHeadroom") : NULL;
+        m = acq && status ? acq() : NULL;
+        VLOG("thermal state: %s", m ? (headroom ? "the platform's thermal status and headroom (AThermal), for the frame step's thermal cap" : "the platform's thermal status (AThermal; no headroom)") : "not available (no AThermal manager): the thermal cap stays off");
+    }
+    if (m && (!last || now - last >= 1000000000ull)) {
+        last = now;
+        int st = status(m);
+        if (headroom) { float hr = headroom(m, 10); if (hr == hr && hr >= 0) head = hr; }
+        int s = st < 0 ? -1 : st == 0 ? 0 : st <= 2 ? 1 : st == 3 ? 2 : 3;
+        if (head >= 1.0f && s < 2) s = 2;
+        if (s != state) VLOG("thermal state %d (platform status %d, headroom %.2f)", s, st, head);
+        state = s;
+    }
+    int r = state;
+    pthread_mutex_unlock(&mu);
+    return r;
+}
 #endif

@@ -39,6 +39,7 @@ final class DriverFetch {
     /** The one list of driver repositories: { GitHub owner/name, label } */
     static final String[][] REPOS = {
         {"mamcjr/Swap2-Turnip", "Swap2-Turnip"},   // Swap2-Native's own Turnip build (first: the one recommended for Adreno)
+        {"StevenMXZ/Adreno-Tools-Drivers", "StevenMXZ Adreno Tools"},   // Turnip builds and Qualcomm system drivers (v891.x)
         {"MrPurple666/purple-turnip", "Mr. Purple Turnip"},
         {"K11MCH1/AdrenoToolsDrivers", "KIMCHI Turnip"},
         {"whitebelyash/freedreno_turnip-CI", "whitebelyash Turnip CI"},

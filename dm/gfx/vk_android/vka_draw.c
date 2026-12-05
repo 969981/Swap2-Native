@@ -280,6 +280,7 @@ static size_t rps_stats(char *b, size_t n, double frames) {   // the busiest sit
     return o > n ? n : o;
 }
 static void bcrt_flush(int full);   // block-compressed render targets (below)
+static uint32_t g_cr_draws, g_cr_ind; static uint64_t g_cr_vs, g_cr_fs;   // the open pass's draws for its breadcrumb (DM_VK_CRUMBS=2, vka_draw)
 void vka_rp_end_at(const char *file, int line) {
     if (PC.n) pc_flush();
     if (!R.on) return;
@@ -297,7 +298,8 @@ void vka_rp_end_at(const char *file, int line) {
     if (vka_ub_active()) vka_ub_flush_pass(g_cb);
     bcrt_flush(full);   // block-compressed targets drawn through shadows: their blocks back (bcrt_attach)
     R.on = 0; vka_tex_feedback(NULL, NULL, 0);
-    vka_crumb(g_cb, CR_PASS_END, (uint64_t)R.area.extent.width << 32 | R.area.extent.height);   // DM_VK_CRUMBS=2
+    vka_crumb_pass(g_cb, R.area.extent.width, R.area.extent.height, g_cr_draws, g_cr_ind, g_cr_vs, g_cr_fs);   // DM_VK_CRUMBS=2 (with its draws: how many, indirect, the first's shaders)
+    g_cr_draws = g_cr_ind = 0; g_cr_vs = g_cr_fs = 0;
     if (vka_nan_on()) vka_nan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);
     vka_pscan_pass(g_cb, R.cim, R.clv, R.cl0, R.nci);   // (diagnostic: DM_VK_PASSSCAN)
 }
@@ -1126,6 +1128,16 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             switch (r[i].what) {
             case VKA_R_BUF: ok = storage ? ssbo_desc(r[i].addr, r[i].size, bi) : ubo_desc(r[i].addr, r[i].size, bi);
+                // A storage buffer bound shorter than the game bound it (a range of a virtual pool is cut at its first run of physical memory, or the device's range
+                // limit): what the shader reads past the bound part is undefined, and a loop over it can hang the GPU (peanuts-native 61b8286d, whose sparse-buffer
+                // windows are not ported). Each distinct shader, binding and buffer is named once
+                if (ok && storage && r[i].size && bi->range < r[i].size) {
+                    static struct { uint64_t key, addr; unsigned binding; } seen[32]; static int ns; int dup = 0;   // (render thread only)
+                    for (int q = 0; q < ns; q++) dup |= seen[q].key == sh->key && seen[q].addr == r[i].addr && seen[q].binding == r[i].binding;
+                    if (!dup && ns < 32) { seen[ns].key = sh->key; seen[ns].addr = r[i].addr; seen[ns].binding = r[i].binding; ns++;
+                        VRED("shader %016llx binding %u: storage buffer %#llx of %#llx bytes is bound with %#llx only: reads past them are undefined", (unsigned long long)sh->key, r[i].binding,
+                             (unsigned long long)r[i].addr, (unsigned long long)r[i].size, (unsigned long long)bi->range); }
+                }
                 if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) vka_tex_gw_opaque(r[i].addr, bi->range);   // the shader may store into it
                 break;
             case VKA_R_C1: if (sh->c1_len) *bi = (VkDescriptorBufferInfo){sh->c1.buf, sh->c1.off, (sh->c1_len + 15) & ~(VkDeviceSize)15}; else ok = 0; break;
@@ -1160,7 +1172,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 int tid = r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG ? r[i].tid : 0;
                 VkFormat tbf = tid ? tbuf_img_fmt(&r[i], dim, st == 5) : VK_FORMAT_UNDEFINED;   // a buffer texture there: vka_tbuf.c's copy, made before the pass (tbuf_imgs)
                 if (tbf) v = vka_tbuf_img_view(tid, dim, tbf);
-                else if (tid) v = vka_tex_id_view_rec(tid, g_cb, dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW), &lay);   // (a shader image only read: not a GPU write)
+                else if (tid) v = vka_tex_id_view_samp_rec(tid, storage ? 0 : r[i].sid, g_cb, dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW), &lay);   // (a shader image only read: not a GPU write)
                 // A 2D texture in a 3D or cube slot: what the game leaves bound where a shader's branch does not sample (DKB's materials keep a 1x1 2D texture in their volume slot 12).
                 // It reads as unbound, zeros, as nvn_mtl.m's zero 3D / zero cube fallback does; noted once. Other mismatches are reported
                 int dd = r[i].dim & DMSH_VK_DIM_MASK, tt = tid && !v ? vka_tex_id_target(tid) : -1;
@@ -2005,6 +2017,11 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
             if (variant != DMSH_VK_MOD_DUAL && (is_src1(b.src_rgb) || is_src1(b.dst_rgb) || is_src1(b.src_a) || is_src1(b.dst_a))) {   // no second source: it reads as zero
                 src1_used = 1; b.src_rgb = zero_src1(b.src_rgb); b.dst_rgb = zero_src1(b.dst_rgb); b.src_a = zero_src1(b.src_a); b.dst_a = zero_src1(b.dst_a); }
             k.att[i] = (typeof(k.att[i])){1, (uint8_t)bfac(b.src_rgb), (uint8_t)bfac(b.dst_rgb), (uint8_t)bop(b.eq_rgb), (uint8_t)bfac(b.src_a), (uint8_t)bfac(b.dst_a), (uint8_t)bop(b.eq_a), (uint8_t)m};
+            // ONE, ZERO with ADD means "the source", but Adreno's blender takes ZERO times a NaN in the target as NaN, so a NaN once in a target outlives every such copy over
+            // it. Drawn without blending, the target takes the source, and the pipeline is an unblended draw's. DM_VK_BLEND_COPY=0 (live): blended as the game asks
+            // (docs/reference/rendering.md, "A NaN kept in a target by ONE, ZERO blending")
+            if (VKA_ENV("DM_VK_BLEND_COPY", 1) && k.att[i].src == VK_BLEND_FACTOR_ONE && k.att[i].dst == VK_BLEND_FACTOR_ZERO && k.att[i].op == VK_BLEND_OP_ADD &&
+                k.att[i].srca == VK_BLEND_FACTOR_ONE && k.att[i].dsta == VK_BLEND_FACTOR_ZERO && k.att[i].opa == VK_BLEND_OP_ADD) k.att[i] = (typeof(k.att[i])){.mask = (uint8_t)m};
         }
     }
     if (src1_used) VRED_ONCE("a SRC1 blend factor with no dual-source module (MOD_DUAL; the profile's dual_want.tsv) or no dualSrcBlend: the second source reads as zero");
@@ -2144,6 +2161,16 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     // The draw. binst (c0 + 0x644 for the stages, vka_bind.c) is the CPU record's base instance, 0 for an indirect draw; vertex shaders read the word from BaseInstance instead
     // (vk_android_spv.py base_instance), which is each indirect draw's own firstInstance and binst for the direct ones; the build reports any other stage that reads it
     uint32_t inst = (uint32_t)((dw ? dw->instances : di->instances) > 0 ? (dw ? dw->instances : di->instances) : 1), binst = d->b.base_instance;
+    // A direct draw of a huge size (diagnostic): Mario Kart World's device loss with the clock floor stops the GPU for 2 s inside a 64x64 pass of one direct draw whose
+    // shaders have no loop; a vertex or instance count read wrong would do that. Logged, not changed
+    if (!mesh && !g_mesh_pull && !ind && !mdi) {
+        uint64_t n = (uint64_t)(uint32_t)(dw ? dw->count : di->count) * inst;
+        if (n > 16u << 20 || (dw ? dw->count : di->count) < 0) {
+            static _Atomic int big; if (atomic_fetch_add(&big, 1) < 16)
+                VRED("a direct draw of %d %s x %u instances (%llu in all) in a %ux%u pass: vs %016llx fs %016llx, frame %llu", dw ? dw->count : di->count, dw ? "vertices" : "indices", inst,
+                     (unsigned long long)n, R.area.extent.width, R.area.extent.height, sh[0] ? (unsigned long long)sh[0]->key : 0ull, sh[1] ? (unsigned long long)sh[1]->key : 0ull, (unsigned long long)vka_frame());
+        }
+    }
     if (mesh && dw->ind) vk.vkCmdDrawMeshTasksIndirectEXT(g_cb, mi.buf, mi.off, 1, 12);   // the {count, 1, 1} record mesh_ind_args made
     else if (mesh) {   // count workgroups of the task shader, or of the mesh shader without one (the device's limit per dimension: maxTaskWorkGroupCount / maxMeshWorkGroupCount, 65535 on the Adreno 840)
         static uint32_t largest; if ((uint32_t)dw->count > largest) { largest = (uint32_t)dw->count; static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("mesh draw: largest so far %u workgroups (task %016llx mesh %016llx)", largest, sh[6] ? (unsigned long long)sh[6]->key : 0ull, (unsigned long long)sh[7]->key); }
@@ -2190,6 +2217,8 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         else vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst);
     }
     draw_log(d, sh, dw, di);
+    if (!g_cr_draws++) { g_cr_vs = sh[0] ? sh[0]->key : sh[7] ? sh[7]->key : 0; g_cr_fs = sh[1] ? sh[1]->key : 0; }   // DM_VK_CRUMBS=2: the pass's first draw (vka_rp_end_at)
+    if (ind || mdi || mesh || g_mesh_pull) g_cr_ind++;
     if (vka_gp_active) vka_gp_draw(sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0, sh[7] ? sh[7]->key : 0, sh[6] ? sh[6]->key : 0, (uint32_t)(dw ? dw->count : di->count), inst, ind != 0);
     g_draws++;
     texstat_at();   // (diagnostic: DM_VK_TEXSTAT_AT)
@@ -2341,7 +2370,10 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (skip) { vka_barrier(g_cb); g_dispatches++; texstat_at(); return; }
     if (off_key(sh[5]->key)) { dispatch_off(sh[5]->key); g_dispatches++; return; }
     if (vka_gp_active) vka_gp_compute(sh[5]->key, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, dp->ind != 0);
-    vka_crumb(g_cb, CR_DISPATCH, sh[5]->key);   // DM_VK_CRUMBS=2 (vka_exec.c "GPU breadcrumbs"): the GPU got to this dispatch
+    vka_crumb_dispatch(g_cb, sh[5]->key, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, dp->ind != 0);
+    if (!dp->ind && (uint64_t)(uint32_t)dp->x * (uint32_t)dp->y * (uint32_t)dp->z > 1u << 20) {   // a huge direct grid (diagnostic, as vka_draw's huge direct draws)
+        static _Atomic int big; if (atomic_fetch_add(&big, 1) < 16) VRED("a direct dispatch of %dx%dx%d workgroups: %016llx, frame %llu", dp->x, dp->y, dp->z, (unsigned long long)sh[5]->key, (unsigned long long)vka_frame());
+    }   // DM_VK_CRUMBS=2 (vka_exec.c "GPU breadcrumbs"): the GPU got to this dispatch
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     if (dp->ind) vk.vkCmdDispatchIndirect(g_cb, ib, io);
     else if (dp->x > 0 && dp->y > 0 && dp->z > 0) {

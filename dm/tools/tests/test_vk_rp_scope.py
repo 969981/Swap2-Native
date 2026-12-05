@@ -28,7 +28,7 @@ class PassEnd(unittest.TestCase):
 
     def test_choice(self):
         f = self.f
-        self.assertIn('int full = g_rp_force_full || R.swrite || vka_nan_on() || !VKA_ENV("DM_VK_RP_SCOPE", 1);', f)
+        self.assertIn('int full = g_rp_force_full || R.swrite || vka_nan_on() || vka_pscan_on() || !VKA_ENV("DM_VK_RP_SCOPE", 1);', f)
         self.assertNotIn('had_clears', f)
         self.assertNotIn('PC.n != 0', f)
         i = f.index('vk.vkCmdEndRendering(g_cb);')

@@ -40,6 +40,7 @@ int main(void) {
     r = run("3,0,2000,100", "d", 3000, 2, 0);            assert(r.kills == 0 && r.counted == -1);
     r = run("2,11,4000,100", "d", 5000, 2, 0);           assert(r.kills == 0);
     r = run("2,9,6000,400", "d", 7000, 2, 0);            assert(r.kills == 0);
+    r = run("2,9,6000,125", "d", 7000, 2, 0);            assert(r.kills == 0);                                      // in the background with the keep-alive service
     r = run("2,9,6500,100", "d", 9000, 2, 0);            assert(r.kills == 0 && r.counted == 0);                   // 6500 < 7000: another run's end
     r = run("2,9,9500", "d", 10000, 2, 0);               assert(r.kills == 1 && r.counted == 1);                   // a launcher that gives no importance counts
 

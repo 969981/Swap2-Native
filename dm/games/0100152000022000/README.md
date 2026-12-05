@@ -61,6 +61,8 @@ The game builds Mii heads from the console's MiiModel system data, starting at b
 
 ## Found on this game
 
+- **A crash in `AppendMii` when the Mii editor opens (peanuts-native; ported):** [Library applets and oe notifications on a small guest stack](../../../docs/reference/services.md#library-applets-and-oe-notifications-on-a-small-guest-stack).
+- **A start crash on the Steam Frame (Banana Native, Turnip; resolved there, ported):** [A test map's reservation unmapped over another thread's mapping](../../../docs/reference/memory.md#a-test-maps-reservation-unmapped-over-another-threads-mapping).
 - **Display sleep during controller play on the Mac (resolved, player-confirmed):** [Mac display sleep during controller play](../../../docs/reference/services.md#mac-display-sleep-during-controller-play).
 - **Resolved in the sanitizer audit:** [Unaligned command headers during layout probing](../../../docs/reference/audio.md#unaligned-command-headers-during-layout-probing), reproduced with the SDK 4 command-list fixture.
 

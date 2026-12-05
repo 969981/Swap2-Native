@@ -176,7 +176,7 @@ final class ExitWatch {
         if (pid == android.os.Process.myPid() || pid > 0 && alive(c, pid)) return null;
         ApplicationExitInfo e = exitInfo(c, pid, num(rec.get("start")) - 1000);
         if (e == null && waitForAndroid && !ExitNotice.selfExplained(rec)) return null;
-        boolean bg = e != null && e.getImportance() > ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
+        boolean bg = e != null && ExitNotice.background(e.getImportance());
         int reason = e == null ? ExitNotice.NONE : e.getReason(), status = e == null ? 0 : e.getStatus();
         String desc = e == null ? null : e.getDescription();
         String why = ExitNotice.cause(rec, reason, status, desc, bg, tail(logOf(c, rec), 32 * 1024));

@@ -142,6 +142,25 @@ static void turnip_env(void) {
     }
     if (o) DLOG("%s", note);
 }
+// Whether a driver offers a Vulkan 1.1+ GPU here at all: a Turnip built for another Adreno generation loads, but has no physical device on this phone (TOTKRecompAndroid,
+// MIT, Peiikai: android_driver.c driver_has_gpu; a Turnip for the A7xx on an Adreno 830 stopped every start at "no Vulkan device"). Such a driver is left loaded (a driver
+// does not always unload cleanly) and the system's is used, with a [RED] line naming it. DM_VK_DRIVER_PROBE=0 (restart) takes the custom driver as it is
+static int driver_has_gpu(void *lib) {
+    PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr");
+    PFN_vkCreateInstance create = gipa ? (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance") : NULL;
+    if (!create) return 0;
+    VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_1};
+    VkInstanceCreateInfo ci = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
+    VkInstance inst;
+    if (create(&ci, NULL, &inst) != VK_SUCCESS) return 0;
+    PFN_vkEnumeratePhysicalDevices en = (PFN_vkEnumeratePhysicalDevices)gipa(inst, "vkEnumeratePhysicalDevices");
+    PFN_vkGetPhysicalDeviceProperties props = (PFN_vkGetPhysicalDeviceProperties)gipa(inst, "vkGetPhysicalDeviceProperties");
+    PFN_vkDestroyInstance destroy = (PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance");
+    int ok = 0; uint32_t n = 8; VkPhysicalDevice pd[8];
+    if (en && props && en(inst, &n, pd) >= 0) for (uint32_t i = 0; i < n && !ok; i++) { VkPhysicalDeviceProperties p; props(pd[i], &p); ok = p.apiVersion >= VK_API_VERSION_1_1; }
+    if (destroy) destroy(inst, NULL);
+    return ok;
+}
 static void *driver_open(void) {
     const char *drv = getenv("DM_VK_DRIVER");
     int custom = drv && *drv && strcmp(drv, "system");
@@ -182,6 +201,10 @@ static void *driver_open(void) {
     }
     if (!lib && !custom) { DRED("DM_QGL: adrenotools could not load the system driver with the file redirect (logcat tags adrenotools / hook_impl say why): the system driver without its settings"); return NULL; }
     if (!lib) { DRED("DM_VK_DRIVER: adrenotools could not load %s%s (hooks in %s; logcat tags adrenotools / hook_impl say why): the system driver is used", dir, name, hook); return NULL; }
+    if (custom && VKA_ENV("DM_VK_DRIVER_PROBE", 1) && !driver_has_gpu(lib)) {
+        DRED("DM_VK_DRIVER: %s%s loads but offers no Vulkan 1.1 GPU on this phone (a build for another GPU?): the system driver is used; pick another driver in the launcher", dir, name);
+        return NULL;
+    }
     if (!custom) { DLOG("system GPU driver loaded through adrenotools for its settings file (DM_QGL; hooks in %s)", hook); return lib; }
     const char *base = dir + strlen(dir) - 1; while (base > dir && base[-1] != '/') base--;   // the folder's name, else the library's
     char b[128]; snprintf(b, sizeof b, "%.*s", (int)(dir + strlen(dir) - 1 - base), base);

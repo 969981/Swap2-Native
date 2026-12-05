@@ -132,13 +132,14 @@ final class Overlay {
     private volatile long rss = -1, memTotal, memAvail;
     private volatile boolean memLow;
     private volatile float socTemp = Float.NaN;
+    private volatile int gpuLoad = -1, gpuMHz = -1;   // readGpu: the GPU's busy share (%) and clock, -1 where unreadable
     private volatile boolean pending;
     private boolean freshRate;
 
     static final class Sample {
         float fps = Float.NaN, presented = Float.NaN, ms = Float.NaN, gpuMs = Float.NaN, soc = Float.NaN, battery = Float.NaN, headroom = Float.NaN;
         long rss = -1, total, available;
-        int thermal = -1, batteryLevel = -1;
+        int thermal = -1, batteryLevel = -1, gpuLoad = -1, gpuMHz = -1;
         String cpu = "--";
     }
 
@@ -146,6 +147,7 @@ final class Overlay {
         Sample s = new Sample();
         if (freshRate && Prefs.overlayItem(ctx, "fps")) { s.fps = rate[0]; s.presented = rate[1]; s.ms = rate[2]; }
         if (freshRate && Prefs.overlayItem(ctx, "gpu") && rate[5] >= 0) s.gpuMs = rate[5];
+        if (Prefs.overlayItem(ctx, "gpu")) { s.gpuLoad = gpuLoad; s.gpuMHz = gpuMHz; }
         if (Prefs.overlayItem(ctx, "memory")) { s.rss = rss; s.total = memTotal; s.available = memAvail; }
         if (Prefs.overlayItem(ctx, "battery")) { s.soc = socTemp; s.battery = batTemp; s.batteryLevel = batLevel; }
         if (Prefs.overlayItem(ctx, "throttle")) { s.thermal = thermal; s.headroom = headroom; }
@@ -163,6 +165,7 @@ final class Overlay {
     private void readMemory() {
         try {
         readCpu();
+        readGpu();
         socTemp = readSocTemperature();
         try { rss = MemText.vmRss(new String(Files.readAllBytes(new File("/proc/self/status").toPath()), StandardCharsets.US_ASCII)); }
         catch (IOException | RuntimeException e) { rss = -1; }
@@ -200,6 +203,46 @@ final class Overlay {
             if (value > 0 && value < 150 && !(value <= hottest)) hottest = value;
         } catch (RuntimeException ignored) { /* a zone that stopped answering */ }
         return hottest;
+    }
+
+    // The GPU's load and clock from sysfs, where apps may read them: Adreno through KGSL (gpu_busy_percentage, "NN %", and devfreq cur_freq in Hz), Mali and others through
+    // devfreq (a device named for the GPU: cur_freq, and load as "busy@freq" where the kernel has it), Exynos / MediaTek kernels through /sys/kernel/gpu. After
+    // TOTKRecompAndroid's perf_overlay.mm gpu_load_clock (MIT, Peiikai; from SavageWindRecomp's Mali branch). Found once; a phone whose files are closed shows nothing
+    private static volatile int gpuKind = -1;   // 0 none, 1 KGSL, 2 devfreq, 3 /sys/kernel/gpu
+    private static volatile String gpuDir;
+    private static int leadingInt(File f) {
+        try { String t = new String(Files.readAllBytes(f.toPath()), StandardCharsets.US_ASCII).trim(); int i = 0; while (i < t.length() && Character.isDigit(t.charAt(i))) i++; return i > 0 ? Integer.parseInt(t.substring(0, i)) : -1; }
+        catch (IOException | RuntimeException e) { return -1; }
+    }
+    private void readGpu() {
+        if (gpuKind < 0) {
+            int kind = 0;
+            if (leadingInt(new File("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage")) >= 0) kind = 1;
+            else {
+                File[] ds = new File("/sys/class/devfreq").listFiles();
+                if (ds != null) for (File d : ds) {
+                    String n = d.getName().toLowerCase(Locale.ROOT);
+                    if ((n.contains("mali") || n.contains("gpu")) && readLong(new File(d, "cur_freq")) > 0) { gpuDir = d.getPath(); kind = 2; break; }
+                }
+                if (kind == 0 && readLong(new File("/sys/kernel/gpu/gpu_clock")) > 0) kind = 3;
+            }
+            gpuKind = kind;
+        }
+        int load = -1, mhz = -1;
+        if (gpuKind == 1) {
+            load = leadingInt(new File("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage"));
+            long hz = readLong(new File("/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq"));
+            if (hz > 0) mhz = (int) (hz / 1000000);
+        } else if (gpuKind == 2) {
+            long hz = readLong(new File(gpuDir, "cur_freq"));
+            if (hz > 0) mhz = (int) (hz >= 1000000 ? hz / 1000000 : hz / 1000);   // (Hz, or kHz on some kernels)
+            load = leadingInt(new File(gpuDir, "load"));   // ("busy@freq": the busy share comes first)
+        } else if (gpuKind == 3) {
+            load = leadingInt(new File("/sys/kernel/gpu/gpu_busy"));
+            long c = readLong(new File("/sys/kernel/gpu/gpu_clock"));
+            if (c > 0) mhz = (int) (c >= 1000000 ? c / 1000 : c);   // (kHz, or MHz)
+        }
+        gpuLoad = load >= 0 && load <= 100 ? load : -1; gpuMHz = mhz;
     }
 
     private void askMemory() {
@@ -292,7 +335,7 @@ final class Overlay {
         boolean fps = Prefs.overlayItem(ctx, "fps"), dot = Prefs.overlayItem(ctx, "throttle"), gpu = Prefs.overlayItem(ctx, "gpu"),
                 cpu = Prefs.overlayItem(ctx, "cpu"), bat = Prefs.overlayItem(ctx, "battery"), mem = Prefs.overlayItem(ctx, "memory");
         if (!fps && !dot && !gpu && !cpu && !bat && !mem) return null;
-        if (mem || dot || cpu || bat) askMemory();
+        if (mem || dot || cpu || bat || gpu) askMemory();
         if (dot) { readThermal(); level = level(); note(); }
         if (bat) readBattery();
         boolean fresh = (fps || gpu) && Native.fps(rate);
@@ -315,6 +358,8 @@ final class Overlay {
         if (fps && (rate[3] == 1 || rate[3] == 2)) line(s, "LSFG");
         if (fps && rate[3] < 0) line(s, ctx.getString(R.string.s2g_ov_no_lsfg));
         if (gpu && fresh && rate[5] >= 0) line(s, String.format(Locale.ROOT, "GPU %.1f ms", rate[5]));
+        if (gpu && (gpuLoad >= 0 || gpuMHz > 0))   // the GPU's load and clock where the phone lets apps read them (readGpu)
+            line(s, (gpuLoad >= 0 ? gpuLoad + "%" : "") + (gpuLoad >= 0 && gpuMHz > 0 ? " " : "") + (gpuMHz > 0 ? gpuMHz + " MHz" : ""));
         if (cpu) caps(s);
         if (bat && batLevel >= 0)
             line(s, (Float.isNaN(batTemp) ? "" : String.format(Locale.ROOT, "%.0f°C ", batTemp)) + batLevel + (charging ? "% ⚡\uFE0E" : "%"));

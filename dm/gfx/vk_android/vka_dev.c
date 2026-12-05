@@ -43,7 +43,7 @@ static int vka_placed_probe_n(VkDeviceSize n, int adv) {
         r = vk.vkMapMemory2KHR(V.dev, &mi, &q);
         if (!r && q == at) { volatile uint32_t *w = q; w[0] = 0x5eed1234u; w[n / 4 - 1] = 0xc0ffee00u; ok = w[0] == 0x5eed1234u && w[n / 4 - 1] == 0xc0ffee00u; }
         if (!r) { VkMemoryUnmapInfoKHR ui = {VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = mem}; vk.vkUnmapMemory2KHR(V.dev, &ui); }
-        munmap(base, n + al);
+        vka_probe_unreserve(base, n + al, (uintptr_t)at, (size_t)n);   // (not munmap(base): the span handed to the driver may be another thread's by now, even after a failed map)
     }
     vk.vkFreeMemory(V.dev, mem, NULL);
     if (adv) { if (ok) VLOG("placed maps: advertised by the driver; a test map of %llu KiB works (vkMapMemory2 %d, asked %p, got %p)", (unsigned long long)(n >> 10), r, at, q);
@@ -431,8 +431,9 @@ static int init_once(void) {
     VLOG("subgroups: size %u, stages %#x (geometry %s, fragment %s, vertex %s), operations %#x, quad operations in all stages %s, required size stages %#x", p11.subgroupSize, p11.subgroupSupportedStages,
          p11.subgroupSupportedStages & VK_SHADER_STAGE_GEOMETRY_BIT ? "yes" : "NO", p11.subgroupSupportedStages & VK_SHADER_STAGE_FRAGMENT_BIT ? "yes" : "NO", p11.subgroupSupportedStages & VK_SHADER_STAGE_VERTEX_BIT ? "yes" : "NO",
          p11.subgroupSupportedOperations, p11.subgroupQuadOperationsInAllStages ? "yes" : "no", p13.requiredSubgroupSizeStages);
-    V.subgroup_stages = p11.subgroupSupportedStages;
+    V.subgroup_stages = p11.subgroupSupportedStages; V.subgroup_ops = p11.subgroupSupportedOperations;
     V.subgroup_req_stages = f13.subgroupSizeControl ? p13.requiredSubgroupSizeStages : 0;
+    V.cache_ctl = f13.pipelineCreationCacheControl;
     V.subgroup_size = p11.subgroupSize; V.subgroup_min = p13.minSubgroupSize ? p13.minSubgroupSize : p11.subgroupSize; V.subgroup_max = p13.maxSubgroupSize ? p13.maxSubgroupSize : p11.subgroupSize;
     if (!vk.vkCmdPushDescriptorSetKHR) vk.vkCmdPushDescriptorSetKHR = (PFN_vkCmdPushDescriptorSetKHR)vk.vkGetDeviceProcAddr(V.dev, "vkCmdPushDescriptorSet");   // core in 1.4
     if (!vk.vkCmdPushDescriptorSetKHR) V.push_desc = 0, V.max_push = 0;
@@ -903,7 +904,9 @@ uint64_t vka_hang_ns(void) {
 static void *hang_exit_main(void *arg) { (void)arg; pthread_setname_np(pthread_self(), "vk-hang"); dm_host_shutdown("GPU hang"); return NULL; }
 void vka_exec_hang_report(uint64_t fence);   // vka_exec.c: what the stuck submission held
 // Based on BananaNative 0.3.0: request bounded textual fault details, never a vendor binary.
+void vka_kgsl_fault_report(void);   // (below: the kernel's reset status and fault report of the queue's KGSL contexts)
 static void fault_report(void) {
+    vka_kgsl_fault_report();
     if (!g_fault_on) { VLOG("GPU fault details unavailable (VK_EXT_device_fault absent or disabled)"); return; }
     PFN_vkGetDeviceFaultInfoEXT get = (PFN_vkGetDeviceFaultInfoEXT)vk.vkGetDeviceProcAddr(V.dev, "vkGetDeviceFaultInfoEXT");
     if (!get) { VRED("GPU fault: vkGetDeviceFaultInfoEXT missing"); return; }
@@ -935,7 +938,7 @@ static void hang_declare(uint64_t want, uint64_t at, double s, const char *what)
          what, (unsigned long long)want, s, (unsigned long long)at, (unsigned long long)vka_fence_queued(), (unsigned long long)vka_fence_last());
     vka_exec_hang_report(at + 1);
     vka_gate_hang_report();   // (the gates' state: whether one held the GPU)
-    if (strstr(what, "-4")) fault_report();
+    if (strstr(what, "-4")) fault_report(); else vka_kgsl_fault_report();
     if (!VKA_ENV("DM_VK_HANG_EXIT", 1)) { VRED("GPU hang: DM_VK_HANG_EXIT=0, the game runs on without the GPU"); return; }
     VRED("GPU hang: the host exits (DM_VK_HANG_EXIT=0 runs on without the GPU)");
     pthread_t th; if (!pthread_create(&th, NULL, hang_exit_main, NULL)) pthread_detach(th);
@@ -1024,8 +1027,10 @@ static uint64_t up_done(void) {   // the upload timeline's value (every batch co
 static int sblk_idle(const sblk *b, uint64_t done, uint64_t udone) { return b->fence <= (b->up ? udone : done); }
 static sblk *sblk_new(VkDeviceSize n) {
     sblk *b = calloc(1, sizeof *b); b->size = n;
-    // (indirect: an indirect mesh draw's {count, 1, 1} record, its count copied in by the GPU, vka_draw.c)
-    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT};
+    // (indirect: an indirect mesh draw's {count, 1, 1} record, its count copied in by the GPU, vka_draw.c. Index: the converted and widened indices of a draw, vka_draw.c;
+    // without the usage the bind is invalid, Banana Native dfbe300a: 3,733 validation errors in Mario Kart World on the Adreno 830's system driver)
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                                                         VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT};
     if (vk.vkCreateBuffer(V.dev, &bi, NULL, &b->buf)) { free(b); return NULL; }
     VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, b->buf, &mr);
     uint32_t t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
@@ -1335,7 +1340,8 @@ struct kg_sym { uint32_t name; uint8_t info, other; uint16_t shndx; uint64_t val
 extern int dl_iterate_phdr(int (*)(struct kg_info *, size_t, void *), void *);
 struct kgsl_dcc { unsigned int flags, id; };
 #define KGSL_IOCTL_DRAWCTXT_CREATE _IOWR(0x09, 0x13, struct kgsl_dcc)
-enum { KGSL_CONTEXT_PWR_CONSTRAINT = 0x800, KG_MARK = 1024 };
+enum { KGSL_CONTEXT_PWR_CONSTRAINT = 0x800, KGSL_CONTEXT_FAULT_INFO = 0x40000000, KG_MARK = 1024 };
+static int g_kf_faultinfo = 1;   // KGSL_CONTEXT_FAULT_INFO added too (kg_fault_report; DM_VK_KGSL_FAULT_INFO=0 leaves it out)
 static _Atomic int g_floor_cur = -1;   // the floor last given to the queue (floor_set_)
 static int (*g_kf_ioctl)(int, int, ...);
 static uintptr_t g_kf_mark[KG_MARK]; static int g_kf_nmark = -1, g_kf_libs, g_kf_on;
@@ -1347,6 +1353,11 @@ static int kg_ioctl(int fd, int req, ...) {
     if ((unsigned)req == (unsigned)KGSL_IOCTL_DRAWCTXT_CREATE && arg && kg_is_dev(fd)) {
         struct kgsl_dcc *c = arg; atomic_fetch_add(&g_kf_ctx, 1);
         if (!(c->flags & KGSL_CONTEXT_PWR_CONSTRAINT)) { c->flags |= KGSL_CONTEXT_PWR_CONSTRAINT; atomic_fetch_add(&g_kf_added, 1); }
+        if (g_kf_faultinfo && !(c->flags & KGSL_CONTEXT_FAULT_INFO)) {   // (kg_fault_report: the kernel keeps a context's faults only with this flag)
+            unsigned was = c->flags; c->flags |= KGSL_CONTEXT_FAULT_INFO;
+            int r = g_kf_ioctl(fd, req, arg); if (r == 0) return 0;
+            c->flags = was; g_kf_faultinfo = 0; VLOG("KGSL: a context with KGSL_CONTEXT_FAULT_INFO refused (errno %d): created without it, no kernel fault reports", errno);
+        }
     } else if ((unsigned)req == (unsigned)KGSL_IOCTL_SETPROPERTY && arg && atomic_load(&g_floor_cur) > 0) {
         const struct kgsl_gp *g = arg; const struct kgsl_dc *c = g->value;
         if (g->type == 0x12 && c && g->sizebytes >= sizeof *c && kg_ours(c->context_id) && kg_is_dev(fd)) {   // KGSL_PROP_PWR_CONSTRAINT on the queue's context
@@ -1391,7 +1402,7 @@ static int kg_filter_cb(struct kg_info *in, size_t sz, void *u) {   // one libra
 }
 static void kg_filter(void) {
     if (g_kf_nmark < 0 || !VKA_ENV("DM_VK_KGSL_FILTER", 1)) return;   // (no mark: the driver was not opened through vka_driver_open)
-    g_kf_on = 1;
+    g_kf_on = 1; g_kf_faultinfo = VKA_ENV("DM_VK_KGSL_FAULT_INFO", 1) != 0;
     if (!g_kf_ioctl) g_kf_ioctl = (int (*)(int, int, ...))dlsym(RTLD_DEFAULT, "ioctl");
     if (g_kf_ioctl) dl_iterate_phdr(kg_filter_cb, NULL);
 }
@@ -1435,6 +1446,54 @@ static VkResult kg_apply(int s) {   // the floor s % (0: none) on the queue's co
         if (r) { bad = r; static int n; if (n++ < 3) VRED("KGSL power constraint %d %% on context %u: %d", s, g_kg[k].id, r); }
     }
     return bad ? VK_ERROR_UNKNOWN : VK_SUCCESS;
+}
+// The kernel's account of a device loss (Turnip has no VK_EXT_device_fault, so fault_report has nothing on Adreno): for each of the queue's contexts, its reset status
+// (KGSL_PROP_GPU_RESET_STAT: guilty, innocent) and its fault report (IOCTL_KGSL_GET_FAULT_REPORT, kernels with it; faults are kept only for contexts created with
+// KGSL_CONTEXT_FAULT_INFO, which kg_ioctl adds): a page fault's GPU address and kind (read or write, translation or permission) against a hang with no fault. Added for
+// Mario Kart World's loss loading into a race with the clock floor (dm/games/0400C3F00006E000/README.md)
+struct kg_gp2 { unsigned int type; void *value; size_t sizebytes; };
+struct kg_fault { uint64_t fault; uint32_t type, count, size, pad; };
+struct kg_freport { uint64_t list; uint32_t nents, size, ctx, pad; };
+struct kg_pfault { uint64_t addr, rsv[2]; uint32_t type, pad; };
+#define KGSL_IOCTL_DEVICE_GETPROPERTY _IOWR(0x09, 0x02, struct kg_gp2)
+#define KGSL_IOCTL_GET_FAULT_REPORT _IOWR(0x09, 0x5E, struct kg_freport)
+static int kg_call(int fd, unsigned long req, void *a) { int r; do r = ioctl(fd, req, a); while (r < 0 && (errno == EINTR || errno == EAGAIN)); return r < 0 ? -errno : 0; }
+void vka_kgsl_fault_report(void) {
+    if (!g_kg_n) { VLOG("GPU fault (KGSL): no kernel context of the queue's known"); return; }
+    for (int k = 0; k < g_kg_n; k++) {
+        int fd = g_kg[k].fd; unsigned id = g_kg[k].id;
+        unsigned st = id; struct kg_gp2 g = {0x9, &st, sizeof st};   // KGSL_PROP_GPU_RESET_STAT: the context id in, its status out
+        int r = kg_call(fd, KGSL_IOCTL_DEVICE_GETPROPERTY, &g);
+        static const char *const sn[] = {"no error", "guilty (its own submission faulted or hung)", "innocent (reset for another context's fault)", "unknown"};
+        if (r) VRED("GPU fault (KGSL): context %u reset status: %d", id, r);
+        else VRED("GPU fault (KGSL): context %u reset status %u, %s", id, st, st < 4 ? sn[st] : "?");
+        struct kg_freport rep = {0, 0, sizeof(struct kg_fault), id, 0};
+        r = kg_call(fd, KGSL_IOCTL_GET_FAULT_REPORT, &rep);
+        if (r) { VRED("GPU fault (KGSL): context %u fault report: %d%s", id, r, r == -ENOTTY || r == -EINVAL ? " (not in this kernel)" : ""); continue; }
+        if (!rep.nents) { VRED("GPU fault (KGSL): context %u: no fault recorded (a hang or a timeout, not a page fault%s)", id, g_kf_faultinfo ? "" : "; or KGSL_CONTEXT_FAULT_INFO was refused"); continue; }
+        struct kg_fault fl[4] = {0}; uint32_t n = rep.nents < 4 ? rep.nents : 4;
+        rep.list = (uint64_t)(uintptr_t)fl; rep.nents = n;
+        if ((r = kg_call(fd, KGSL_IOCTL_GET_FAULT_REPORT, &rep))) { VRED("GPU fault (KGSL): context %u fault list: %d", id, r); continue; }
+        static struct kg_pfault pf[4][16];
+        uint32_t any = 0; for (uint32_t i = 0; i < n; i++) any += fl[i].type && fl[i].count;
+        if (!any) {   // (the entries come back as type 0, no fault: Mario Kart World's losses on the POCO F7 Ultra, the context guilty)
+            VRED("GPU fault (KGSL): context %u: no page fault recorded (%u fault type%s, all empty): the reset was a hang or a GPU error other than a memory fault", id, n, n == 1 ? "" : "s");
+            continue;
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            VRED("GPU fault (KGSL): context %u fault type %u (%s), %u entr%s", id, fl[i].type, fl[i].type == 1 ? "page fault" : "?", fl[i].count, fl[i].count == 1 ? "y" : "ies");
+            if (fl[i].type == 1) { if (fl[i].count > 16) fl[i].count = 16; fl[i].size = sizeof(struct kg_pfault); fl[i].fault = (uint64_t)(uintptr_t)pf[i]; memset(pf[i], 0, sizeof pf[i]); }
+            else { fl[i].count = 0; fl[i].fault = 0; }
+        }
+        if ((r = kg_call(fd, KGSL_IOCTL_GET_FAULT_REPORT, &rep))) { VRED("GPU fault (KGSL): context %u fault details: %d", id, r); continue; }
+        for (uint32_t i = 0; i < n; i++)
+            for (uint32_t j = 0; fl[i].type == 1 && j < fl[i].count && j < 16; j++) {
+                uint32_t t = pf[i][j].type; char d[320]; void vka_mem_describe_gpu(uint64_t, char *, size_t);
+                vka_mem_describe_gpu(pf[i][j].addr, d, sizeof d);
+                VRED("GPU page fault (KGSL): context %u address %#llx, %s%s%s%s%s%s(type %#x): %s", id, (unsigned long long)pf[i][j].addr,
+                     t & 1 ? "read " : "", t & 2 ? "write " : "", t & 4 ? "translation " : "", t & 8 ? "permission " : "", t & 16 ? "external " : "", t & 32 ? "stalled " : "", t, d);
+            }
+    }
 }
 static _Atomic int g_tail_n;   // DM_VK_GPU_FLOOR_AUTO=2: submissions with draws counted at their commit and not yet completed
 // The queue's hint (any thread: the replay's, the completion thread's). tail: the floor is s while a counted submission is pending, else 0, decided under the queue lock, so

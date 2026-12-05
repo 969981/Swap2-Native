@@ -7,6 +7,7 @@
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/nvn_timestamp.h"
 #include "vka_present_rot.h"
+#include "vka_rtown.h"   // the replay's own copies of SET_RT's render targets (peanuts-native 8dc042be; t_android_rtown.c)
 #include "vka_t2tpath.h"   // how a texture copy is made: copy, blit or a drawn depth copy (Banana Native a4a64a03; t_android_t2tpath.c)
 #include "vka_depthcopy.h"   // the drawn depth copy (vka_t2t_depth_draw)
 #include "vka_mclear_spv.h"   // the channel-masked colour clear's fragment shaders (peanuts-native b8647dc9, MIT)
@@ -872,6 +873,7 @@ static void sh_save(unsigned slot) {
     atomic_store_explicit(&g_sh_use[slot][j], use, memory_order_release); g_slot_nq[slot] = 0;
 }
 static uint64_t g_t_commit, g_t_cm_enc, g_t_cm_up, g_t_cm_sub;
+static void crumb_begin_mark(void);   // (GPU breadcrumbs, below)
 void vka_rp_sub_begin(void) {
     vka_perf_thread(0); vka_ctl_sub();
     // DM_VK_PART_SERIAL=1 (live; a diagnostic, slow): the queue idle before each submission is recorded, so the GPU never runs while the replay thread records: a
@@ -885,6 +887,7 @@ void vka_rp_sub_begin(void) {
     if (!vka_init()) return;
     vka_gpu_floor();
     if (vka_hung()) { VRED_ONCE("GPU hang: submissions from now on run their effects without the GPU"); return; }   // no command buffer: mtl_sub_commit takes the CPU path
+    vka_mem_join_due();   // parts of a pool placed by parts that a range given to the GPU lies across, joined into one (vka_mem.c "Joining parts"): before anything is recorded
     g_sub_draws0 = g_stat_draws; g_sub_ops0 = g_stat_ops; g_sub_skip0 = g_stat_skipped; g_sub_t0 = now_ns(); g_n_sub++;
     if (!g_pool) {
         VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = V.qf};
@@ -926,7 +929,7 @@ void vka_rp_sub_begin(void) {
     vka_gp_sub_begin(g_cb, g_frame);
     vka_enc_start(g_cb);
     vka_barrier(g_cb);   // the host's writes to guest memory before this submission (made available by the submit), and earlier submissions' writes
-    vka_crumb(g_cb, CR_PART_BEGIN, 0);
+    vka_crumb(g_cb, CR_PART_BEGIN, 0); crumb_begin_mark();
     vka_tex_prepare(g_cb);
     vka_barrier(g_cb);   // the re-uploads of CPU-written textures before the submission's draws read them
     vka_draw_sub_begin(g_cb, k);
@@ -967,24 +970,37 @@ static uint64_t g_cur_fence;   // (below: the fence of the submission being repl
 // before it has finished when it lands; a barrier to the host after it); the CPU keeps what each number stands for (the submission, its queue, the part, the dispatch's
 // shader key, the pass's size). When a GPU hang is declared the ring is read straight from memory (no driver call: the device is lost) and the last number the GPU wrote
 // and the ones recorded after it are printed (vka_exec_hang_report): the fault lies in what was recorded between the last one written and the next. Level 2 costs two
-// barriers a dispatch and a pass (timing changes; the barriers order nothing the game needs)
+// barriers a dispatch and a pass (timing changes; the barriers order nothing the game needs).
+// DM_VK_CRUMB_KINDS (restart; a mask, set alone it turns the breadcrumbs on): 1 the parts' starts and ends and the gates, 2 before each dispatch, 4 after each render pass;
+// level 1 is 1, level 2 is 7. Mario Kart World lost the device less often at level 2 than at level 1 or without breadcrumbs (its note, "Sharp frame-rate drops"): the
+// mask shows which of level 2's barriers does that
 enum { CRUMB_N = 4096 };
-typedef struct { uint64_t fence, q, key, frame; uint32_t kind, part; } crumb_t;
-static crumb_t g_crumb[CRUMB_N]; static uint32_t g_crumb_id; static uint64_t g_crumb_fence; static vka_span g_crumb_buf; static int g_crumb_lv = -1;   // g_crumb_fence: the fence of the submission being committed (sub_commit clears g_cur_fence first)
+typedef struct { uint64_t fence, q, key, frame, key2, key3; uint32_t kind, part, a, b; } crumb_t;   // key2, key3, a, b: a pass's first draw's shaders and its draws (vka_crumb_pass), a dispatch's grid
+static crumb_t g_crumb[CRUMB_N]; static uint32_t g_crumb_id; static uint64_t g_crumb_fence; static vka_span g_crumb_buf; static int g_crumb_lv = -1, g_crumb_kinds;   // g_crumb_fence: the fence of the submission being committed (sub_commit clears g_cur_fence first)
+static uint32_t g_crumb_begin;   // a submission's first part start, recorded before the replay names its fence (vka_rp_sub_begin, then vka_rp_exec / resume): labelled there (crumb_fence)
+static void crumb_begin_mark(void) { g_crumb_begin = g_crumb_lv > 0 && (g_crumb_kinds & 1) ? g_crumb_id : 0; }
 int vka_crumbs_level(void) {
     if (g_crumb_lv < 0) {
         const char *e = getenv("DM_VK_CRUMBS"); int lv = e && *e ? atoi(e) : 0;
+        const char *m = getenv("DM_VK_CRUMB_KINDS"); int kinds = m && *m ? atoi(m) & 7 : lv >= 2 ? 7 : lv > 0 ? 1 : 0;
+        if (kinds && !lv) lv = kinds & 6 ? 2 : 1;
+        if (!kinds) lv = 0;
         if (lv > 0 && !vka_static(CRUMB_N * 4, 4, &g_crumb_buf)) lv = 0;
-        if (lv > 0) { memset(g_crumb_buf.ptr, 0, CRUMB_N * 4); VLOG("GPU breadcrumbs: level %d (%s; DM_VK_CRUMBS)", lv, lv >= 2 ? "each part, dispatch and render pass" : "each part of a submission"); }
-        g_crumb_lv = lv;
+        if (lv > 0) { memset(g_crumb_buf.ptr, 0, CRUMB_N * 4); VLOG("GPU breadcrumbs: level %d (%s%s%s; DM_VK_CRUMBS, DM_VK_CRUMB_KINDS %d)", lv, kinds & 1 ? "each part of a submission" : "",
+                                                                    kinds & 2 ? (kinds & 1 ? ", each dispatch" : "each dispatch") : "", kinds & 4 ? (kinds & 3 ? ", each render pass" : "each render pass") : "", kinds); }
+        g_crumb_lv = lv; g_crumb_kinds = kinds;
     }
     return g_crumb_lv;
 }
-void vka_crumb(VkCommandBuffer cb, int kind, uint64_t key) {   // outside a render pass (a fill may not be in one)
-    if (!cb || vka_hung() || vka_crumbs_level() < (kind == CR_DISPATCH || kind == CR_PASS_END ? 2 : 1)) return;
+static void crumb_x(VkCommandBuffer cb, int kind, uint64_t key, uint64_t key2, uint64_t key3, uint32_t a, uint32_t b);
+void vka_crumb(VkCommandBuffer cb, int kind, uint64_t key) { crumb_x(cb, kind, key, 0, 0, 0, 0); }   // outside a render pass (a fill may not be in one)
+void vka_crumb_pass(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t draws, uint32_t ind, uint64_t vs, uint64_t fs) { crumb_x(cb, CR_PASS_END, (uint64_t)w << 32 | h, vs, fs, draws, ind); }
+void vka_crumb_dispatch(VkCommandBuffer cb, uint64_t key, uint32_t x, uint32_t y, uint32_t z, int ind) { crumb_x(cb, CR_DISPATCH, key, (uint64_t)x << 32 | y, z, (uint32_t)ind, 0); }
+static void crumb_x(VkCommandBuffer cb, int kind, uint64_t key, uint64_t key2, uint64_t key3, uint32_t a, uint32_t b) {
+    if (!cb || vka_hung() || vka_crumbs_level() <= 0 || !(g_crumb_kinds & (kind == CR_DISPATCH ? 2 : kind == CR_PASS_END ? 4 : 1))) return;
     uint32_t id = ++g_crumb_id; if (!id) id = ++g_crumb_id;
     unsigned k = (g_slot_i - 1) % NSLOT;
-    g_crumb[id % CRUMB_N] = (crumb_t){g_cur_fence ? g_cur_fence : g_crumb_fence, S.serial, key, g_job_frame_set ? g_job_frame : g_frame, (uint32_t)kind, g_slot_parts[k]};
+    g_crumb[id % CRUMB_N] = (crumb_t){g_cur_fence ? g_cur_fence : g_crumb_fence, S.serial, key, g_job_frame_set ? g_job_frame : g_frame, key2, key3, (uint32_t)kind, g_slot_parts[k], a, b};
     VkMemoryBarrier b0 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT};
     vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b0, 0, NULL, 0, NULL);
     vk.vkCmdFillBuffer(cb, g_crumb_buf.buf, g_crumb_buf.off + (VkDeviceSize)(id % CRUMB_N) * 4, 4, id);
@@ -993,9 +1009,9 @@ void vka_crumb(VkCommandBuffer cb, int kind, uint64_t key) {   // outside a rend
 }
 static void crumb_line(const char *what, uint32_t id) {
     static const char *const kn[] = {"?", "part start", "part end", "before a dispatch of", "after a render pass of", "past the GPU wait for the CPU of gate"};
-    const crumb_t *c = &g_crumb[id % CRUMB_N]; char k[48] = "";
-    if (c->kind == CR_DISPATCH) snprintf(k, sizeof k, " %016llx", (unsigned long long)c->key);
-    else if (c->kind == CR_PASS_END) snprintf(k, sizeof k, " %ux%u", (unsigned)(c->key >> 32), (unsigned)c->key);
+    const crumb_t *c = &g_crumb[id % CRUMB_N]; char k[160] = "";
+    if (c->kind == CR_DISPATCH) snprintf(k, sizeof k, " %016llx (%s%ux%ux%u)", (unsigned long long)c->key, c->a ? "indirect; " : "", (unsigned)(c->key2 >> 32), (unsigned)c->key2, (unsigned)c->key3);
+    else if (c->kind == CR_PASS_END) snprintf(k, sizeof k, " %ux%u (%u draw%s, %u indirect; the first: vs %016llx fs %016llx)", (unsigned)(c->key >> 32), (unsigned)c->key, c->a, c->a == 1 ? "" : "s", c->b, (unsigned long long)c->key2, (unsigned long long)c->key3);
     else if (c->kind == CR_GATE) snprintf(k, sizeof k, " %llu", (unsigned long long)c->key);
     VRED("GPU hang: breadcrumb %u (%s): %s%s, submission %llu (queue serial %llu, frame %llu), part %u", id, what, c->kind < 6 ? kn[c->kind] : "?", k,
          (unsigned long long)c->fence, (unsigned long long)c->q, (unsigned long long)c->frame, c->part);
@@ -1520,14 +1536,17 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
         if (to_tex) vka_barrier(g_cb);
         row = wb; img = wb * rows;
     }
-    VkBufferImageCopy rg[64]; int n = 0;
-    for (int z = 0; z < (is3d ? 1 : nz) && n < 64; z++)
-        rg[n++] = (VkBufferImageCopy){(bounce ? s.off : o) + (is3d ? 0 : z * img), (uint32_t)(row / f->bpb * f->bw), (uint32_t)(img / row * f->bh),
-            {asp, lv, is3d ? 0 : l0 + (uint32_t)c->r.zoffset + (uint32_t)z, 1}, {c->r.xoffset, c->r.yoffset, is3d ? c->r.zoffset : 0}, {(uint32_t)c->r.width, (uint32_t)c->r.height, is3d ? (uint32_t)nz : 1}};
-    if (to_tex) { vk.vkCmdCopyBufferToImage(g_cb, bounce ? s.buf : b, im->img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)n, rg); vka_img_written(im); }
+    if (!to_tex) vka_tex_gw_opaque(c->src, span);
+    for (int z0 = 0, nl = is3d ? 1 : nz; z0 < nl; z0 += 64) {   // 64 layers a call (a copy of more layers was cut off at 64: peanuts-native 83933762)
+        VkBufferImageCopy rg[64]; int n = 0;
+        for (int z = z0; z < nl && n < 64; z++)
+            rg[n++] = (VkBufferImageCopy){(bounce ? s.off : o) + (is3d ? 0 : z * img), (uint32_t)(row / f->bpb * f->bw), (uint32_t)(img / row * f->bh),
+                {asp, lv, is3d ? 0 : l0 + (uint32_t)c->r.zoffset + (uint32_t)z, 1}, {c->r.xoffset, c->r.yoffset, is3d ? c->r.zoffset : 0}, {(uint32_t)c->r.width, (uint32_t)c->r.height, is3d ? (uint32_t)nz : 1}};
+        if (to_tex) vk.vkCmdCopyBufferToImage(g_cb, bounce ? s.buf : b, im->img, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)n, rg);
+        else vk.vkCmdCopyImageToBuffer(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, bounce ? s.buf : b, (uint32_t)n, rg);
+    }
+    if (to_tex) vka_img_written(im);
     else {
-        vka_tex_gw_opaque(c->src, span);
-        vk.vkCmdCopyImageToBuffer(g_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, bounce ? s.buf : b, (uint32_t)n, rg);
         if (bounce) {
             vka_barrier(g_cb);
             size_t wb = row, srow = S.copy_stride ? (size_t)S.copy_stride : wb, simg = S.copy_img_stride ? (size_t)S.copy_img_stride : srow * rows;
@@ -1544,6 +1563,31 @@ static int copy_reorders(const vka_img *s, const vka_img *d) {
     int a = s->f.vk == VK_FORMAT_R8G8B8A8_UNORM && d->f.vk == VK_FORMAT_B8G8R8A8_UNORM, b = s->f.vk == VK_FORMAT_B8G8R8A8_UNORM && d->f.vk == VK_FORMAT_R8G8B8A8_UNORM;
     return (a || b) && s->samples == 1 && d->samples == 1 && VKA_ENV("DM_VK_COPY_RB", 1);
 }
+// A plain copy between block-compressed images whose region ends differently in the two levels (vka_t2tpath.h vka_t2t_block_extent): each image gets its own extent of the
+// same blocks, staged through a buffer when the extents differ, since one VkImageCopy has one extent for both (Banana Native dfbe300a, MIT; 0 = not done)
+static int copy_t2t_blocks(vka_img *s, vka_img *d, const VkImageCopy *r) {
+    uint32_t bw = s->f.bw, bh = s->f.bh, sw, sh, dw, dh;
+    level_size(s, r->srcSubresource.mipLevel, &sw, &sh);
+    level_size(d, r->dstSubresource.mipLevel, &dw, &dh);
+    VkExtent3D se = {vka_t2t_block_extent(r->srcOffset.x, r->extent.width, sw, bw), vka_t2t_block_extent(r->srcOffset.y, r->extent.height, sh, bh), r->extent.depth};
+    VkExtent3D de = {vka_t2t_block_extent(r->dstOffset.x, r->extent.width, dw, bw), vka_t2t_block_extent(r->dstOffset.y, r->extent.height, dh, bh), r->extent.depth};
+    if (!se.width || !se.height || !de.width || !de.height) { VRED_ONCE("compressed texture copy of %ux%u texels from an offset inside a block or past a level: not done", r->extent.width, r->extent.height); return 0; }
+    if (se.width == de.width && se.height == de.height) {
+        VkImageCopy c = *r; c.extent = se;
+        vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        return 1;
+    }
+    if (s->samples != 1 || r->srcSubresource.layerCount != r->dstSubresource.layerCount) { VRED_ONCE("compressed texture copy to stage between images of unequal layer counts or several samples: not done"); return 0; }
+    VkDeviceSize cols = (se.width + bw - 1) / bw, rows = (se.height + bh - 1) / bh, bytes = cols * rows * se.depth * r->srcSubresource.layerCount * s->f.bpb;
+    vka_span b; if (!vka_scratch(bytes, vka_t2t_scratch_align(s->f.bpb), &b)) return 0;
+    VkBufferImageCopy in = {b.off, 0, 0, r->srcSubresource, r->srcOffset, se}, out = {b.off, 0, 0, r->dstSubresource, r->dstOffset, de};
+    vk.vkCmdCopyImageToBuffer(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, b.buf, 1, &in);
+    vka_barrier(g_cb);
+    vk.vkCmdCopyBufferToImage(g_cb, b.buf, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &out);
+    static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("compressed texture copy staged: %ux%u texels of serial %llu level %u as %ux%u of serial %llu level %u (%llu blocks)", se.width, se.height,
+        (unsigned long long)s->serial, r->srcSubresource.mipLevel, de.width, de.height, (unsigned long long)d->serial, r->dstSubresource.mipLevel, (unsigned long long)(cols * rows));
+    return 1;
+}
 static void copy_t2t(const p_copy_t2t *c) {
     if (!c->src || !c->dst) return;
     vka_img *s = vka_tex_get(c->src, g_cb), *d = vka_tex_get(c->dst, g_cb);
@@ -1558,14 +1602,26 @@ static void copy_t2t(const p_copy_t2t *c) {
     int s3 = s->depth > 1, d3 = d->depth > 1, nz = c->sr.depth > 0 ? c->sr.depth : 1;
     VkImageSubresourceLayers ss = {sa, sl, s3 ? 0 : sz0 + (uint32_t)c->sr.zoffset, s3 ? 1 : (uint32_t)nz}, ds = {sa, dl, d3 ? 0 : dz0 + (uint32_t)c->dr.zoffset, d3 ? 1 : (uint32_t)nz};
     if (ss.baseArrayLayer + ss.layerCount > s->layers || ds.baseArrayLayer + ds.layerCount > d->layers) { VRED_ONCE("texture copy layers out of range"); return; }
+    // A copy of one size (plain or a resolve) is cut to both levels, as NVN cuts it (vka_t2t_clamp)
+    uint32_t sw, sh, dw, dh; level_size(s, sl, &sw, &sh); level_size(d, dl, &dw, &dh);
+    uint32_t rw = 0, rh = 0; int inside = vka_t2t_clamp(c->sr.xoffset, c->sr.yoffset, c->dr.xoffset, c->dr.yoffset, c->sr.width, c->sr.height, sw, sh, dw, dh, &rw, &rh);
+    int cut = inside && ((int)rw != c->sr.width || (int)rh != c->sr.height);
     if (c->flags & DM_COPY_RESOLVE && s->samples > 1 && d->samples == 1) {
-        VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, 1}};
+        if (!inside) { VRED_ONCE("texture resolve with no region inside both textures: not done"); return; }
+        if (cut) { static _Atomic int n; if (!atomic_exchange(&n, 1)) VLOG("texture resolve %dx%d cut to %ux%u (levels %ux%u -> %ux%u)", c->sr.width, c->sr.height, rw, rh, sw, sh, dw, dh); }
+        VkImageResolve r = {ss, {c->sr.xoffset, c->sr.yoffset, 0}, ds, {c->dr.xoffset, c->dr.yoffset, 0}, {rw, rh, 1}};
         if (sa == VK_IMAGE_ASPECT_COLOR_BIT) vk.vkCmdResolveImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
         else VRED_ONCE("depth resolve is not on Vulkan yet");
     } else if (c->sr.width == c->dr.width && c->sr.height == c->dr.height && !(c->flags & (NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT | NVN_COPY_FLAGS_MIRROR_Z_BIT))
                && s->samples == d->samples && s->f.bpb == d->f.bpb && s->f.bw == d->f.bw && s->f.bh == d->f.bh && s->f.tb == d->f.tb && !copy_reorders(s, d)) {   // (tb: BC decoded on the CPU, both sides into texels of one size)
-        VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, s3 ? c->sr.zoffset : 0}, ds, {c->dr.xoffset, c->dr.yoffset, d3 ? c->dr.zoffset : 0}, {(uint32_t)c->sr.width, (uint32_t)c->sr.height, s3 ? (uint32_t)nz : 1}};
-        vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+        int64_t rz = nz;   // a 3D level's slices past the offset
+        if (s3 && rz > (int64_t)(s->depth >> sl ? s->depth >> sl : 1) - c->sr.zoffset) rz = (int64_t)(s->depth >> sl ? s->depth >> sl : 1) - c->sr.zoffset;
+        if (d3 && rz > (int64_t)(d->depth >> dl ? d->depth >> dl : 1) - c->dr.zoffset) rz = (int64_t)(d->depth >> dl ? d->depth >> dl : 1) - c->dr.zoffset;
+        if (!inside || rz <= 0) { VRED_ONCE("texture copy with no region inside both textures: not done"); return; }
+        if (cut) { static _Atomic int n; if (!atomic_exchange(&n, 1)) VLOG("texture copy %dx%d cut to %ux%u (serials %llu -> %llu, levels %ux%u -> %ux%u)", c->sr.width, c->sr.height, rw, rh, (unsigned long long)s->serial, (unsigned long long)d->serial, sw, sh, dw, dh); }
+        VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, s3 ? c->sr.zoffset : 0}, ds, {c->dr.xoffset, c->dr.yoffset, d3 ? c->dr.zoffset : 0}, {rw, rh, s3 ? (uint32_t)rz : 1}};
+        if ((s->f.bw > 1 || s->f.bh > 1) && !s->f.dec) { if (!copy_t2t_blocks(s, d, &r)) return; }   // (a BC format decoded on the CPU: its image holds texels)
+        else vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
     } else {   // a scaled, mirrored or format-changing copy: a blit (filtered with LINEAR_FILTER), or a draw into a depth format the driver cannot blit (vka_t2tpath.h)
         VkFormatProperties sp, dp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, s->f.vk, &sp); vk.vkGetPhysicalDeviceFormatProperties(V.pd, d->f.vk, &dp);
         int dmode = VKA_ENV("DM_VK_DEPTH_COPY_DRAW", 1), force = dmode >= 2 && d->f.kind == 3;   // (2: a depth copy drawn where it could be blitted, an A/B)
@@ -1716,6 +1772,22 @@ static void seg_write(const void *a) { struct { VkCommandBuffer cb; VkPipelineSt
 int vka_wait_pass(uint32_t op, const void *a, const uint8_t *rec);   // vka_worker.c
 void vka_event_replayed(volatile uint32_t *w, uint32_t mode, uint32_t v);
 static qs_cont *g_pk;
+// Render targets owned by the replay. A SET_RT record carries snapshots of its texture objects in the game's command memory (hle_nvn.c tex_snap), and the queue keeps the
+// targets between submissions (qstate, the open pass, its pending clears), as NVN does: a game that sets its targets in one command buffer, draws into them from a later
+// one and has reused the first one's memory by then made the replay read other records as textures (peanuts-native 8dc042be: Rhythm Heaven Groove, a crash in Turnip's
+// vkCreateImage in the end). Each target is copied when its SET_RT is replayed, keyed by the object's bytes: the same object gives the same pointer whichever record set it,
+// so rt_same also finds the same targets set again by another record. A full table (65,536 copies) starts again, the old copies kept until the next fill
+// (DM_VK_RTO_RESET=0: the record's pointers once full, as before)
+static vkro g_rto;
+static const tex_t *rt_own(const tex_t *t) {
+    enum { CAP = 1 << 16 };
+    if (!g_rto.sz) vkro_init(&g_rto, sizeof *t, CAP);
+    int ev; const tex_t *o = vkro_get(&g_rto, t, g_rto.n < CAP || VKA_ENV("DM_VK_RTO_RESET", 1), &ev);
+    if ((ev & VKRO_STARTED) && (g_rto.fills <= 4 || !(g_rto.fills & 63))) VLOG("render target copies: the table was full (%d); started again (%u times)", CAP, g_rto.fills);
+    if (ev & VKRO_FULL) VRED_ONCE("render target copies: the table is full (%d); targets read from the game's command memory from now on", CAP);
+    return o;
+}
+static void set_rt(p_set_rt *to, const p_set_rt *r) { *to = *r; for (int i = 0; i < 8; i++) to->color[i] = rt_own(r->color[i]); to->depth = rt_own(r->depth); }
 static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk holds where it goes on)
     const int ub_batch_on = VKA_ENV("DM_VK_UB_BATCH", 1) != 0, ub_defer_on = VKA_ENV("DM_VK_UB_DEFER", 0) != 0;   // ("Inline uniform updates"; live, read per list)
     for (;;) {
@@ -1805,7 +1877,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
                 if (!ub_batch_on) { if (g_inline_ub.n) ub_flush(g_cb); else vka_transfer_write_barrier(g_cb); }
             }
             break;
-        case OP_SET_RT: S.rt = *(const p_set_rt *)a; S.has_rt = 1; vka_ndsr_note_rt(&S.rt); break;   // (vka_ndsr.c: the scene depth for DM_VK_NDSR=gsr2 / DM_VK_NDSR_CAM_LOG)
+        case OP_SET_RT: set_rt(&S.rt, a); S.has_rt = 1; vka_ndsr_note_rt(&S.rt); break;   // (rt_own)   // (vka_ndsr.c: the scene depth for DM_VK_NDSR=gsr2 / DM_VK_NDSR_CAM_LOG)
         case OP_SCISSOR: S.sc = *(const p_scissor *)a; S.has_sc = 1; break;
         case OP_COPY_STRIDE: { const p_copy_stride *cs = a; if (cs->image) S.copy_img_stride = cs->stride; else S.copy_stride = cs->stride; break; }
         case OP_CLEAR_COLOR: if (g_cb) clear_color(a); break;
@@ -1848,17 +1920,18 @@ void vka_rp_gate(uint64_t g, VkEvent ev) {
         vka_crumb(g_cb, CR_GATE, g);   // DM_VK_CRUMBS: the GPU got past the gate's semaphore and its event
     }
 }
-void vka_rp_exec(const uint8_t *handle, uint64_t fence) { if (fence) g_cur_fence = fence; if (handle) { g_pk = NULL; g_nxret = 0; exec(handle, 0); } }
+static void crumb_fence(uint64_t fence) { if (g_crumb_begin && fence) { g_crumb[g_crumb_begin % CRUMB_N].fence = fence; g_crumb_begin = 0; } }
+void vka_rp_exec(const uint8_t *handle, uint64_t fence) { crumb_fence(fence); if (fence) g_cur_fence = fence; if (handle) { g_pk = NULL; g_nxret = 0; exec(handle, 0); } }
 // The worker's replay of one handle of a submission: 1 when it stopped at a wait that does not hold yet (out: where it goes on)
 int vka_rp_exec_pk(const uint8_t *handle, uint64_t fence, qs_cont *out) {
-    if (fence) g_cur_fence = fence;
+    crumb_fence(fence); if (fence) g_cur_fence = fence;
     if (!handle) return 0;
     g_pk = out; g_nxret = 0; int r = exec(handle, 0); g_pk = NULL; g_nxret = 0;
     return r;
 }
 // Goes on where a park stopped (c): the rest of the innermost list, then each caller's rest, outermost last
 int vka_rp_resume(const qs_cont *c, uint64_t fence, qs_cont *out) {
-    if (fence) g_cur_fence = fence;
+    crumb_fence(fence); if (fence) g_cur_fence = fence;
     qs_cont k = *c; int r = 0;
     g_pk = out; g_nxret = k.nret; memcpy(g_xret, k.ret, sizeof(g_xret[0]) * (size_t)k.nret);
     if (exec(k.p, k.nret)) r = 1;

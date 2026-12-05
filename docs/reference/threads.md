@@ -187,6 +187,13 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 - **Check:** NDK `clang -fsyntax-only` of `hle_thread.c`; peanuts' `t_peanuts_syncstress.c` (part 1, case 5) was not ported. Not run on a phone with the clock changed.
 - **Found on:** peanuts-native, looking for a lost wake-up behind a rare freeze of Echoes of Wisdom (not the cause there); no game failure is known here.
 
+### A lock word whose owner handle names no thread
+
+- **Symptom:** a thread blocks in `ArbitrateLock` (or after `SignalProcessWideKey`) on a lock nobody holds: a lock word such as `0x40000000` (owner handle 0 with the waiters bit) held its caller until some thread released that address. Now reported as `[RED] ArbitrateLock: the lock word ... names no thread` / `[RED] SignalProcessWideKey: ...` (the first eight).
+- **Cause:** the host blocked on the tag match alone. Horizon (`KConditionVariable::WaitForAddress`) waits only behind the thread the owner handle names, looked up without the current-thread pseudo handle, and answers `InvalidHandle` at once otherwise; `KConditionVariable::SignalImpl` sets the waiters bit and ends the signalled waiter's wait with `InvalidState` when the old word names no thread.
+- **Fix:** `hle_thread.c`: `ArbitrateLock` answers `InvalidHandle` and `lock_acquire_for` answers `InvalidState`, as Horizon does (Banana Native `8258bd80`, from nxnative `99f66ede`, MIT). Test: `t_arbitrate_lock.c` (15 checks, passed on a POCO F7 Ultra 2026-12-04); `t_condvar.c` now gives its second thread a real handle as its tag. What writes such a word in a game is open.
+- **Found on:** upstream (nxnative issue 872); not yet seen in a game here. Applies to every game.
+
 ## Yields and spin waits
 
 The yield back-off (`DM_YIELD_BACKOFF`) and the rewriter's spin waits (`patch_nso.py` "Spin waits", `dm_spin_wait` in `hle_thread.c`), with their measurements, are in [development.md](../development.md#power) ("Yield loops", "Spin loops").

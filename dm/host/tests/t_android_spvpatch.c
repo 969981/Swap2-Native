@@ -65,6 +65,20 @@ static int float_images(const uint32_t *w, size_t n, uint32_t *bind, int max, in
     }
     return k;
 }
+// A pixel shader that shuffles a value within its quad (lane ^ 1) and out of it (lane + 4), as the translator's derivatives do (vka_spv_quad_shuffle), spirv-as of:
+//   %l = OpLoad %uint %lane (BuiltIn SubgroupLocalInvocationId); %s1 = OpGroupNonUniformShuffle %float %scope %v (%l ^ 1); %s2 = ... (%l + 4); out = %s1 - %s2
+static const uint32_t SPV_QUAD_FRAG[] = {
+    0x07230203, 0x00010300, 0x00070000, 0x00000017, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x0000003d, 0x00020011, 0x00000041, 0x0003000e, 0x00000000,
+    0x00000001, 0x0008000f, 0x00000004, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00000003, 0x00000004, 0x00030010, 0x00000001, 0x00000007, 0x00040047,
+    0x00000002, 0x0000000b, 0x00000029, 0x00030047, 0x00000002, 0x0000000e, 0x00040047, 0x00000003, 0x0000001e, 0x00000000, 0x00040047, 0x00000004, 0x0000001e,
+    0x00000000, 0x00020013, 0x00000005, 0x00030021, 0x00000006, 0x00000005, 0x00030016, 0x00000007, 0x00000020, 0x00040015, 0x00000008, 0x00000020, 0x00000000,
+    0x00040020, 0x00000009, 0x00000001, 0x00000008, 0x00040020, 0x0000000a, 0x00000001, 0x00000007, 0x00040020, 0x0000000b, 0x00000003, 0x00000007, 0x0004002b,
+    0x00000008, 0x0000000c, 0x00000003, 0x0004002b, 0x00000008, 0x0000000d, 0x00000001, 0x0004002b, 0x00000008, 0x0000000e, 0x00000004, 0x0004003b, 0x00000009,
+    0x00000002, 0x00000001, 0x0004003b, 0x0000000a, 0x00000003, 0x00000001, 0x0004003b, 0x0000000b, 0x00000004, 0x00000003, 0x00050036, 0x00000005, 0x00000001,
+    0x00000000, 0x00000006, 0x000200f8, 0x0000000f, 0x0004003d, 0x00000008, 0x00000010, 0x00000002, 0x0004003d, 0x00000007, 0x00000011, 0x00000003, 0x000500c6,
+    0x00000008, 0x00000012, 0x00000010, 0x0000000d, 0x00060159, 0x00000007, 0x00000013, 0x0000000c, 0x00000011, 0x00000012, 0x00050080, 0x00000008, 0x00000014,
+    0x00000010, 0x0000000e, 0x00060159, 0x00000007, 0x00000015, 0x0000000c, 0x00000011, 0x00000014, 0x00050083, 0x00000007, 0x00000016, 0x00000013, 0x00000015,
+    0x0003003e, 0x00000004, 0x00000016, 0x000100fd, 0x00010038};
 int main(void) {
     int val = have_val();
     {   // Mesh fragments may already mark integer inputs Flat. Keep one Flat and
@@ -221,6 +235,21 @@ int main(void) {
         if (d) closedir(d);
         printf("t_android_spvpatch: %d modules rewritten, %d refused in %s; storage images retyped in %d, refused in %d; sampled images retyped %d times, refused %d\n",
                done, refused, dir, idone, irefused, sdone, srefused);
+    }
+    {   // quad shuffles: each shuffle reads through the four quad broadcasts, the shuffle kept for an index out of the quad; a module without the lane input untouched
+        size_t qn = 0; int ch = 0; uint32_t *q = vka_spv_quad_shuffle(SPV_QUAD_FRAG, sizeof SPV_QUAD_FRAG / 4, &qn, &ch, err, sizeof err);
+        CHECK(q && ch, "quad shuffle rewrite made (%s)", err);
+        if (q) {
+            CHECK(count_op(q, qn, 365) == 8, "four quad broadcasts for each of the two shuffles (%d)", count_op(q, qn, 365));
+            CHECK(count_op(q, qn, 345) == 2, "the shuffles kept for an index out of the quad");
+            int cap = 0; for (size_t i = 5; i < qn && (q[i] & 0xffff) == 17; i += q[i] >> 16) cap |= q[i + 1] == 68;
+            CHECK(cap, "GroupNonUniformQuad capability declared");
+            if (val) CHECK(validate(q, qn, "quad shuffle"), "quad shuffle module valid");
+            free(q);
+        }
+        uint32_t *n = vka_spv_quad_shuffle(SPV_TRI_FRAG, sizeof SPV_TRI_FRAG / 4, &qn, &ch, err, sizeof err);
+        CHECK(!n && !ch && !err[0], "a pixel shader without shuffles left alone");
+        free(n);
     }
     const char *gs = getenv("DM_VK_GS_SPV");
     if (gs) {
@@ -412,6 +441,59 @@ int main(void) {
         }
         size_t on3 = 0; int ns3 = 0;
         CHECK(!vka_spv_exact_float(src, 3, &on3, &ns3, e, sizeof e) && e[0], "not SPIR-V: refused with a reason");
+    }
+    // vka_spv_subgroup_single leaves no subgroup capability or dead subgroup built-in behind (peanuts-native bc073962)
+    {
+        static const uint32_t GS_SG_STRIP[156] = {
+            0x07230203, 0x00010600, 0x00070000, 0x0000001a, 0x00000000, 0x00020011, 0x00000002, 0x00020011, 0x0000003d, 0x00020011, 0x00000040, 0x0003000e,
+            0x00000000, 0x00000001, 0x0008000f, 0x00000003, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00000003, 0x00000004, 0x00030010, 0x00000001,
+            0x00000016, 0x00040010, 0x00000001, 0x00000000, 0x00000001, 0x00030010, 0x00000001, 0x0000001d, 0x00040010, 0x00000001, 0x0000001a, 0x00000003,
+            0x00040005, 0x00000003, 0x616d7165, 0x00006b73, 0x00030047, 0x00000005, 0x00000002, 0x00050048, 0x00000005, 0x00000000, 0x0000000b, 0x00000000,
+            0x00040047, 0x00000003, 0x0000000b, 0x00001140, 0x00040047, 0x00000004, 0x0000001e, 0x00000000, 0x00020013, 0x00000006, 0x00030021, 0x00000007,
+            0x00000006, 0x00030016, 0x00000008, 0x00000020, 0x00040017, 0x00000009, 0x00000008, 0x00000004, 0x00040015, 0x0000000a, 0x00000020, 0x00000000,
+            0x00040017, 0x0000000b, 0x0000000a, 0x00000004, 0x00040015, 0x0000000c, 0x00000020, 0x00000001, 0x0004002b, 0x0000000c, 0x0000000d, 0x00000000,
+            0x0004002b, 0x0000000a, 0x0000000e, 0x00000003, 0x0004002b, 0x0000000a, 0x0000000f, 0x00000000, 0x0003001e, 0x00000005, 0x00000009, 0x0004001c,
+            0x00000010, 0x00000005, 0x0000000e, 0x00040020, 0x00000011, 0x00000001, 0x00000010, 0x0004003b, 0x00000011, 0x00000002, 0x00000001, 0x00040020,
+            0x00000012, 0x00000001, 0x0000000b, 0x0004003b, 0x00000012, 0x00000003, 0x00000001, 0x00040020, 0x00000013, 0x00000003, 0x0000000b, 0x0004003b,
+            0x00000013, 0x00000004, 0x00000003, 0x00020014, 0x00000014, 0x00030029, 0x00000014, 0x00000015, 0x00050036, 0x00000006, 0x00000001, 0x00000000,
+            0x00000007, 0x000200f8, 0x00000016, 0x0004003d, 0x0000000b, 0x00000017, 0x00000003, 0x00050153, 0x0000000b, 0x00000018, 0x0000000e, 0x00000015,
+            0x000500c7, 0x0000000b, 0x00000019, 0x00000017, 0x00000018, 0x0003003e, 0x00000004, 0x00000019, 0x000100da, 0x000100db, 0x000100fd, 0x00010038
+        };
+        static const uint32_t CS_SG_KEEP[88] = {
+            0x07230203, 0x00010600, 0x00070000, 0x00000010, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x0000003d, 0x00020011, 0x00000040, 0x0003000e,
+            0x00000000, 0x00000001, 0x0006000f, 0x00000005, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00060010, 0x00000001, 0x00000011, 0x00000001,
+            0x00000001, 0x00000001, 0x00040047, 0x00000002, 0x0000000b, 0x00000028, 0x00020013, 0x00000003, 0x00030021, 0x00000004, 0x00000003, 0x00040015,
+            0x00000005, 0x00000020, 0x00000000, 0x00040017, 0x00000006, 0x00000005, 0x00000004, 0x00020014, 0x00000007, 0x0004002b, 0x00000005, 0x00000008,
+            0x00000003, 0x00030029, 0x00000007, 0x00000009, 0x00040020, 0x0000000a, 0x00000001, 0x00000005, 0x0004003b, 0x0000000a, 0x00000002, 0x00000001,
+            0x00050036, 0x00000003, 0x00000001, 0x00000000, 0x00000004, 0x000200f8, 0x0000000b, 0x0004003d, 0x00000005, 0x0000000c, 0x00000002, 0x00050153,
+            0x00000006, 0x0000000d, 0x00000008, 0x00000009, 0x00050051, 0x00000005, 0x0000000e, 0x0000000d, 0x00000000, 0x00050080, 0x00000005, 0x0000000f,
+            0x0000000c, 0x0000000e, 0x000100fd, 0x00010038
+        };
+        int chg = 0; size_t sn = 0; char serr[256] = "";
+        uint32_t *s0 = vka_spv_subgroup_single(GS_SG_STRIP, sizeof GS_SG_STRIP / 4, &sn, &chg, serr, sizeof serr);
+        CHECK(s0 && chg, "subgroup single strips GS (%s)", serr);
+        if (s0) {
+            int caps = 0, eq_vars = 0;
+            for (size_t i = 5; i < sn && (s0[i] >> 16); i += s0[i] >> 16) {
+                uint32_t op = s0[i] & 0xffff;
+                if (op == 17 && s0[i + 1] >= 61 && s0[i + 1] <= 68) caps++;
+                if (op == 59 && s0[i + 2] == 3) eq_vars++;
+            }
+            CHECK(caps == 0 && eq_vars == 0, "GroupNonUniform caps (%d) and dead SubgroupEqMask var (%d) stripped", caps, eq_vars);
+            if (val) CHECK(validate(s0, sn, "subgroup single strip"), "stripped GS module valid");
+            free(s0);
+        }
+        chg = 0; sn = 0; serr[0] = 0;
+        uint32_t *s1 = vka_spv_subgroup_single(CS_SG_KEEP, sizeof CS_SG_KEEP / 4, &sn, &chg, serr, sizeof serr);
+        CHECK(s1 && chg, "subgroup single keeps SubgroupId CS (%s)", serr);
+        if (s1) {
+            int caps = 0;
+            for (size_t i = 5; i < sn && (s1[i] >> 16); i += s1[i] >> 16)
+                if ((s1[i] & 0xffff) == 17 && s1[i + 1] >= 61 && s1[i + 1] <= 68) caps++;
+            CHECK(caps == 2, "GroupNonUniform caps kept when SubgroupId present (%d)", caps);
+            if (val) CHECK(validate(s1, sn, "subgroup single keep"), "kept CS module valid");
+            free(s1);
+        }
     }
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");
     return g_fail != 0;

@@ -60,10 +60,17 @@ final class PackCheck {
 
         boolean exists() { return file != null ? file.isFile() : node != null && !node.dir; }
 
+        /**
+         * One read of a .nup's module at a time, in all threads. Each card of the library checks its pack on its own thread, and a .nup's module is read whole into the heap
+         * (Ocarina of Time's main: 105 MB decompressed beside its compressed bytes): a few at once passed the 512 MB a large heap has, and the launcher died with
+         * OutOfMemoryError while a library of .nup games was checked after an app update
+         */
+        private static final Object NUP_READ = new Object();
+
         /** The first n bytes (fewer when it is shorter) */
         byte[] head(int n) throws IOException {
             if (error != null) throw new IOException(error);
-            if (nup != null) return nup.read(node, n);
+            if (nup != null) synchronized (NUP_READ) { return nup.read(node, n); }
             try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(file, "r")) {
                 byte[] b = new byte[(int) Math.min(n, r.length())];
                 r.readFully(b);
@@ -74,7 +81,7 @@ final class PackCheck {
         /** Its bytes into the hash */
         void hash(MessageDigest h) throws IOException {
             if (error != null) throw new IOException(error);
-            if (nup != null) { h.update(nup.read(node, -1)); return; }
+            if (nup != null) { synchronized (NUP_READ) { h.update(nup.read(node, -1)); } return; }
             try (InputStream in = new FileInputStream(file)) {
                 byte[] buf = new byte[1 << 16];
                 int k;

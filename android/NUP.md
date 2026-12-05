@@ -123,6 +123,28 @@ the rest after it is unambiguous. Tools take these wherever they take the matchi
   real DKB one. `LibraryScanJvmTest` (`dm/tools/tests/test_android_library_scan.py`) covers the library's search, the
   incomplete-copy test and Add game's dump check on `.nup` files made by `nup_pack.py`.
 
+## Checking a game file
+
+A `.nup` holds the SHA-256 of every file, but the app reads only the table of contents' hash at Add and at Play: a damaged
+or modified package is added and played, and the game fails where it reads the bad file. **Check game file** (a `.nup`
+game's Options, and Game settings › Files) lets a player without a computer tell that apart from a fault of the app:
+
+- `NupCheck` (the dialog, which keeps the screen on; Cancel stops the run) and `NupCheckService` (in the packer's process,
+  like the 720p overlay; refused while a Prepare step runs, and a step started during a check waits for it) run
+  `dm/tools/nup_check.py` on the game's `.nup`, a picked one through its descriptor.
+- The tool reads every file of every package, decompresses it and compares it with its record (equal files that share an
+  extent are read once; 4 threads). The 25.6 GB Zelda: Ocarina of Time `.nup` (372,587 files, none compressed) takes 42 s
+  on a POCO F7 Ultra from shared storage (2026-12-04, with the same fingerprints as on a PC, where it takes 74 to 95 s).
+- The result says whether the file is whole, damaged (the report names the files) or unreadable (its index). **Share
+  report** sends `logs/<title ID>.check.txt`: the app's build and the phone, each package's file, folder, entry and
+  compressed counts and its **content fingerprint**, the SHA-256 of the sorted lines `<exefs|romfs>/<path>\t<file SHA-256>`.
+  It ends with each folder's file count and fingerprint: two reports compared line by line show where two copies differ.
+- The fingerprint does not depend on how the `.nup` was packed (compression, order, writer), so a copy that passes but has
+  another fingerprint than a known good one of the same version holds other files (a modified or repacked game). Known
+  fingerprints go in the game's note. The check alone cannot tell this: a file repacked with its new SHA-256 passes it.
+- Tests: `python3 dm/tools/tests/test_nup_check.py`. On a computer the tool runs as it is:
+  `python3 dm/tools/nup_check.py <file>.nup`.
+
 ## Test data
 
 Tested with a `040074A01BF12000` dump (base, update 458752, add-on `040074a01bf13001`) as an official `.nup` and as a folder,
