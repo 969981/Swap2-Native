@@ -628,6 +628,20 @@ Games read this count as a position in their own command memory and size their h
 - **Open:** Apple hosts only. The Android host does not read the key (`game.py` `RUNTIME_NOT_READ` keeps its rows out of a pack's `game_profile.tsv`, which the single host would refuse), and the Vulkan replay copies from `src`, the live guest buffer; a staged record stays compatible with it. Turning it on there takes the key in `dm/host/rt` and `copy_bt` in `vka_exec.c` reading the inline bytes.
 - **Found on:** [Catherine: Full Body](../../dm/games/0100BF00112C0000/README.md#rendering).
 
+### Block-compressed textures of sparse layout filled through an ordinary pool stay empty
+
+- **Symptom:** magenta or black patches where a block-compressed texture should be; the texture was made with the SPARSE flag in an ordinary pool the CPU can write, and the game fills its storage directly.
+- **Cause:** SPARSE also selects a texture's byte layout in an ordinary pool, not only in a virtual one, and the first-use rules left such a texture as a zero image.
+- **Fix:** `vka_tex.c` `storage_mode`: block-compressed, SPARSE, in a CPU-writable pool that is not virtual (not 1D arrays, not image or compressible textures): tracked from its storage from first use, even while empty. The first four are logged. From Banana Native `62be9351` (MIT). Not yet checked in a game here.
+- **Found on:** Bloodstained: Ritual of the Night's ASTC portraits (upstream, Mac); applies to every game.
+
+### GPU writes through an uncompressed alias never reach the block-compressed texture
+
+- **Symptom:** surfaces a game renders into a texture-compression cache stay at their uploaded or empty content (Unreal's runtime virtual texturing: blurry, black or missing ground).
+- **Cause:** Unreal's runtime virtual texture pools (`PF_DXT5` / `PF_BC5`) are rendered as one texel per 4x4 block through an uncompressed texture over the same storage and sampled as BC. On Vulkan the two are separate images.
+- **Fix:** `vka_tex.c` `bc_alias_note` / `bc_sync_flush`: an uncompressed image with a block-compressed alias (same storage, bytes per block, levels and layers, a texel per block) is queued at each GPU write and copied into the alias at the next prepare. From Banana Native `89256fba` (MIT, from Peanuts Native), adapted. Not yet checked in a game here.
+- **Found on:** Unreal Engine titles upstream; applies to every game.
+
 ## NVN entry points
 
 ### Integer sampler border colours
@@ -771,3 +785,10 @@ Games read this count as a position in their own command memory and size their h
 - **Limits:** inherited scheduler safety valves release waits at present, CPU blocking waits, finalization, bounded backlog or a missing producer timeout; these are logged compatibility fallbacks, not complete emulation of every possible cyclic/late dependency. Inline replay retains submission-order behavior. A live texture working set can exceed the cache budget; do not evict readable images to hide that pressure. Reuse of dead-pool GPU images remains conservatively disabled locally.
 - **Validation:** real ARM64 scheduler, record-snapshot and production texture-lifetime tests pass; see [0.1.5 build report](../BUILD-0.1.5-beta-BANANANATIVE-2026-11-10.md). Device gameplay validation is recorded there separately.
 - **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
+
+### `ReadTexels` and `SetViewports` ranges the host did not bound
+
+- **Symptom:** none seen in a game: a block-linear `ReadTexels` region outside its level read past the de-swizzled buffer; a `SetViewports` with a negative first index, or a first and count whose sum wraps, wrote past its record in the command buffer.
+- **Cause:** only the row count of a read was held to the level; the viewport check added two ints without testing the first.
+- **Fix:** `vka_tex.c` `mtl_read_texels` gives zeros (with a `[RED]` line) for a region that starts outside the level and cuts one that runs over an end; `hle_nvn.c` refuses such viewport ranges (peanuts-native `608c7100`, `6855e319`, MIT).
+- **Found on:** upstream peanuts-native (by reading the code); applies to every game.

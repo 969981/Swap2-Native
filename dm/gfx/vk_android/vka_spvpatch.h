@@ -75,3 +75,6 @@ uint32_t *vka_spv_nonuniform(const uint32_t *w, size_t nw, uint32_t pool_set, ui
 // OpBitcast from the vector to the pointer). NULL with *changed 0: nothing to do or not this case (the module as it is)
 uint32_t *vka_spv_no_int64(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
 int vka_spv_declares_int64(const uint32_t *w, size_t nw);   // 1 = the module declares the Int64 capability
+// A pixel shader's subgroup shuffles within the reader's quad read through quad operations, in which helper invocations take part (vka_spvpatch.c vka_spv_quad_shuffle):
+// a malloc'd copy (*out_nw words, *changed 1); NULL with err empty when there is nothing to do, NULL with the reason in err when it cannot be made
+uint32_t *vka_spv_quad_shuffle(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);

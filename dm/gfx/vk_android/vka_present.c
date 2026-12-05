@@ -474,10 +474,16 @@ static void frame_rate(double period) {
         fps = top;
     }
     if (fps == g_fps_set) return;
-    static int (*set_rate)(ANativeWindow *, float, int8_t); static int looked;   // libnativewindow (API 30), not linked: -landroid does not carry it
-    if (!looked) { looked = 1; void *h = dlopen("libnativewindow.so", RTLD_NOW); if (h) set_rate = (int (*)(ANativeWindow *, float, int8_t))dlsym(h, "ANativeWindow_setFrameRate"); }
-    int r = set_rate ? set_rate(g_win, (float)fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) : -1;
-    VLOG("window frame rate %d fps%s", fps, r ? " (not taken)" : "");
+    // With the change strategy ALWAYS (ANativeWindow_setFrameRateWithChangeStrategy, API 31) the system switches the panel's refresh even when the switch is not seamless;
+    // the plain call changes it only when it is, and HyperOS kept a 120 Hz panel where it was instead of going to 90 for a 45 fps game (BOTWRecomp / TOTKRecompAndroid,
+    // MIT, Peiikai: device.c android_frame_rate, 409829c). DM_VK_FRAME_RATE_ALWAYS=0 (live) asks with the plain call, as before
+    static int (*set_rate)(ANativeWindow *, float, int8_t); static int (*set_rate2)(ANativeWindow *, float, int8_t, int8_t); static int looked;   // libnativewindow (API 30 / 31), not linked: -landroid does not carry it
+    if (!looked) { looked = 1; void *h = dlopen("libnativewindow.so", RTLD_NOW);
+                   if (h) { set_rate = (int (*)(ANativeWindow *, float, int8_t))dlsym(h, "ANativeWindow_setFrameRate"); set_rate2 = (int (*)(ANativeWindow *, float, int8_t, int8_t))dlsym(h, "ANativeWindow_setFrameRateWithChangeStrategy"); } }
+    int always = set_rate2 && VKA_ENV("DM_VK_FRAME_RATE_ALWAYS", 1);
+    int r = always ? set_rate2(g_win, (float)fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, 1 /* ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS */)
+          : set_rate ? set_rate(g_win, (float)fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) : -1;
+    VLOG("window frame rate %d fps%s%s", fps, always ? " (the refresh changes even when not seamless)" : "", r ? " (not taken)" : "");
     g_fps_set = fps; g_refresh_n = 1;   // the panel may switch within a few frames
 }
 static int g_fg_on;   // frame generation on (present thread): its generated frames follow the panel's refresh (vka_framegen.c), so the refresh is read on while it runs
@@ -684,7 +690,10 @@ static int present_one(const pq_item *it) {
     pthread_mutex_unlock(&V.qmu);
     g_fr[k].held = im;
     if (!r) vka_ctl_shot_done(g_fr[k].fence);
-    if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("present submission %d", r); return 0; }
+    if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("present submission %d", r);
+        if (r != VK_ERROR_DEVICE_LOST) { VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT}; VkFence nf = VK_NULL_HANDLE;   // the reset fence never reached the queue and would never signal: the next wait on this slot would block for ever (peanuts-native 37815e9f)
+            if (!vk.vkCreateFence(V.dev, &fi, NULL, &nf)) { vk.vkDestroyFence(V.dev, g_fr[k].fence, NULL); g_fr[k].fence = nf; } }   // no new fence (out of memory): the old one stays
+        return 0; }
     if (pr == VK_ERROR_OUT_OF_DATE_KHR) g_recreate = 1;
     else if (pr == VK_SUBOPTIMAL_KHR) suboptimal();
     else if (pr) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("vkQueuePresentKHR %d", pr); }

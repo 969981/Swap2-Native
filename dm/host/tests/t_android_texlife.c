@@ -23,6 +23,8 @@ static void VKAPI_CALL copy_to_image(VkCommandBuffer cb, VkBuffer b, VkImage im,
 static void VKAPI_CALL destroy_image(VkDevice d, VkImage im, const VkAllocationCallbacks *a) {
     (void)d; (void)im; (void)a; destroyed++;
 }
+static int views_destroyed;
+static void VKAPI_CALL destroy_view(VkDevice d, VkImageView v, const VkAllocationCallbacks *a) { (void)d; (void)v; (void)a; views_destroyed++; }
 uint64_t vka_frame(void) { return test_frame; }
 uint64_t vka_done(void) { return test_done; }
 uint64_t vka_fence_last(void) { return 9; }
@@ -170,6 +172,19 @@ int main(void) {
     assert(!map_get(101) && map_get(102) && im->refs == 1);
     assert(img_detach_locked_at(im, test_done));
     assert(!map_get(102) && !g_nlive && freed == 13);
-    puts("t_android_texlife: aliases, holds, writeback, GPU retirement, pool reuse, cache eviction, live GPU-content protection and texture pool reads passed");
+    // A texture's Finalize while a pool slot names its image's view (slots_let_go): the slot's ID is dirtied (written again at the next prepare) before the image goes,
+    // and only the slot that holds the view
+    { view_ent *v = calloc(1, sizeof *v); v->v = (VkImageView)(uintptr_t)77; vk.vkDestroyImageView = destroy_view;
+      g_pool_written = calloc(4, sizeof *g_pool_written); g_pool_written_cap = 4; g_pool_held_hi = 3;
+      g_pool_written[2].held[0] = v->v; g_pool_written[3].held[0] = (VkImageView)(uintptr_t)78; g_ntd = 0; if (g_tdflag) memset(g_tdflag, 0, 1 << 20);
+      im = calloc(1, sizeof *im); im->refs = 1; im->bytes = 4096; im->pool = (void *)1; im->pgen = 1; im->pfin = 1; im->views = v; im->pooled = 1;
+      g_live[g_nlive++] = im; g_img_bytes += im->bytes; map_put(103, im);
+      tex_t third = {0}; third.magic = MAGIC('T', 'E', 'X', 0); third.serial = 103;
+      mtl_tex_init(&third); mtl_tex_release(&third);
+      assert(!map_get(103) && retire_fn && g_ntd == 1 && g_tdirty[0] == 2 && g_tdflag[2] && !g_tdflag[3]);
+      assert(!g_pool_written[2].held[0] && g_pool_written[3].held[0] && !views_destroyed);
+      complete(); assert(freed == 14 && views_destroyed == 1);
+      g_ntd = 0; g_tdflag[2] = 0; free(g_pool_written); g_pool_written = NULL; g_pool_written_cap = 0; g_pool_held_hi = 0; }
+    puts("t_android_texlife: aliases, holds, writeback, GPU retirement, pool reuse, cache eviction, live GPU-content protection, texture pool reads and pool slots of finalized textures passed");
     return 0;
 }

@@ -54,7 +54,7 @@ class TbufImg(unittest.TestCase):
         a, b, c = disp.index('g_rt5 = rt.b[0] ? &rt : NULL;'), disp.index('tbuf_imgs(5, 0);'), disp.index('bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE')
         self.assertTrue(a < b < c)
         w = body(self.d, 'static int stage_writes(')
-        self.assertLess(w.index('vka_tbuf_img_view(tid, dim, tbf)'), w.index('vka_tex_id_view_rec(tid, g_cb, dim'))
+        self.assertLess(w.index('vka_tbuf_img_view(tid, dim, tbf)'), w.index('vka_tex_id_view_samp_rec(tid, storage ? 0 : r[i].sid, g_cb, dim'))
 
     def test_gpu_writes_mark_copies(self):
         g = body(self.x, 'static void gw_add(')

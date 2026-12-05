@@ -83,6 +83,14 @@ class Resume(unittest.TestCase):
         self.assertEqual(c.have, {}); self.assertEqual(sorted(os.listdir(self.d)), ['digest'])
         self.assertEqual(self.run_pooled(c)[2], 100)
 
+    def test_checkpoint_streams_to_disk(self):
+        cache = self.cache('D')
+        result = fake_scan(self.jobs[0])
+        cache.add(0, [result])
+        with mock.patch.object(ss.pickle, 'dumps', side_effect=AssertionError('built a full pickle in memory')):
+            cache.flush()
+        self.assertEqual(self.cache('D').cached(0, 1), [result])
+
     def test_digest_names_the_files(self):
         f = self.tmp / 'a.bin'; f.write_bytes(b'x')
         a = ss.scan_digest(['x'], [(str(f), 'a.bin')])

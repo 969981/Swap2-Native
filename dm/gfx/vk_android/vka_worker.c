@@ -151,6 +151,7 @@ void vka_qtrace_dump(void) {
         case QT_SUBMIT_ERR: VLOG("qtrace -%.2f ms: submission %llu: a submit returned %d", ms, f, (int)e->a); break;
         case QT_GATE_OPEN: VLOG("qtrace -%.2f ms: gate %llu (submission %llu) opened by %s after %.2f ms (the GPU idle before it %s%.2f ms; the driver's calls %.2f ms; its event holds %u)", ms, x, f,
                                 q == 0 ? "its event" : q == 1 ? "a CPU wait" : "its time", e->a / 1e3, e->b == UINT32_MAX ? "not yet" : "", e->b == UINT32_MAX ? 0.0 : e->b / 1e3, e->c / 1e3, e->d); break;
+        case QT_SPARSE: VLOG("qtrace -%.2f ms: sparse bind batch %llu handed to the queue: %u tile and %u tail binds over %u image%s (after the GPU passes sparse value %llu)", ms, x, e->a, e->b, e->c, e->c == 1 ? "" : "s", f); break;
         case QT_GATE_SUB: if (e->b) VLOG("qtrace -%.2f ms: submission %llu, which waits for gate %llu, handed to the queue (%d)", ms, f, x, (int)e->a);
                           else VLOG("qtrace -%.2f ms: a part that waits for gate %llu handed to the queue (%d)", ms, x, (int)e->a); break;
         default: break;

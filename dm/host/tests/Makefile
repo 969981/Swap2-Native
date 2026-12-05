@@ -73,6 +73,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_psogate
 	$(B)/t_android_vrs
 	$(B)/t_android_deadly
+	$(B)/t_android_rtown
 	$(B)/t_android_hostmem
 	$(B)/t_android_gbar
 	$(B)/t_android_ubq
@@ -242,6 +243,10 @@ $(B)/t_condvar: t_condvar.c t_condvar_stub.c ../hle_thread.c ../dm.h $(GAME_H) |
 	$(CLANG) -O1 -Wno-unused-function -DDM_TEST_HOOKS -I.. $(GINC) -o $@ t_condvar.c t_condvar_stub.c ../hle_thread.c
 $(B)/t_condvar_old: t_condvar.c t_condvar_stub.c ../hle_thread.c ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -Wno-unused-function -DDM_TEST_HOOKS -DDM_TEST_CV_OLD_ORDER -I.. $(GINC) -o $@ t_condvar.c t_condvar_stub.c ../hle_thread.c
+run: $(B)/t_arbitrate_lock
+	$(B)/t_arbitrate_lock
+$(B)/t_arbitrate_lock: t_arbitrate_lock.c t_condvar_stub.c ../hle_thread.c ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_arbitrate_lock.c t_condvar_stub.c
 $(B)/t_pollwait: t_pollwait.c t_condvar_stub.c ../hle_thread.c ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_pollwait.c t_condvar_stub.c
 $(B)/t_preempt: t_preempt.c t_condvar_stub.c ../hle_thread.c ../dm.h $(GAME_H) | $(B)
@@ -461,7 +466,9 @@ $(B)/t_android_spvpatch: t_android_spvpatch.c t_android_spvpatch_img.h t_android
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_spvpatch.c $(VKA)/vka_spvpatch.c
 # A texture copy's path: copy, blit, or a drawn depth copy where the driver cannot blit (vka_t2tpath.h, Banana Native a4a64a03); the timestamp tick measured against the
 # host clock (vka_tstick.h, Banana Native 5e4212d1; vka_exec.c tick_sample)
-run: $(B)/t_android_t2tpath $(B)/t_android_tstick $(B)/t_android_driverpath
+run: $(B)/t_android_t2tpath $(B)/t_android_tstick $(B)/t_android_driverpath $(B)/t_android_rtown
+$(B)/t_android_rtown: t_android_rtown.c $(VKA)/vka_rtown.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_rtown.c
 $(B)/t_android_t2tpath: t_android_t2tpath.c $(VKA)/vka_t2tpath.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_t2tpath.c
 $(B)/t_android_tstick: t_android_tstick.c $(VKA)/vka_tstick.h | $(B)

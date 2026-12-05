@@ -29,5 +29,10 @@
             android:name=".SceneService"
             android:exported="false"
             android:process=":pack" />
+        <!-- Check game file (NupCheckService): one tool run of a few minutes in the packer's Python, behind a dialog of the launcher, in front -->
+        <service
+            android:name=".NupCheckService"
+            android:exported="false"
+            android:process=":pack" />
     </application>
 </manifest>

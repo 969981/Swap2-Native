@@ -1886,6 +1886,9 @@ public final class MainActivity extends Activity {
         if (noProfile == null) Ui.add(box, new Ui.Setting(this, R.drawable.s2_ic_settings, getString(R.string.s2_game_settings), v -> { d[0].dismiss(); GameSettings.dialog(this, g); }).chevron(this).view, 0);
         Ui.add(box, new Ui.Setting(this, R.drawable.s2_ic_folder, this.getString(R.string.s2_folders), v -> { d[0].dismiss(); Folders.dialog(this, g); }).chevron(this).view, 0);
         Ui.add(box, new Ui.Setting(this, R.drawable.s2_ic_external, this.getString(R.string.s2_share_log), v -> { d[0].dismiss(); shareLog(g.titleId); }).chevron(this).view, 0);
+        // A .nup carries every file's SHA-256: a player without a computer can tell a damaged copy from a fault of the app (NupCheck)
+        if (Nup.isNup(new File(g.gameDir)))
+            Ui.add(box, new Ui.Setting(this, R.drawable.s2_ic_file, getString(R.string.s2_check_file), v -> { d[0].dismiss(); NupCheck.run(this, g); }).value(getString(R.string.s2_check_file_note)).chevron(this).view, 0);
         // Add to Home screen: a shortcut that starts this game through the opening (GameShortcuts, ShortcutLaunch)
         if (noProfile == null && GameShortcuts.pinSupported(this))
             Ui.add(box, new Ui.Setting(this, "📌", getString(R.string.s2_shortcut_add), v -> {

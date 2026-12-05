@@ -304,6 +304,13 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 - **Fix:** `hle_audio.c` gained the 4-argument hook, which opens through the same `au_open_at` and leaves the release event NULL (`au_open_at(g, NULL, name, param, __builtin_return_address(0))`), so the output polls its released buffers. The log then reads `OpenAudioOut … , no release event (the game polls)`.
 - **Found on:** [Well Dweller](../../dm/games/0100217023F6C000/README.md) (SDK 22.2.0); the game's first `AudioOut` is the "DeviceOut" form, the second its 48 kHz music output.
 
+### A notification's sound muted the game (Android)
+
+- **Symptom:** (Android) the game's sound drops out for a second or two now and then, with no underrun in the log. The log has `[dm] audio: focus lost (interruption)`, `audio suspended (background / interruption)` and, a moment later, `audio: focus back`; logcat names the other side: `requestAudioFocus() … AA=USAGE_NOTIFICATION … callingPack=com.android.systemui req=3` and `not ducking player … due to type:AAudio`.
+- **Cause:** `GameActivity`'s audio focus listener counted `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` as an interruption. A notification's sound asks for exactly that focus (`req=3`, `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`), and the system does not duck an AAudio player itself, so the app was told and stopped its streams until the sound ended (1.8 s measured).
+- **Fix:** only `AUDIOFOCUS_LOSS` and `AUDIOFOCUS_LOSS_TRANSIENT` interrupt; with `CAN_DUCK` the game keeps playing, at its own volume. Compile-checked, not yet run on a phone (2026-12-04).
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#found-on-this-game) on the POCO F7 Ultra over Bluetooth (A2DP), 2026-12-04: one or two focus losses in a test run of 5 minutes.
+
 ## Codecs
 
 ### Hardware Opus decoders built on the SDK's software decoders

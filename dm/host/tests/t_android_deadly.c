@@ -1,6 +1,6 @@
 // Pipelines that killed the process on this driver (dm/gfx/vk_android/vka_deadly.h; vka_pso.c deadly_note / deadly_load / deadly_skip): the build in flight a crash
 // records (the crashing thread's at any length, another's only once long), how a record refuses later builds and parts, the line the crash handler writes and its
-// reading back, and the stamp that a driver, library or host update changes
+// reading back, the notes of a first kill from outside, and the stamp that a driver, library or host update changes
 #include <stdio.h>
 #include "../../gfx/vk_android/vka_deadly.h"
 
@@ -56,6 +56,26 @@ int main(void) {
     CHECK(s0 != vkdl_stamp(7, 0x5143, 0x43050a01, 0x802fa01f, u, "57f366c"), "another host build");
     CHECK(vkdl_stamp(7, 0x5143, 0x43050a01, 0x802fa01f, u, NULL) == vkdl_stamp(7, 0x5143, 0x43050a01, 0x802fa01f, u, ""), "no host build known is one stamp");
     CHECK(vkdl_stamp(0, 0, 0, 0, NULL, NULL) != 0, "a stamp is never 0");
+
+    // A kill from outside is noted once before it is listed: the "kill" and "ok" lines, and the set of notes
+    CHECK(vkdl_parse_note("kill a039399e6336de1b 2222222222222222\n", VKDL_KILL, &r) && r.pre == A && r.fs == C, "a kill note read back");
+    CHECK(vkdl_parse_note("ok a039399e6336de1b 0000000000000000\n", VKDL_OK, &r) && r.pre == A && !r.fs, "an ok note read back");
+    CHECK(!vkdl_parse_note("ok a039399e6336de1b 0000000000000000\n", VKDL_KILL, &r), "an ok note is not a kill note");
+    CHECK(!vkdl_parse_note("a039399e6336de1b 2222222222222222\n", VKDL_KILL, &r), "a record is not a note");
+    CHECK(!vkdl_parse_note("killa039399e6336de1b 2222222222222222\n", VKDL_KILL, &r), "a tag takes a space");
+    CHECK(!vkdl_parse("kill a039399e6336de1b 2222222222222222\n", &r), "a kill note is not a record: nothing is refused");
+    CHECK(!vkdl_parse("ok a039399e6336de1b 2222222222222222\n", &r), "an ok note is not a record");
+    vkdl_rec N[2]; int nn = 0;
+    nn = vkdl_note_add(N, nn, 2, (vkdl_rec){A, 0}); nn = vkdl_note_add(N, nn, 2, (vkdl_rec){A, 0});
+    CHECK(nn == 1 && vkdl_noted(N, nn, (vkdl_rec){A, 0}), "a note once");
+    CHECK(!vkdl_noted(N, nn, (vkdl_rec){A, C}), "a note is its exact record");
+    nn = vkdl_note_add(N, nn, 2, (vkdl_rec){B, C}); nn = vkdl_note_add(N, nn, 2, (vkdl_rec){0, C});
+    CHECK(nn == 2 && !vkdl_noted(N, nn, (vkdl_rec){0, C}), "a full set takes no more");
+    nn = vkdl_note_drop(N, nn, (vkdl_rec){A, 0});
+    CHECK(nn == 1 && !vkdl_noted(N, nn, (vkdl_rec){A, 0}) && vkdl_noted(N, nn, (vkdl_rec){B, C}), "a note taken back, the others stay");
+    nn = vkdl_note_drop(N, nn, (vkdl_rec){A, 0});
+    CHECK(nn == 1, "taking back an unknown note changes nothing");
+    CHECK(vkdl_note_add(N, 0, 2, (vkdl_rec){0, 0}) == 0, "an empty record is no note");
 
     if (fails) { printf("t_android_deadly: %d failed\n", fails); return 1; }
     printf("t_android_deadly: ok\n");

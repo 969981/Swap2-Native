@@ -341,6 +341,8 @@ final class GameSettings {
         LinearLayout box = Ui.add(p, Ui.panel(a), 16);
         box.addView(new Ui.Setting(a, R.drawable.s2_ic_folder, a.getString(R.string.s2_folders), v -> Folders.dialog(a, g)).value(a.getString(R.string.s2_folders_game_note)).chevron(a).view);
         box.addView(new Ui.Setting(a, R.drawable.s2_ic_external, a.getString(R.string.s2_share_log), v -> a.shareLog(g.titleId)).chevron(a).view);
+        if (Nup.isNup(new File(g.gameDir)))
+            box.addView(new Ui.Setting(a, R.drawable.s2_ic_file, a.getString(R.string.s2_check_file), v -> NupCheck.run(a, g)).value(a.getString(R.string.s2_check_file_note)).chevron(a).view);
         mods(a, g, p, again);
         Ui.add(p, Ui.section(a, a.getString(R.string.s2_saves)), 24);
         LinearLayout saves = Ui.add(p, Ui.panel(a), 8);
@@ -692,7 +694,7 @@ final class GameSettings {
     }
 
     /** A Ground foliage level's name for the player: the two the profiles use, else the profile's own label; null is the game's own */
-    private static String foliageLabel(MainActivity a, String level) {
+    static String foliageLabel(android.content.Context a, String level) {
         if (level == null) return a.getString(R.string.s2_foliage_game);
         if (level.equals("reduced")) return a.getString(R.string.s2_foliage_reduced);
         if (level.equals("lowest")) return a.getString(R.string.s2_foliage_lowest);
@@ -750,7 +752,7 @@ final class GameSettings {
                         boolean end = a.isFinishing() || a.isDestroyed();
                         if (!end) { try { wait.dismiss(); } catch (RuntimeException ignored) { /* its window is gone */ } }
                         if (code == 0) { if (foliageWanted(id, level)) { Prefs.foliage(a, id, level); modToast(a, a.getString(R.string.s2_foliage_made)); } }
-                        else if (code == SceneService.RUNNING) modToast(a, a.getString(R.string.s2_scene_running));
+                        else if (code == SceneService.RUNNING) modToast(a, a.getString(R.string.s2_foliage_making));
                         else {
                             String why = code == SceneService.BUSY ? a.getString(R.string.s2_scene_busy) : msg != null ? msg : a.getString(R.string.s2s_exit_code, code);
                             if (end) modToast(a, a.getString(R.string.s2_foliage_failed, why));
@@ -778,7 +780,7 @@ final class GameSettings {
         new Thread(() -> {
             String[] in = sceneInputs(g);
             boolean ok = files != null && in != null && SceneOverlay.current(files, g.titleId, scale, prof.sceneExpect(), in[0]);
-            if (!ok) UI.post(() -> row.value(a.getString(R.string.s2_scene_stale)));
+            if (!ok) UI.post(() -> row.value(a.getString(R.string.s2_scene_stale, Prefs.sceneLabel(prof, scale))));
         }, "nx-scene-check").start();
     }
 
@@ -804,9 +806,9 @@ final class GameSettings {
         File files = a.getExternalFilesDir(null);
         sceneWant(g.titleId, scale);
         // Back closes it (the :pack process could end without an answer: the first run there also unpacks the packer); the answer still turns 720p on and says so
-        AlertDialog wait = new AlertDialog.Builder(a).setMessage(R.string.s2_scene_making).setCancelable(true).create();
+        String id = g.titleId, expect = prof.sceneExpect(), label = Prefs.sceneLabel(prof, scale);
+        AlertDialog wait = new AlertDialog.Builder(a).setMessage(a.getString(R.string.s2_scene_making, label)).setCancelable(true).create();
         wait.show();
-        String id = g.titleId, expect = prof.sceneExpect();
         new Thread(() -> {
             String[] in = sceneInputs(g);
             boolean have = files != null && in != null && SceneOverlay.current(files, id, scale, expect, in[0]);
@@ -814,9 +816,9 @@ final class GameSettings {
                 boolean gone = a.isFinishing() || a.isDestroyed();
                 if (in == null || files == null || have) {
                     if (!gone) { try { wait.dismiss(); } catch (RuntimeException ignored) { /* its window is gone */ } }
-                    if (have) { if (sceneWanted(id, scale)) { Prefs.sceneScale(a, id, scale); modToast(a, a.getString(R.string.s2_scene_made)); } }
-                    else if (gone) modToast(a, a.getString(R.string.s2_scene_failed, a.getString(R.string.s2_scene_no_pack)));
-                    else a.error(a.getString(R.string.s2_scene_failed, a.getString(R.string.s2_scene_no_pack)));
+                    if (have) { if (sceneWanted(id, scale)) { Prefs.sceneScale(a, id, scale); modToast(a, a.getString(R.string.s2_scene_made, label)); } }
+                    else if (gone) modToast(a, a.getString(R.string.s2_scene_failed, label, a.getString(R.string.s2_scene_no_pack)));
+                    else a.error(a.getString(R.string.s2_scene_failed, label, a.getString(R.string.s2_scene_no_pack)));
                     if (!gone) a.gameSettingsChanged(g);
                     return;
                 }
@@ -827,14 +829,14 @@ final class GameSettings {
                         if (!end) { try { wait.dismiss(); } catch (RuntimeException ignored) { /* its window is gone */ } }
                         if (code == 0) {
                             // made, but turned on only when the player has not chosen otherwise meanwhile (the overlay stays: a later 720p takes it at once)
-                            if (sceneWanted(id, scale)) { Prefs.sceneScale(a, id, scale); modToast(a, a.getString(R.string.s2_scene_made)); }
+                            if (sceneWanted(id, scale)) { Prefs.sceneScale(a, id, scale); modToast(a, a.getString(R.string.s2_scene_made, label)); }
                         } else if (code == SceneService.RUNNING) {
                             // an earlier run (its wait dialog closed with Back) is still making it; its answer turns 720p on while 720p is still the choice
-                            modToast(a, a.getString(R.string.s2_scene_running));
+                            modToast(a, a.getString(R.string.s2_scene_running, label));
                         } else {
                             String why = code == SceneService.BUSY ? a.getString(R.string.s2_scene_busy) : msg != null ? msg : a.getString(R.string.s2s_exit_code, code);
-                            if (end) modToast(a, a.getString(R.string.s2_scene_failed, why));
-                            else a.error(a.getString(R.string.s2_scene_failed, why));
+                            if (end) modToast(a, a.getString(R.string.s2_scene_failed, label, why));
+                            else a.error(a.getString(R.string.s2_scene_failed, label, why));
                         }
                         if (!end) a.gameSettingsChanged(g);
                     }

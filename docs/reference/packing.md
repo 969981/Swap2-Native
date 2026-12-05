@@ -284,6 +284,14 @@
 - **Fix:** the links are made in internal app storage, `<files>/aoc/<title ID>` (`getFilesDir()`, `/data/user/0/<app>/files`), where symbolic links work; their targets stay where they are (the dump on shared storage, which the game's process already reads for its RomFS; `fd:<n>/<name>` for a `.nup` used where it is, which `aoc_dir` reads with `readlink`). The old external folder is removed. `Pack.makeAocLinks` makes them and returns a line for each link it cannot make; the run log has `[nxlaunch] DLC: <n> links in DM_AOC_DIR <dir> [<names>]` and a `[RED] [nxlaunch] DLC: cannot link …: <errno>` line for each failure. Test: `NupJvmTest` `aocLinkDir` (`test_nup.py`).
 - **Found on:** [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md#found-on-this-game): every one of 377 phone logs reported 0 add-on contents, and a player's report (Lenovo Legion Y700 Gen 5, Android 16, v0.2.0). Applies to every game.
 
+### The phone's preparation runs out of memory mappings or checkpoint memory in a large split
+
+- **Symptom:** (Android) Prepare fails part way through the shaders step on a game with a large split, with out-of-memory errors while the phone still has RAM, or at a checkpoint of the split's results.
+- **Cause:** Python's buffers came from Android's Scudo, which gives every large allocation a mapping of its own, so tens of thousands of live buffers can pass `vm.max_map_count`. The split also pickled a whole checkpoint (it can pass a gigabyte) into memory before writing it, and in the single-process mode held the results of 16 jobs before keeping them.
+- **Fix:** `android/ondevice/dm_pack.c` starts the embedded Python with mimalloc (`PyPreConfig.allocator`, builds with `WITH_MIMALLOC`; Banana Native `e4179508`, MIT); `shader_split.py` `ScanCache` streams a checkpoint into its file and removes a partial one, and keeps results one job at a time in process (Banana Native `d9a16904`). Test: `test_split_resume.py`. On a POCO F7 Ultra (2026-12-04) the embedded Python started with this build (the game file check passed over 4228 files); a whole preparation has not been run with it (open).
+- **Found on:** upstream Banana Native; one user's preparation failing at 18 % here may be this (GitHub #3, not confirmed). Applies to every game.
+
+
 ## Launcher metadata
 
 ### Prepare stays paused as "too hot" on a phone that is cool
@@ -307,3 +315,10 @@
 - **Fix:** 0.1.4-beta gates diagnostic extras behind a deliberate default-off setting in public builds, covering launch and onNewIntent, while preserving frontend requests. Never trust caller-supplied referrer/package extras as authorization.
 - **Check:** JVM tests cover all diagnostic extras, opt-in, frontend separation and mixed requests. [Release/device validation](../BUILD-0.1.4-beta-NATIVE-2026-11-09.md) records the on-device checks separately.
 - **Found on:** Swap2-Native's shared launcher, during the AnkaNative/Lichii comparison (`ANALISE-LICHII130-ANKANATIVE022-2026-11-09.md`, kept local).
+
+### The launcher dies with `OutOfMemoryError` while it checks a library of `.nup` games
+
+- **Symptom:** (Android) the launcher's main process crashes with `java.lang.OutOfMemoryError` in the thread `nx-pack-check` (`PackCheck$Mod.hash` → `Nup.read` → Zstandard), typically on the first start after an app update with several `.nup` games in the library; an allocation of about 100 MB fails with the 512 MB large heap.
+- **Cause:** each library card checks its pack on a thread of its own, and a `.nup`'s module is read whole into the Java heap (Ocarina of Time's main: 105 MB decompressed beside its compressed bytes), so a few at once pass the heap's limit.
+- **Fix:** `PackCheck.java`: one `.nup` module read at a time across threads (`Mod.NUP_READ`). Streaming the module from the `.nup` instead of reading it whole is open. With it the launcher stayed up after an update with the same library.
+- **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md) and the other `.nup` games of a test phone's library (POCO F7 Ultra, 2026-12-04); applies to every `.nup` game.

@@ -364,13 +364,15 @@ JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_fpsCapStatus(JNIEnv *
 
 // ---- The readiness check (Readiness.java): the Vulkan facts of the driver the game would run on (nxhost_vk_readiness), before the host starts. Of env (KEY=VALUE, the
 // game's environment as start would get it) only the driver loader's keys are set here (DM_VK_DRIVER, DM_VK_HOOKDIR, DM_QGL and the DM_TEMP its settings file goes in: the driver is
-// opened once per process, here), the last of each winning as in start; null when this host has no such entry point ----
+// opened once per process, here) and the driver's own (TU_, FD_, IR3_, MESA_: Mesa reads them once, at this first instance), the last of each winning as in start; null when
+// this host has no such entry point ----
 #pragma weak nxhost_vk_readiness
 JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_readiness(JNIEnv *env, jclass cls, jobjectArray envs) {
     (void)cls; if (!nxhost_vk_readiness) return NULL;
     for (jsize i = 0, n = envs ? (*env)->GetArrayLength(env, envs) : 0; i < n; i++) {
         char *kv = jstr(env, (jstring)(*env)->GetObjectArrayElement(env, envs, i)); char *eq = strchr(kv, '=');
-        if (eq && (!strncmp(kv, "DM_VK_DRIVER=", 13) || !strncmp(kv, "DM_VK_HOOKDIR=", 14) || !strncmp(kv, "DM_QGL=", 7) || !strncmp(kv, "DM_TEMP=", 8))) { *eq = 0; setenv(kv, eq + 1, 1); }
+        int mesa = !strncmp(kv, "TU_", 3) || !strncmp(kv, "FD_", 3) || !strncmp(kv, "IR3_", 4) || !strncmp(kv, "MESA_", 5);   // (Mesa reads its own keys once, at this first instance)
+        if (eq && (mesa || !strncmp(kv, "DM_VK_DRIVER=", 13) || !strncmp(kv, "DM_VK_HOOKDIR=", 14) || !strncmp(kv, "DM_QGL=", 7) || !strncmp(kv, "DM_TEMP=", 8))) { *eq = 0; setenv(kv, eq + 1, 1); }
         free(kv);
     }
     size_t cap = 16384; char *buf = calloc(1, cap);

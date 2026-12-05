@@ -497,13 +497,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // Upscaler (Game settings): FSR 1 in place of agl's NDSR networks, with the profile's input encoding (Profile.ndsrEnv); nothing for a game without them
             if (prof != null) env.addAll(prof.ndsrEnv(Prefs.ndsr(this, id)));
             // Scene resolution 720p (Game settings): the RomFS overlay made on the phone from the player's files, while it matches this pack (SceneOverlay)
-            String sceneNote = null;
+            String sceneNote = null, staleScene = null;   // the log's lines, and the first overlay not taken, by its choice's name (the toast)
+            boolean staleFoliage = false;
             List<String> overlays = new ArrayList<>();   // DM_ROMFS_OVERLAY's folders (they hold different files: the scene's Bootup pack, the foliage pack)
             String sceneScale = Prefs.sceneScale(this, id, prof);
             if (sceneScale != null) {
                 if (SceneOverlay.current(files, id, sceneScale, prof.sceneExpect(), pack.version)) overlays.add(SceneOverlay.dir(files, id).getPath());
-                else sceneNote = "[RED] [nxlaunch] Scene resolution " + Prefs.sceneLabel(prof, sceneScale) + ": the overlay " + SceneOverlay.dir(files, id) + " was not made for this pack (version "
-                        + pack.version + ", scale " + sceneScale + "): the game's own scene size this run; choosing it again in its Game settings makes it again";
+                else {
+                    staleScene = Prefs.sceneLabel(prof, sceneScale);
+                    sceneNote = "[RED] [nxlaunch] Scene resolution " + staleScene + ": the overlay " + SceneOverlay.dir(files, id) + " was not made for this pack (version "
+                            + pack.version + ", scale " + sceneScale + "): the game's own scene size this run; choosing it again in its Game settings makes it again";
+                }
             }
             // Ground foliage (Game settings): the level's RomFS overlay made on the phone from the player's files, while it matches this pack (FoliageOverlay)
             String foliage = Prefs.foliage(this, id, prof);
@@ -514,6 +518,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                     String n = "[RED] [nxlaunch] Ground foliage " + foliage + ": the overlay " + FoliageOverlay.dir(files, id, foliage) + " was not made for this pack (version " + pack.version
                             + "): the game's own foliage this run; choosing the level again in its Game settings makes it again";
                     sceneNote = sceneNote == null ? n : sceneNote + "\n" + n;
+                    if (staleScene == null) { staleFoliage = true; staleScene = GameSettings.foliageLabel(this, foliage); }
                 }
             }
             if (!overlays.isEmpty()) env.add("DM_ROMFS_OVERLAY=" + String.join(":", overlays));
@@ -587,7 +592,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             for (String n : aocProblems) Native.note(n);
             if (sceneNote != null) {
                 Native.note(sceneNote);
-                android.widget.Toast.makeText(this, getString(R.string.s2_scene_not_ready), android.widget.Toast.LENGTH_LONG).show();
+                android.widget.Toast.makeText(this, getString(staleFoliage ? R.string.s2_scene_stale : R.string.s2_scene_not_ready, staleScene), android.widget.Toast.LENGTH_LONG).show();
             }
             if (!refused.isEmpty()) {
                 String msg = "not taken: " + String.join(", ", refused) + ": the launcher sets the game's paths (DM_SAVE, DM_ROMFS, DM_TEMP, DM_ROOT, DM_AOC_DIR, HOME)"
@@ -905,6 +910,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     // ---- The host's side of the Activity: input devices, audio focus and route, motion, lifecycle ----
     private void hostSetup() {
+        if (resumedNow) GameKeepAlive.ensure(this, getIntent());   // likewise (onResume)
         inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(this, ui);
         for (int id : inputManager.getInputDeviceIds()) onInputDeviceAdded(id);
@@ -912,8 +918,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_UNKNOWN).build())
-                .setOnAudioFocusChangeListener(f -> Native.audioInterrupt(f == AudioManager.AUDIOFOCUS_LOSS || f == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-                        || f == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK), ui)
+                // LOSS_TRANSIENT_CAN_DUCK (a notification's sound) keeps the game playing: it used to count as an interruption, so each notification muted the game until its sound
+                // ended (about 2 s). The system does not duck an AAudio player itself ("not ducking player ... due to type:AAudio"), so the two sounds play together
+                .setOnAudioFocusChangeListener(f -> Native.audioInterrupt(f == AudioManager.AUDIOFOCUS_LOSS || f == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT), ui)
                 .build();
         // Granted at once calls no listener: an interruption the screen that went saw (a call while in the background) is over for this one
         if (audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) Native.audioInterrupt(false);
@@ -975,8 +982,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     @Override protected void onResume() {
         super.onResume();
         Ui.immersive(this);
+        resumedNow = true;   // also before the start: the readiness check can start the game after the first onResume (hostSetup then asks for the keep-alive)
         if (!started) return;
-        resumedNow = true;
+        GameKeepAlive.ensure(this, getIntent());   // while the screen shows (Android refuses it from the background); asked again at each return until it runs
         Native.lifecycle(3);
         Native.motionRotation(getDisplay().getRotation());
         if (!paused) Native.motionStart();   // paused: the sensors stay off (they would wake the host at their rate for a frozen game); unpause starts them

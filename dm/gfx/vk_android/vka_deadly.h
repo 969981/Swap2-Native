@@ -53,6 +53,24 @@ static inline int vkdl_parse(const char *ln, vkdl_rec *r) {
     return r->pre || r->fs;
 }
 
+// A kill from outside proves less than a crash: Android's low-memory killer ends the game for the whole system's memory, with whatever was compiling at that moment
+// (12 GB Mali phones on PanVK, GitHub issues #14 and #15: one kill after another put some twenty pipelines on the list, and the scene drew without them: white shapes, a black
+// screen). So the first such kill only notes the build ("kill <pre> <fs>"), and it is made again; a second one while it was being made again lists it. A build of those
+// shaders that ends well takes the note back ("ok <pre> <fs>"). A crash inside the build (the crash handler's records) lists it at once, as before
+#define VKDL_KILL "kill"
+#define VKDL_OK "ok"
+
+// A note's line read back: 1 with the record in *r
+static inline int vkdl_parse_note(const char *ln, const char *tag, vkdl_rec *r) {
+    size_t t = strlen(tag);
+    return !strncmp(ln, tag, t) && ln[t] == ' ' && vkdl_parse(ln + t + 1, r);
+}
+
+// The notes, a set of exact records: add (returns the new count; a record already there, or a full set, changes nothing)
+static inline int vkdl_noted(const vkdl_rec *n, int count, vkdl_rec r) { for (int i = 0; i < count; i++) if (n[i].pre == r.pre && n[i].fs == r.fs) return 1; return 0; }
+static inline int vkdl_note_add(vkdl_rec *n, int count, int cap, vkdl_rec r) { if ((r.pre || r.fs) && count < cap && !vkdl_noted(n, count, r)) n[count++] = r; return count; }
+static inline int vkdl_note_drop(vkdl_rec *n, int count, vkdl_rec r) { for (int i = 0; i < count; i++) if (n[i].pre == r.pre && n[i].fs == r.fs) { n[i] = n[--count]; break; } return count; }
+
 // The list's stamp: the shader library's id, the driver (vendor, device, version and pipeline cache UUID: a driver update changes them) and the host build (its commit,
 // DM_BUILD_COMMIT): a list made under another is dropped, so an update of any of them gives its pipelines another try
 static inline uint64_t vkdl_mix(uint64_t h, const void *p, size_t n) { const uint8_t *b = p; for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull; return h; }

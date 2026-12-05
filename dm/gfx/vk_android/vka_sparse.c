@@ -287,6 +287,7 @@ void vks_queue_locked(uint32_t *nw, VkSemaphore *ws, uint64_t *wv, VkPipelineSta
                                                                                   g_npi, g_npo, g_sig == pre ? "vkQueueBindSparse" : "the submission before it", r); }
             else {
                 g_sig = g_sval = n; g_nbatch++; g_nbinds += g_npi + g_npo;
+                vka_qtrace(QT_SPARSE, 0, pre, n, g_npi, g_npo, ni + no, 0, NULL);   // the GPU-wait trace (vka_worker.c): a batch near a GPU hang shows in its report
                 for (uint32_t i = 0; i < g_npi; i++) g_pi[i].s->last = n;
                 for (uint32_t i = 0; i < g_npo; i++) g_po[i].s->last = n;
                 for (uint32_t i = 0; i < g_nrel; i++) slot_give(g_rel[i], n);   // reused only by a later batch, which runs after this one

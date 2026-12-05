@@ -65,6 +65,10 @@ final class ExitNotice {
         return d.contains("lmk") || d.contains("low memory") || d.contains("lowmemory") || d.contains("oom");
     }
 
+    /** Android's importance (ApplicationExitInfo) of a game that was not on the screen: below visible, or a foreground service alone (125: the game left in the
+     *  background with GameKeepAlive; a game on the screen is 100) */
+    static boolean background(int importance) { return importance == 125 || importance > 200; }
+
     /**
      * The sentence for a run's end, or null when there is nothing to tell (the player stopped it, swiped it away, the app was updated, the game ended by itself).
      * reason / status / desc: the process's ApplicationExitInfo (reason NONE without one); background: Android's importance for it was below visible; logTail: the
