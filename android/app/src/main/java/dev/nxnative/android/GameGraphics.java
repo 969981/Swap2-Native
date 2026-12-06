@@ -15,10 +15,15 @@ import java.util.List;
 final class GameGraphics {
     private static final String MODE = "graphics_mode", SHARP = "graphics_sharp", ASYNC = "graphics_async", TIMING = "graphics_timing", MEMORY = "graphics_memory", MESH = "graphics_mesh", GATE = "graphics_gate",
             FOLIAGE = "graphics_foliage", EFFECT = "graphics_effect_";
-    private static final int[] MODES = {R.string.s2_up_original, R.string.s2_up_fsr1, R.string.s2_up_sgsr2, R.string.s2_up_fsr3};
+    private static final int[] MODES = {R.string.s2_up_original, R.string.s2_up_fsr1, R.string.s2_up_sgsr2, R.string.s2_up_fsr3, R.string.s2_up_s2nsr};
     private static final int[] SHARPS = {R.string.s2_gfx_off, R.string.s2_fsr_sharp_softer, R.string.s2_fsr_sharp_soft, R.string.s2_fsr_sharp_default, R.string.s2_fsr_sharp_max};
     private static String key(String key, String id) { return id == null ? key : Prefs.gameKey(key, id); }
+    /** The Upscaler's choice; S2NSR where it is not offered (S2nsr.available: no weights for the game, another phone) is FSR 1 */
     static String mode(Context c, String id) {
+        String m = keptMode(c, id);
+        return m.equals(S2nsr.MODE) && !S2nsr.available(c, id) ? "fsr" : m;
+    }
+    private static String keptMode(Context c, String id) {
         SharedPreferences p = Prefs.of(c);
         if (id != null && p.contains(key(MODE, id))) return GraphicsMode.VALUES[GraphicsMode.index(p.getString(key(MODE, id), "net"))];
         // Preserve the earlier explicit per-game upscaler choice before adopting a new global default.
@@ -133,8 +138,10 @@ final class GameGraphics {
     static void imageRows(Context c, String id, LinearLayout box, android.view.View level, Runnable again, boolean live) {
         Runnable changed = () -> { if (live) push(c, id); again.run(); };
         int m = GraphicsMode.index(mode(c, id));
+        // S2NSR is listed only for a game it is offered for (the last of MODES, so the others keep their indices)
+        int[] modes = S2nsr.available(c, id) ? MODES : Arrays.copyOf(MODES, MODES.length - 1);
         box.addView(new Ui.Setting(c, R.drawable.s2_ic_image, c.getString(R.string.s2_upscaler), v ->
-                choose(c, id, MODE, R.string.s2_upscaler, names(c, MODES), m,
+                choose(c, id, MODE, R.string.s2_upscaler, names(c, modes), m,
                     n -> Prefs.of(c).edit().putString(key(MODE, id), GraphicsMode.VALUES[n]).commit(), changed))
                 .value(c.getString(MODES[m]) + " · " + c.getString(R.string.s2_up_note)).chevron(c).view);
         if (level != null) box.addView(level);

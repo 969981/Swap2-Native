@@ -492,6 +492,31 @@ static void mesh_fragment(const dmsh_vk_entry *e, uint32_t *w, size_t *nb) {
         if (vka_spv_mesh_fragment(w, &nw)) *nb = nw * 4;
     }
 }
+// The library's raw global memory table searches made to start from the page map after the table (vka_gmpage.h; vka_draw.c gmem_map carries it while
+// DM_VK_GMEM_PAGE_KB is on). A module with no search is left as it is; one with a search not of the library's form too (said once)
+#include "vka_gmpage.h"
+int vka_gmem_page_shift(void); uint32_t vka_gmem_page_base(void);
+static void gm_page(uint64_t key, uint32_t **w, size_t *nb) {
+    int sh = vka_gmem_page_shift(); if (!sh) return;
+    size_t on = 0; int nl = 0; uint32_t *o = vka_gmpage_spv(*w, *nb / 4, vka_gmem_page_base(), sh, &on, &nl);
+    if (!o) { if (nl < 0) { static _Atomic int said; if (!atomic_exchange(&said, 1)) VRED("shader %016llx: a raw global memory table search not of the library's form: it searches without the page map", (unsigned long long)key); } return; }
+    static _Atomic int nm; static _Atomic long long nla; long long all = atomic_fetch_add(&nla, nl) + nl; int k = atomic_fetch_add(&nm, 1) + 1;
+    if (k == 1 || k % 256 == 0) VLOG("raw global memory: %d modules' table searches start from the page map (%lld searches; %016llx: %d)", k, all, (unsigned long long)key, nl);
+    free(*w); *w = o; *nb = on * 4;
+}
+// DM_VK_FSUM=0 (live: modules made from now on; default 1): a compute shader's float atomic adds to a subgroup-uniform word stay one compare-and-swap loop per
+// invocation, as before. With 1 the subgroup sums its values and one invocation makes the add (vka_fsum.h); needs the device's subgroup arithmetic in compute
+#include "vka_fsum.h"
+static void fsum(uint64_t key, int stage, uint32_t **w, size_t *nb) {
+    if (stage != DMSH_VK_STAGE_CS || !VKA_ENV("DM_VK_FSUM", 1)) return;
+    VkSubgroupFeatureFlags need = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    if ((V.subgroup_ops & need) != need || !(V.subgroup_stages & VK_SHADER_STAGE_COMPUTE_BIT)) return;
+    size_t on = 0; int nc = 0; uint32_t *o = vka_fsum_spv(*w, *nb / 4, &on, &nc);
+    if (!o) return;
+    static _Atomic int nm; static _Atomic long long nca; long long all = atomic_fetch_add(&nca, nc) + nc; int k = atomic_fetch_add(&nm, 1) + 1;
+    if (k <= 4 || k % 64 == 0) VLOG("float atomic adds summed across the subgroup first (DM_VK_FSUM): %d modules, %lld calls so far (%016llx: %d)", k, all, (unsigned long long)key, nc);
+    free(*w); *w = o; *nb = on * 4;
+}
 static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn) {
     size_t nb = 0; uint32_t *w = spv_override(key, m->variant, &nb);
     if (!w) w = vka_shlib_spirv(L, m, &nb, err, errn);
@@ -501,6 +526,8 @@ static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, con
     if (e->flags & DMSH_VK_F_SUBGROUP) { single_lane(key, stage, &w, &nb); shuffle_halves(key, stage, &w, &nb); quad_shuffle(key, stage, &w, &nb); }
     gs_fill(key, stage, &w, &nb);
     if (m->variant == DMSH_VK_MOD_MESH_COMPUTE) mesh_exact(key, &w, &nb);
+    gm_page(key, &w, &nb);
+    fsum(key, stage, &w, &nb);
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nb, .pCode = w};
     VkShaderModule mod = VK_NULL_HANDLE; VkResult r = lib_csm(&ci, &mod);
     free(w);

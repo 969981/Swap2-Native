@@ -167,6 +167,7 @@ uint64_t vka_worker_cpu_blocked(void);      // vka_worker.c: the highest fence C
 uint64_t vka_fence_next(void);                      // reserve the next fence value (submit thread)
 uint64_t vka_fence_last(void);                      // the last fence reserved (its submission may still be recording on another thread)
 uint64_t vka_fence_queued(void);                    // the last fence handed to the queue: the most a submission (the present's) may wait for without a wait-before-signal on its own queue
+void vka_rp_post_done(void (*fn)(uint64_t), uint64_t arg);   // the replay thread: fn(arg) once the GPU is done with the submission being replayed (vka_exec.c, the completion thread)
 // The replay (vka_exec.c), entered by the replay worker (vka_worker.c) or inline by the mtl_* calls of the submitting thread
 void vka_rp_sub_begin(void);
 void vka_mem_join_due(void);   // the replay thread at a submission's start: joins the parts of pools placed by parts that a range given to the GPU lies across (vka_mem.c)

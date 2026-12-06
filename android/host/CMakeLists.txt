@@ -98,6 +98,7 @@ function(nxhost_add tgt game)
     add_dependencies(${tgt} ${tgt}_seed)
   endif()
   target_include_directories(${tgt} PRIVATE ${GAME_INC} ${GFX}/nvn/include ${TP}/vulkan-headers/include ${TP}/libvpx ${TP}/libvpx/config ${TP}/stb_vorbis ${TP}/dav1d/include ${HOST})
+  # (S2NSR's NPU path, vka_npu.c, never includes or loads Qualcomm's QNN: the helper libs2nsr.so below does, in a process of its own)
   # DM_NUP_ZSTD: compressed files of a NUP container are decompressed with zstddec (dm/host/nup_image.h)
   target_compile_definitions(${tgt} PRIVATE _GNU_SOURCE DM_NUP_ZSTD $<$<BOOL:${NX_LSFG}>:NX_LSFG>)
   # As the Mac host (-O1 -g -Wall -Wno-unused-function). Hidden visibility: the assembly reaches C symbols with adrp, which a shared library allows only for symbols it binds itself
@@ -155,6 +156,19 @@ target_link_options(file_redirect_hook PRIVATE -Wl,-z,global)
 target_link_libraries(file_redirect_hook PRIVATE hook_impl)
 # libbinder_compat_hook.so: the API 36 Binder annotation Qualcomm's 891.x drivers import, for Android 15 and older; hook_impl.cpp loads it into the driver's namespace
 # for a custom driver on API < 36 only (adreno_binder_compat.c). Plain C, one export, so the global group it joins gains nothing else
+# S2NSR's NPU helper (android/s2nsr/s2nsr_helper.c): libs2nsr.so, loaded only in the app's :npu process (S2nsrService), the one program that opens Qualcomm's QNN runtime
+# (proprietary); the host talks to it over a socket (dm/gfx/vk_android/s2nsr_proto.h). Built only when QNN_SDK_ROOT (Gradle's -PnxQnn) names the SDK, for its headers
+if(NOT QNN_SDK_ROOT AND DEFINED ENV{QNN_SDK_ROOT})
+  set(QNN_SDK_ROOT "$ENV{QNN_SDK_ROOT}")
+endif()
+if(QNN_SDK_ROOT AND EXISTS "${QNN_SDK_ROOT}/include/QNN/QnnInterface.h")
+  add_library(s2nsr SHARED ${CMAKE_CURRENT_SOURCE_DIR}/../s2nsr/s2nsr_helper.c)
+  target_include_directories(s2nsr PRIVATE "${QNN_SDK_ROOT}/include/QNN" ${CMAKE_CURRENT_SOURCE_DIR}/../../dm/gfx/vk_android)
+  target_compile_options(s2nsr PRIVATE -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+  target_link_options(s2nsr PRIVATE -Wl,--no-undefined)
+  target_link_libraries(s2nsr PRIVATE log dl m)
+endif()
+
 add_library(binder_compat_hook SHARED ${CMAKE_CURRENT_SOURCE_DIR}/adreno_binder_compat.c)
 target_compile_options(binder_compat_hook PRIVATE -O2 -fvisibility=hidden)
 target_link_options(binder_compat_hook PRIVATE -Wl,-z,global)

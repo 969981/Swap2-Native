@@ -612,6 +612,14 @@ Games read this count as a position in their own command memory and size their h
 - **Found on:** [Tears of the Kingdom](../../dm/games/0100F2C0115B6000/README.md), reported in MacNativeGames commit `a166602` and ported through [PR #197](https://github.com/seedds/nxnative/pull/197). The missing-letter symptom has not been reproduced in nxnative; the tracker failures are reproduced locally by the regression tests.
 - **Check:** `t_dirty_race` covers the BUSY-page retry, stamp ordering, and a check between clock allocation and generation publication in both unprotect paths. The publication cases fail on main; the batched case also fails with the original PR applied.
 
+### Dirty-page tracker lookups walk every range
+
+- **Symptom:** none seen as such: with thousands of tracked ranges (Ocarina of Time places 3,800-4,100 pool segments in Hyrule Field) every write fault, every host pre-write and every texture's span lookup walked the whole range array, on the faulting thread and on the replay thread.
+- **Cause:** `nvn_dirty.c` kept its ranges in creation order and searched them linearly (`find_span`, `on_fault`, `prep_write`).
+- **Fix:** a range index sorted by start with a running maximum end (`dm/gfx/nvn/range_index.h`), so a lookup is a binary search for the first range that can hold an address and a walk while starts stay at or below it. Lookups from game and replay threads keep a thread-local index rebuilt when a range is added or removed (`g_rgen`). The fault handler takes no lock and allocates nothing: it reads a double-buffered index published under the slot mutex at the next protect (`fi_refresh`, a sequence number odd while it is built), only after a fault had to walk; when the index is stale or being built it walks as before. `DM_DIRTY_INDEX=0` (read once) walks the array as before. From DroidPlay Core `9f4abede` (MIT); our fault-run release (`fault_in`) and block protections unchanged.
+- **Found on:** DroidPlay Core; here on [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) (POCO F7 Ultra, 2026-12-05): the race tests pass on the phone; the frame is GPU-bound there, so the CPU saving was not measured.
+- **Check:** `t_dirty_slots` (3,000 ranges against the walk), `dm/tools/tests/test_range_index.py`.
+
 ### A retired pool remains read-only
 
 - **Symptom:** a host system call writing into storage after its NVN pool was finalized fails with `EFAULT`; a direct write can fault after the tracker stopped owning the page.

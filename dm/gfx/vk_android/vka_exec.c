@@ -37,7 +37,7 @@ static int g_chunk_draws = -1, g_nx; static uint64_t g_chunk_d0;   // chunk(): d
 static VkCommandPool g_pool;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
 VkCommandBuffer vka_rp_cb(void) { return g_cb; }
-typedef struct { int kind; uint32_t mode, v, type; uint64_t addr, q0, q1; uint32_t ord, fr; uint64_t k1, k2; uint32_t ent; } pop;   // kind 1 event, 2 counter report, 3 frame span, 4 counted samples-passed report, 5 occlusion queries given back unread (q0..q1: their sequence numbers), 6 a samples-passed report this frame does not count: the report address's last count again (DM_VK_OQ_REUSE)
+typedef struct { int kind; uint32_t mode, v, type; uint64_t addr, q0, q1; uint32_t ord, fr; uint64_t k1, k2; uint32_t ent; } pop;   // kind 1 event, 2 counter report, 3 frame span, 4 counted samples-passed report, 5 occlusion queries given back unread (q0..q1: their sequence numbers), 6 a samples-passed report this frame does not count: the report address's last count again (DM_VK_OQ_REUSE), 9 a callback (vka_rp_post_done: addr the function, q0 its argument)
 static pop *g_post; static int g_npost, g_postcap;
 static uint64_t g_frame, g_stat_ops, g_stat_draws, g_stat_skipped;
 static int g_origin_ll = 1, g_queue_origin_ll = 1, g_depth_zero;
@@ -647,6 +647,7 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
             memcpy((void *)(uintptr_t)ops[i].addr, rec, sizeof rec); continue;
         }
         if (ops[i].kind == 8) { atomic_store(&g_tk_post[(ops[i].q0 - 1) % NSLOT], now_ns()); continue; }   // this slot's completion processed now (tick_sample)
+        if (ops[i].kind == 9) { ((void (*)(uint64_t))(uintptr_t)ops[i].addr)(ops[i].q0); continue; }   // vka_rp_post_done
         if (ops[i].kind >= 4 && ops[i].kind <= 7) { oq_done(&ops[i], ticks, &oqb); continue; }   // a counted samples-passed report, queries given back (Occlusion queries)
         if (ops[i].kind == 1) { volatile uint32_t *v = (volatile uint32_t *)(uintptr_t)ops[i].addr; if (ops[i].mode == NVN_EVENT_SIGNAL_MODE_ADD) *v += ops[i].v; else *v = ops[i].v;
                                 vka_qtrace(QT_LAND, 0, vka_done(), 0, ops[i].mode, ops[i].v, *v, 0, v); }
@@ -1140,6 +1141,7 @@ static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     g_slot[(g_slot_i - 1) % NSLOT].fence = fence;
     if (vka_nan_on()) vka_nan_commit(fence);
     vka_scratch_retire(fence);
+    { void vka_gmem_retire(uint64_t fence); vka_gmem_retire(fence); }   // the raw memory tables this submission read (vka_draw.c gmem_map)
     if (r) {
         if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("submission");
         static _Atomic int nred; if (atomic_fetch_add(&nred, 1) < 8) VRED("submission %llu: %d (its effects run without the GPU)", (unsigned long long)fence, r);
@@ -1920,6 +1922,8 @@ void vka_rp_gate(uint64_t g, VkEvent ev) {
         vka_crumb(g_cb, CR_GATE, g);   // DM_VK_CRUMBS: the GPU got past the gate's semaphore and its event
     }
 }
+// The replay thread: fn(arg) on the completion thread once the GPU is done with the submission being replayed (its fence, taken at its commit; in submission order)
+void vka_rp_post_done(void (*fn)(uint64_t), uint64_t arg) { post((pop){.kind = 9, .addr = (uint64_t)(uintptr_t)fn, .q0 = arg}); }
 static void crumb_fence(uint64_t fence) { if (g_crumb_begin && fence) { g_crumb[g_crumb_begin % CRUMB_N].fence = fence; g_crumb_begin = 0; } }
 void vka_rp_exec(const uint8_t *handle, uint64_t fence) { crumb_fence(fence); if (fence) g_cur_fence = fence; if (handle) { g_pk = NULL; g_nxret = 0; exec(handle, 0); } }
 // The worker's replay of one handle of a submission: 1 when it stopped at a wait that does not hold yet (out: where it goes on)

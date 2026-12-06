@@ -159,13 +159,17 @@ int vka_dlss_ready(void) { return dl_ready(); }
 // jitter jx, jy (input texels), sharp the RCAS strength, rst0 a reset asked for. Writes the scene colour (tonemapped) into D.e; 0 = a work image failed
 static int gsr2_core(VkCommandBuffer cb, VkImageView cv, VkImageView dv, VkImageView mv, int sx, int sy, int iw, int ih, int ow, int oh, const float mvsc[2], float jx, float jy,
                      float jsx, float jsy, float sharp, int rst0, int user) {
-    int f = 0, g;
+    // A dynamic resolution keeps the history: this frame's render-size buffers (mda[m], luma[m]) take the new size, the previous frame's (m ^ 1) keep theirs, and the
+    // activation pass reads them at PrevUV in their own texels (gsr2_activate.comp prevSize); only the output-size history (h) or a previous frame never written starts
+    // it again (fr: the activation alone, without the history's depth clip for one frame)
+    int f = 0, fr = 0, g, m = D.m ^ 1;
     if (!(g = wimg_get(cb, &D.ycc, iw, ih)) || !(g = wimg_get(cb, &D.mdc, iw, ih))) return 0;
-    for (int k = 0; k < 2; k++) {
-        if (!(g = wimg_get(cb, &D.mda[k], iw, ih))) return 0; f |= g == 2;
-        if (!(g = wimg_get(cb, &D.luma[k], iw, ih))) return 0; f |= g == 2;
-        if (!(g = wimg_get(cb, &D.h[k], ow, oh))) return 0; f |= g == 2;
+    if (!(g = wimg_get(cb, &D.mda[m], iw, ih)) || !(g = wimg_get(cb, &D.luma[m], iw, ih))) return 0;
+    if (!D.mda[m ^ 1].img || !D.luma[m ^ 1].img || D.mda[m ^ 1].w != D.luma[m ^ 1].w || D.mda[m ^ 1].h != D.luma[m ^ 1].h) {
+        if (!(g = wimg_get(cb, &D.mda[m ^ 1], iw, ih)) || !(g = wimg_get(cb, &D.luma[m ^ 1], iw, ih))) return 0;
+        fr = 1;
     }
+    for (int k = 0; k < 2; k++) { if (!(g = wimg_get(cb, &D.h[k], ow, oh))) return 0; f |= g == 2; }
     if (!wimg_get(cb, &D.e, ow, oh) || !wimg_get(cb, &D.r, ow, oh)) return 0;
     if (D.lmode != 3 || D.luser != user) f = 1;   // a switch back into GSR2, or another caller, starts the history again
     vka_barrier(cb);
@@ -184,9 +188,8 @@ static int gsr2_core(VkCommandBuffer cb, VkImageView cv, VkImageView dv, VkImage
              T.name, cl, T.motw, T.boxmotw, T.bsmov, T.hscale, T.boxtol3, T.mlo, T.mhi, T.hcr, T.sfcap, T.vrej, T.vlo, T.vk, T.mvnear, sharp * 100, sg, jsx, jsy, kfov, minlerp, hmin); }
     float mvs[2] = {(mvsc[0] ? mvsc[0] : 1.0f) / (float)iw * sg, (mvsc[1] ? mvsc[1] : 1.0f) / (float)ih * sg};
     float rst = (rst0 || f) ? 1.0f : 0.0f;
-    struct { float rs[2], rr[2], mvs[2], kfov, reset; int32_t cbase[2]; float vrej, vlo, vk, pad[19]; } pc3 = {{(float)iw, (float)ih}, {1.0f / iw, 1.0f / ih}, {mvs[0], mvs[1]}, kfov, rst, {sx, sy},
-        T.vrej, T.vlo, T.vk, {0}};
-    int m = D.m ^ 1;
+    struct { float rs[2], rr[2], mvs[2], kfov, reset; int32_t cbase[2]; float vrej, vlo, vk, pad0, psize[2], pad[16]; } pc3 = {{(float)iw, (float)ih}, {1.0f / iw, 1.0f / ih}, {mvs[0], mvs[1]}, kfov,
+        rst || fr ? 1.0f : 0.0f, {sx, sy}, T.vrej, T.vlo, T.vk, 0, {(float)D.mda[m ^ 1].w, (float)D.mda[m ^ 1].h}, {0}};
     { VkImageView in[4] = {dv, cv, mv, dv}; VkSampler sm[4] = {D.ns, D.ns, D.ns, D.ns}; dpass(cb, P_GCONV, in, sm, D.ycc.view, D.mda[m].view, &pc3, iw, ih); }
     { VkImageView in[4] = {D.luma[m ^ 1].view, D.mda[m].view, D.ycc.view, D.mda[m ^ 1].view}; VkSampler sm[4] = {D.ns, D.ns, D.ns, D.ns}; dpass(cb, P_GACT, in, sm, D.mdc.view, D.luma[m].view, &pc3, iw, ih); }
     D.m = m;
@@ -215,12 +218,13 @@ static void finish(VkCommandBuffer cb, float sharp, int enc, VkImageView av, flo
 }
 static float sharpness(void) { float s = VKA_ENVF("DM_VK_DLSS_SHARP", 15); s = s < 0 ? 0 : s > 100 ? 100 : s; return s / 100; }
 
-int vka_dlss_gsr2_views(VkCommandBuffer cb, int user, VkImageView cv, VkImageView dv, VkImageView mv, int iw, int ih, int reset, vka_img *d, uint32_t dl, int enc, int dx, int dy, int ow, int oh) {
+int vka_dlss_gsr2_views(VkCommandBuffer cb, int user, VkImageView cv, VkImageView dv, VkImageView mv, int iw, int ih, int reset, vka_img *d, uint32_t dl, int enc, int dx, int dy, int ow, int oh,
+                        float jx, float jy, float sharp) {
     if (!cv || !dv || !mv || iw <= 0 || ih <= 0 || !dl_ready() || d->f.kind || !blit_dst_ok(d)) return 0;
     const float one[2] = {1, 1};
-    float sharp = sharpness();
-    if (!gsr2_core(cb, cv, dv, mv, 0, 0, iw, ih, ow, oh, one, 0, 0, 1, 1, sharp, reset, user)) return 0;
-    finish(cb, sharp, enc, cv, 0, 0, iw, ih, (uint32_t)iw, (uint32_t)ih, d, dl, dx, dy, ow, oh);   // (the alpha of cv: vka_ndsr.c's colour image is iw x ih)
+    sharp = sharp < 0 ? sharpness() : sharp > 1 ? 1 : sharp;
+    if (!gsr2_core(cb, cv, dv, mv, 0, 0, iw, ih, ow, oh, one, jx, jy, 1, 1, sharp, reset, user)) return 0;
+    finish(cb, sharp, enc, cv, jx, jy, iw, ih, (uint32_t)iw, (uint32_t)ih, d, dl, dx, dy, ow, oh);   // (the alpha of cv: vka_ndsr.c's colour image is iw x ih)
     D.lmode = 3; D.luser = user; D.n++;
     return 1;
 }

@@ -29,7 +29,7 @@ class BinderCompatWiring(unittest.TestCase):
         cmake = CMAKE.read_text(encoding='utf-8')
         self.assertIn('add_library(binder_compat_hook SHARED ${CMAKE_CURRENT_SOURCE_DIR}/adreno_binder_compat.c)', cmake)
         self.assertIn('target_link_options(binder_compat_hook PRIVATE -Wl,-z,global)', cmake)
-        self.assertRegex(GRADLE.read_text(encoding='utf-8'), r"targets [^\n]*'binder_compat_hook'")
+        self.assertRegex(GRADLE.read_text(encoding='utf-8'), r"targets[ (][^\n]*'binder_compat_hook'")   # (targets(*([...] + the optional ones)))
 
 
 @unittest.skipUnless(shutil.which('clang'), 'no clang')

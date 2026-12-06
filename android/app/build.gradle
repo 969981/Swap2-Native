@@ -45,6 +45,15 @@ def dirty = gitOut(['status', '--porcelain', '--untracked-files=no']) ? '+dirty'
 def buildTime = new Date().format('yyyy-MM-dd HH:mm')
 // Lossless Scaling frame generation (GPL-3.0-or-later, dm/gfx/vk_android/lsfg): in by default, which makes the APK GPL-3.0-or-later; -PnxLsfg=false builds without it (the packer's libdmsh_xlate.so is GPL-3.0-or-later too: android/NOTICE.md)
 def nxLsfg = providers.gradleProperty('nxLsfg').getOrElse('true') != 'false'
+// Qualcomm's QNN SDK (AI Engine Direct): its headers build S2NSR's NPU helper (android/s2nsr/s2nsr_helper.c; DM_VK_NDSR=s2nsr); -PnxQnn=<SDK root> or the environment's
+// QNN_SDK_ROOT. With it the APK has S2NSR's NPU helper, libs2nsr.so (android/s2nsr: the only code that opens QNN, in the app's :npu process, S2nsrService; the host,
+// GPL with LSFG, never loads QNN and talks to the helper over a socket), and the SDK's runtime in assets/qnn/ (nxQnnAssets: libQnnHtp.so, the on-phone network compiler
+// libQnnHtpPrepare.so, and each supported Hexagon's stub and skeleton; the AI Stack License allows them in object code inside an application), which S2nsr unpacks
+// into the cache folder the helper loads them from. Without it S2NSR is never offered
+def nxQnn = providers.gradleProperty('nxQnn').orElse(providers.environmentVariable('QNN_SDK_ROOT')).getOrElse('')
+// S2NSR's trained weights (ndsr-<title ID>.ndsw, dm/gfx/vk_android/fsr/ndsr_npu_train.py): -PnxS2nsr=<folder> (or NX_S2NSR) puts that folder's into assets/s2nsr/ (with nxQnn
+// only). They are trained on a game's own frames, so they are never in this repository: the folder lives beside the game data
+def nxS2nsr = providers.gradleProperty('nxS2nsr').orElse(providers.environmentVariable('NX_S2NSR')).getOrElse('')
 // Where the launcher downloads profiles and shader delta manifests (ProfileFetch, android/PROFILES.md): the data-only "profiles" branch of the public repository,
 // raw files over https; -PnxProfileUrl= (empty) turns the download off (the APK's copies alone)
 def nxProfileUrl = providers.gradleProperty('nxProfileUrl').getOrElse('https://raw.githubusercontent.com/mamcjr/Swap2-Native/profiles/')
@@ -162,6 +171,7 @@ android {
         buildConfigField 'String', 'NX_DIRTY', "\"${commit ? dirty : ''}\""
         buildConfigField 'String', 'NX_BUILD_TIME', "\"$buildTime\""
         buildConfigField 'boolean', 'NX_LSFG', "$nxLsfg"
+        buildConfigField 'boolean', 'NX_QNN', "${nxQnn ? true : false}"   // S2NSR's QNN runtime is in assets/qnn/ (nxQnnAssets)
         // The play app and the release behave alike (saves/<id>, the user's build tag, no test switches); every other app is a test app
         buildConfigField 'boolean', 'NX_PLAY', "${nxPlay || nxLive}"
         // The shader library the host loads: <pack>/shaders/v-<DMSH_VK_CHAIN>/dmsh_vk.lib (vka_shader.c); the launcher checks a pack has it before starting the game
@@ -176,9 +186,9 @@ android {
         buildConfigField 'String', 'NX_REWRITER', "\"$nxRewriter\""
         externalNativeBuild {
             cmake {
-                arguments '-DNX_RUNTIME_PROFILE=ON', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON', "-DNX_LSFG=${nxLsfg ? 'ON' : 'OFF'}"
+                arguments '-DNX_RUNTIME_PROFILE=ON', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON', "-DNX_LSFG=${nxLsfg ? 'ON' : 'OFF'}", "-DQNN_SDK_ROOT=${nxQnn}"
                 // one host and its shim for every game (the profile comes with the pack), then the custom GPU drivers' loader and hooks (DM_VK_DRIVER)
-                targets 'nxhost', 'nxlaunch', 'nxadreno', 'hook_impl', 'main_hook', 'file_redirect_hook', 'binder_compat_hook'
+                targets(*(['nxhost', 'nxlaunch', 'nxadreno', 'hook_impl', 'main_hook', 'file_redirect_hook', 'binder_compat_hook'] + (nxQnn ? ['s2nsr'] : [])))   // (s2nsr: S2NSR's NPU helper, with -PnxQnn)
             }
         }
     }
@@ -276,6 +286,35 @@ def nxFontAssets = tasks.register('nxFontAssets', Sync) {
 }
 android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxfonts/assets'))
 tasks.named('preBuild') { dependsOn nxFontAssets }
+
+// S2NSR's QNN runtime (the NPU upscaler, vka_npu.c; S2nsr.java): copied from the SDK named by nxQnn into assets/qnn/, with the SDK's licence. Hexagon v73 (8 Gen 2),
+// v75 (8 Gen 3), v79 (8 Elite) and v81 (8 Elite Gen 5); S2nsr.HEXAGON names the SoCs. Nothing without nxQnn
+if (nxQnn) {
+    def qnnHex = ['73', '75', '79', '81']
+    def nxQnnAssets = tasks.register('nxQnnAssets', Sync) {
+        from(new File(nxQnn, 'lib/aarch64-android')) { include 'libQnnHtp.so', 'libQnnHtpPrepare.so'; qnnHex.each { v -> include "libQnnHtpV${v}Stub.so" } }
+        qnnHex.each { v -> from(new File(nxQnn, "lib/hexagon-v${v}/unsigned")) { include "libQnnHtpV${v}Skel.so" } }
+        from(nxQnn) { include 'LICENSE.pdf'; rename { 'QNN-LICENSE.pdf' } }
+        rename { n -> n.endsWith('.so') ? n + '.qnn' : n }   // (AGP stores .so assets uncompressed: 120 MB; as .so.qnn they are deflated to about 50)
+        into layout.buildDirectory.dir('generated/nxqnn/assets/qnn')
+        doLast {
+            def missing = (['libQnnHtp.so', 'libQnnHtpPrepare.so'] + qnnHex.collectMany { v -> ["libQnnHtpV${v}Stub.so", "libQnnHtpV${v}Skel.so"] })
+                .findAll { !new File(destinationDir, it + '.qnn').exists() }
+            if (missing) throw new GradleException("nxQnn=$nxQnn lacks ${missing.join(', ')} (lib/aarch64-android, lib/hexagon-v*/unsigned)")
+        }
+    }
+    android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxqnn/assets'))
+    tasks.named('preBuild') { dependsOn nxQnnAssets }
+    if (nxS2nsr) {
+        def nxS2nsrAssets = tasks.register('nxS2nsrAssets', Sync) {
+            from(nxS2nsr) { include 'ndsr-*.ndsw' }
+            into layout.buildDirectory.dir('generated/nxs2nsr/assets/s2nsr')
+            doLast { if (!destinationDir.list()) throw new GradleException("nxS2nsr=$nxS2nsr has no ndsr-<title ID>.ndsw") }
+        }
+        android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/nxs2nsr/assets'))
+        tasks.named('preBuild') { dependsOn nxS2nsrAssets }
+    }
+}
 
 // ./gradlew apk → out/swap2-native-test.apk (-PnxPlay=true: swap2-native.apk; -PnxApp=<suffix>: swap2-native-<suffix>.apk; -PnxLive=true: swap2-native-<version>.apk)
 tasks.register('apk', Copy) {

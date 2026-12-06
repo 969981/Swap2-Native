@@ -7,7 +7,7 @@ public final class GraphicsModeJvmTest {
     private static void check(boolean b, String what) { if (!b) throw new AssertionError(what); }
     public static void main(String[] args) {
         String[][] want = {   // choice, DM_VK_NDSR, DM_VK_FSR, DM_VK_DLSS
-            {"net", "net", "0", "3"}, {"fsr", "fsr", "1", "2"}, {"gsr2", "gsr2", "1", "3"}, {"fsr3", "fsr", "1", "4"}};
+            {"net", "net", "0", "3"}, {"fsr", "fsr", "1", "2"}, {"gsr2", "gsr2", "1", "3"}, {"fsr3", "fsr", "1", "4"}, {"s2nsr", "s2nsr", "1", "3"}};
         for (String[] w : want) {
             List<String> lines = Arrays.asList(GraphicsMode.lines(w[0], .25f));
             check(lines.contains("DM_VK_NDSR=" + w[1]), w[0] + ": NDSR");
@@ -20,6 +20,6 @@ public final class GraphicsModeJvmTest {
         check(off.contains("DM_VK_FSR_SHARP=-1.0") && off.contains("DM_VK_DLSS_SHARP=0") && off.contains("DM_VK_FSR3_SHARP=0.0"), "sharpness off everywhere");
         for (String old : new String[] {"nearest", "bilinear", "unknown"}) check(Arrays.asList(GraphicsMode.lines(old, .25f)).contains("DM_VK_NDSR=net"), old + ": Original");
         check(GraphicsMode.sharpIndex(.3f) == 3 && GraphicsMode.sharpIndex(-5f) == 0, "nearest sharpness step");
-        System.out.println("ok: the four upscalers' host lines, sharpness steps, earlier choices read as Original");
+        System.out.println("ok: the five upscalers' host lines, sharpness steps, earlier choices read as Original");
     }
 }

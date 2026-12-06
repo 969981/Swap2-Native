@@ -832,7 +832,7 @@
     <string name="s2_sec_frames">Frames</string>
     <string name="s2_sec_scene">Scène</string>
     <string name="s2_up_original">Origineel (die van het spel)</string>
-    <string name="s2_up_note">FSR 1 is het lichtst. SGSR 2 en FSR 3.1 herstellen details uit eerdere frames in games met DLSS (SGSR 2 ook in Ocarina of Time); elders werken ze als FSR 1. Direct toegepast.</string>
+    <string name="s2_up_note">FSR 1 is het lichtst. SGSR 2 en FSR 3.1 herstellen details uit eerdere frames in games met DLSS (SGSR 2 ook in Ocarina of Time); elders werken ze als FSR 1. Direct toegepast. S2NSR draait ons netwerk op de Snapdragon-NPU, dicht bij dat van de game voor de kosten van FSR 1; alleen bij games met getrainde gewichten.</string>
     <string name="s2_up_level">Upscalerniveau</string>
     <string name="s2_up_quality">Kwaliteit (1080p)</string>
     <string name="s2_up_balanced">Gebalanceerd (720p)</string>

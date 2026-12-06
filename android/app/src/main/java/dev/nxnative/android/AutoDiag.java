@@ -366,6 +366,8 @@ final class AutoDiag {
         o.append("device ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(", SoC ").append(Build.SOC_MANUFACTURER).append(' ').append(Build.SOC_MODEL)
                 .append(", Android ").append(Build.VERSION.RELEASE).append(" (SDK ").append(Build.VERSION.SDK_INT).append("), RAM ").append(mi.totalMem >> 20).append(" MiB (")
                 .append(mi.availMem >> 20).append(" MiB available now)\n");
+        String s2 = S2nsr.missing(a, id);   // S2NSR, the Upscaler on the NPU: offered for this game, or why not
+        o.append("S2NSR: ").append(s2 == null ? "offered (Hexagon v" + S2nsr.hexagon() + ", weights: " + S2nsr.weights(a, id) + ")" : "not offered: " + s2).append('\n');
         // The system's side of the GPU: the same chip and the same driver from the app's files run the game on one phone and not on another, so what the
         // phone itself brings (its build, its kernel, the chip's revision as the kernel's driver names it) belongs in the report
         String gpu;

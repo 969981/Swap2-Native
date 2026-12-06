@@ -525,6 +525,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             Lsfg.env(this, env);   // frame generation: the user's Lossless.dll and the settings
             Fsr.env(this, env);   // FSR 1 upscaling (the in-game panel)
             GameGraphics.env(this, id, env);   // per-title choices, before the player's environment overrides
+            S2nsr.env(this, id, env);   // S2NSR (the Upscaler on the NPU): QNN's runtime unpacked and the game's weights, where it is offered for this game (S2nsr.available)
             GameGraphics.foliageEnv(this, id, prof, env);   // Foliage (Advanced graphics): the profile's grass and plant programs and the chosen level (nothing without them)
             GameGraphics.effectsEnv(this, id, prof, env);   // the effects turned off in Advanced graphics (Fog): their programs left out (nothing without graphics_off rows)
             String lang = Prefs.gameLangCode(Prefs.gameLang(this, id));   // Game language (Game settings): the system language the host gives the game, else its default (US English)

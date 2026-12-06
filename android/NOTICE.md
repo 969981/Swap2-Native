@@ -35,6 +35,15 @@ headers (MIT, [dm/third_party/fidelityfx-fsr1](../dm/third_party/fidelityfx-fsr1
 Super Resolution 3.1's upscaler passes from the FidelityFX SDK 1.1.4, compiled to SPIR-V (`dm/gfx/vk_android/fsr3/*.h`): Copyright (c) Advanced Micro Devices, Inc., under the MIT
 license in [dm/third_party/fidelityfx-fsr3](../dm/third_party/fidelityfx-fsr3/LICENSE.txt).
 
+**Qualcomm AI Engine Direct (QNN) runtime**, for S2NSR (the Upscaler on the Snapdragon NPU, `dm/gfx/vk_android/vka_npu.c`): an APK built with `-PnxQnn` carries
+`libQnnHtp.so`, `libQnnHtpPrepare.so` and the Hexagon v73 / v75 / v79 / v81 stubs and skeletons of the Qualcomm AI Runtime SDK 2.47 in `assets/qnn/`, unmodified, in object
+code, with the SDK's licence (`assets/qnn/QNN-LICENSE.pdf`): Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries, proprietary, distributed as incorporated in this
+application under the Qualcomm AI Stack License; they may not be passed on apart from it. They are not in this repository. An APK built without `-PnxQnn` has none.
+They are loaded only by S2NSR's NPU helper, `libs2nsr.so` (`android/s2nsr`, MIT, this repository's own code), which runs in a process of its own (`S2nsrService`, the app's
+`:npu` process). The host `libnxhost.so` (GPL-3.0-or-later with LSFG, above) never loads them: it is a separate program that exchanges messages and buffer descriptors
+with the helper over a Unix socket (`dm/gfx/vk_android/s2nsr_proto.h`), so the GPL work and the proprietary runtime are not combined.
+The APK's S2NSR weights (`assets/s2nsr/`, with `-PnxS2nsr`) are networks this project trained; they are not in this repository either.
+
 Some fixes follow other projects' findings without copying their code: [kartnative](https://github.com/pahorema/kartnative) by pahorema (MIT) for
 GPU-written sparse textures (`dm/gfx/vk_android/vka_tex.c`) and the per-primitive header of mesh programs (`dm/gfx/tools/shader_split.py`), and
 [switch2mac](https://github.com/azmasm/switch2mac) by azmasm (MIT outside `nx2_lower`) for the SPIR-V mesh entry points marked in the translator. Thanks to them.

@@ -837,7 +837,7 @@
     <string name="s2_sec_frames">Quadros</string>
     <string name="s2_sec_scene">Cena</string>
     <string name="s2_up_original">Original (o do jogo)</string>
-    <string name="s2_up_note">O FSR 1 é o mais leve. O SGSR 2 e o FSR 3.1 reconstroem detalhes a partir dos quadros anteriores nos jogos com DLSS (o SGSR 2 também no Ocarina of Time); nos outros funcionam como o FSR 1. Aplica na hora.</string>
+    <string name="s2_up_note">O FSR 1 é o mais leve. O SGSR 2 e o FSR 3.1 reconstroem detalhes a partir dos quadros anteriores nos jogos com DLSS (o SGSR 2 também no Ocarina of Time); nos outros funcionam como o FSR 1. Aplica na hora. O S2NSR roda a nossa rede na NPU do Snapdragon, perto da rede do jogo pelo custo do FSR 1; só aparece nos jogos com pesos treinados.</string>
     <string name="s2_up_level">Nível do upscaler</string>
     <string name="s2_up_quality">Qualidade (1080p)</string>
     <string name="s2_up_balanced">Balanceado (720p)</string>

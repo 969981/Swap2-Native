@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The SPIR-V headers of the temporal upscalers, checked against their shaders:
 - ../vka_ndsr_tsr_spv.h (written by this script): fsr/ndsr_tsr.comp and fsr/ndsr_noop.comp, the temporal path in agl's NDSR slot (vka_ndsr.c, DM_VK_NDSR=gsr2);
-- ../gsr2/vka_gsr2_spv.h and ../vka_dlss_fsr.h (Banana Native's, eden/v0.3.45, committed as they came): gsr2/gsr2_{convert,activate,upscale}.comp and
+- ../gsr2/vka_gsr2_spv.h and ../vka_dlss_fsr.h (Banana Native's, eden/v0.3.45, committed as they came; gsr2_activate.comp's array since remade by hand for its prevSize): gsr2/gsr2_{convert,activate,upscale}.comp and
   fsr/dlss_{prep,easu,rcas,copy}.comp, NVN2's DLSS stand-in (vka_dlss.c). Their words are compared (the headers keep upstream's layout).
 Each is compiled with glslc -O --target-env=vulkan1.1 (the NDK's r28 and r30 give the same words) and checked with spirv-val --target-env vulkan1.1.
 Needs glslc and spirv-val: on PATH, or the NDK's shader-tools (ANDROID_NDK_HOME, or ~/android-ndk-*). --check: write nothing, exit 1 when a header differs

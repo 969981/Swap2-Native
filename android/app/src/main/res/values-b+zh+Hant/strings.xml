@@ -827,7 +827,7 @@
     <string name="s2_sec_frames">影格</string>
     <string name="s2_sec_scene">場景</string>
     <string name="s2_up_original">原始(遊戲本身)</string>
-    <string name="s2_up_note">FSR 1 最省資源。SGSR 2 與 FSR 3.1 在使用 DLSS 的遊戲中依先前的影格重建細節(SGSR 2 也適用於 Ocarina of Time);在其他遊戲中以 FSR 1 方式運作。立即生效。</string>
+    <string name="s2_up_note">FSR 1 最省資源。SGSR 2 與 FSR 3.1 在使用 DLSS 的遊戲中依先前的影格重建細節(SGSR 2 也適用於 Ocarina of Time);在其他遊戲中以 FSR 1 方式運作。立即生效。S2NSR 在 Snapdragon NPU 上執行我們的網路，以 FSR 1 的負擔接近遊戲原本網路的畫質；僅在有訓練權重的遊戲中顯示。</string>
     <string name="s2_up_level">放大等級</string>
     <string name="s2_up_quality">畫質(1080p)</string>
     <string name="s2_up_balanced">平衡(720p)</string>

@@ -25,6 +25,9 @@
         android:allowNativeHeapPointerTagging="false"
         android:largeHeap="true"
         android:hasFragileUserData="true">
+        <!-- S2NSR, the Upscaler on the NPU (S2nsrService, android/s2nsr): QNN's stub reaches the Hexagon DSP through the vendor's libcdsprpc.so, which an app targeting
+             Android 12 or later may load only when it names it here; not required, so phones without it install as before -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <activity
             android:name=".MainActivity"
             android:theme="@style/Theme.Banana"
@@ -87,6 +90,12 @@
             android:theme="@style/Theme.Swap2.Game"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
         <!-- GameKeepAlive: in the game's process, so the process it keeps is the game's -->
+        <!-- S2NSR's NPU helper (libs2nsr.so, the only code that opens Qualcomm's QNN runtime) in a process of its own; the game's process binds it (S2nsr.env) and its
+             host talks to it over a Unix socket (dm/gfx/vk_android/s2nsr_proto.h) -->
+        <service
+            android:name=".S2nsrService"
+            android:exported="false"
+            android:process=":npu" />
         <service
             android:name=".GameKeepAlive"
             android:exported="false"
