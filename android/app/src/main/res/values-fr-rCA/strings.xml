@@ -837,7 +837,7 @@
     <string name="s2_sec_frames">Images par seconde</string>
     <string name="s2_sec_scene">Scène</string>
     <string name="s2_up_original">Originale (celle du jeu)</string>
-    <string name="s2_up_note">FSR 1 est le plus léger. SGSR 2 et FSR 3.1 reconstruisent les détails à partir des images précédentes dans les jeux avec DLSS (SGSR 2 aussi dans Ocarina of Time) ; ailleurs, ils agissent comme FSR 1. S’applique aussitôt.</string>
+    <string name="s2_up_note">FSR 1 est le plus léger. SGSR 2 et FSR 3.1 reconstruisent les détails à partir des images précédentes dans les jeux avec DLSS (SGSR 2 aussi dans Ocarina of Time) ; ailleurs, ils agissent comme FSR 1. S’applique aussitôt. S2NSR exécute notre réseau sur le NPU Snapdragon, proche de celui du jeu pour le coût de FSR 1 ; proposé seulement pour les jeux avec des poids entraînés.</string>
     <string name="s2_up_level">Niveau de mise à l\'échelle</string>
     <string name="s2_up_quality">Qualité (1080p)</string>
     <string name="s2_up_balanced">Équilibré (720p)</string>

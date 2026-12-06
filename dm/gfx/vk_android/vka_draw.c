@@ -204,6 +204,9 @@ static struct {
     int dnone;                                           // its depth attachment ends with storeOp NONE ("Depth the pass only reads"): a draw that writes depth, or a depth clear, ends it first
     struct { vka_img *im, *sh; uint32_t lv, l0, nl, bw, bh; } bc[8]; int nbc;   // block-compressed targets drawn through their shadows (bcrt_attach), copied back at the pass end
     uint64_t srate;   // the pass's shading rate state (vka_vrs_key)
+    int jit, scan; float jxy[2];   // its draws' viewport offset in pixels: the scene's jitter (vka_ndsr.c DM_VK_NDSR_JITTER), for a pass whose depth is the scene depth
+    uint32_t jd, jn;         // its draws moved and not moved (DM_VK_NDSR_JITTER_LOG)
+    uint64_t dserial; uint32_t ndraw, ndw, neq, ndt; void *dmem;   // its depth image's serial and memory, its draws (DM_VK_NDSR_JITTER_LOG)
 } R;
 // ---------- Depth the pass only reads ----------
 // A pass that loads its depth and draws with depth writes off (a colour pass over a finished depth pre-pass, decals, transparents, many post-processing passes) stored the
@@ -287,6 +290,15 @@ void vka_rp_end_at(const char *file, int line) {
     rps_count(file, line);
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     vk.vkCmdEndRendering(g_cb);
+    if (R.df) {   // DM_VK_NDSR_JITTER_LOG=<passes> (diagnostic): the passes with a depth target, what they draw into and how many of their draws moved
+        static uint32_t nl, gen; uint32_t g = atomic_load(&vka_env_gen); if (g != gen) { gen = g; nl = 0; }
+        if (nl < (uint32_t)VKA_ENV("DM_VK_NDSR_JITTER_LOG", 0)) { nl++;
+            char b[160]; size_t o = 0;
+            for (uint32_t i = 0; i < R.ncolor && i < 8 && o < sizeof b - 16; i++) o += (size_t)snprintf(b + o, sizeof b - o, " %d", (int)R.cf[i]);
+            VLOG("NDSR jitter: frame %llu pass %ux%u, colour formats%s, depth %d serial %llu at %p: %u draws (%u test depth, %u write it, %u EQUAL), %u moved, %u not%s",
+                 (unsigned long long)vka_frame(), R.area.extent.width, R.area.extent.height, o ? b : " none", (int)R.df, (unsigned long long)R.dserial, R.dmem, R.ndraw, R.ndt, R.ndw, R.neq,
+                 R.jd, R.jn, R.jit ? "" : " (not a scene pass)"); }
+    }
     // The pass's writes before whatever reads them next (copies, the present, the next pass's samples), and its reads before whatever writes over them ("Pass-end barriers")
     int full = g_rp_force_full || R.swrite || vka_nan_on() || vka_pscan_on() || !VKA_ENV("DM_VK_RP_SCOPE", 1);
     if (full) { g_rp_full++; vka_barrier(g_cb); }
@@ -457,7 +469,8 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const vka_dstate *d) {
             VkImageView v = lv < im->levels && nl ? vka_view(im, im->f.vk, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, im->aspect, lv, 1, l0, nl, NULL) : VK_NULL_HANDLE;
             if (v) {
                 da = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-                if (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) { dp = &da; R.df = im->f.vk; }
+                if (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) { dp = &da; R.df = im->f.vk; R.dserial = im->serial; R.dmem = rt->depth->mem;
+                    if (im->f.vk == VK_FORMAT_D32_SFLOAT || im->f.vk == VK_FORMAT_D32_SFLOAT_S8_UINT) { R.jit = vka_ndsr_jitter(im->w >> lv ? im->w >> lv : 1, im->h >> lv ? im->h >> lv : 1, R.jxy); R.scan = vka_ndsr_scan_pass(im->w >> lv ? im->w >> lv : 1, im->h >> lv ? im->h >> lv : 1); } }
                 if (im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) { sp = &da; R.sf = im->f.vk; }
                 samples = im->samples; fb_im[nfb] = im; fb_lv[nfb++] = lv;
                 uint32_t lw = im->w >> lv ? im->w >> lv : 1, lh = im->h >> lv ? im->h >> lv : 1;
@@ -815,18 +828,56 @@ static int drv_seg(const vka_dstate *d, int st, int bank, int pool, VkDescriptor
 #include "vka_gmem_hint.h"
 _Static_assert(VKA_GMEM_MAP_ENTRIES == 2 * DMSH_GMEM_MAP_ENTRIES, "one search step more than the translator's");
 uint64_t vka_mem_gen(void);
-static int gmem_map(VkDescriptorBufferInfo *bi) {
-    size_t n = (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY;
-    uint64_t gen = vka_mem_gen();
-    if (g_drv_memo && g_gm.valid && g_gm.gen == gen) { *bi = (VkDescriptorBufferInfo){g_gm.s.buf, g_gm.s.off, n}; return 1; }
-    vka_span s; if (!vka_scratch(n, V.sb_align, &s)) return 0;
-    memset(s.ptr, 0xff, n); memset(s.ptr, 0, DMSH_GMEM_MAP_ENTRY);
+#include "vka_gmpage.h"
+// The page map after the table (vka_gmpage.h): DM_VK_GMEM_PAGE_KB (restart; 16 by default, a power of two from 4 to 1024; 0 = none, the library's searches as built).
+// Read once: the modules are rewritten for it as they are made (vka_shader.c spv_module), and every table then carries the map
+int vka_gmem_page_shift(void) {
+    static int sh = -1;
+    if (sh < 0) { const char *e = getenv("DM_VK_GMEM_PAGE_KB"); unsigned kb = e && *e ? (unsigned)strtoul(e, NULL, 0) : 16; int v = 0;
+        if (kb >= 4 && kb <= 1024 && !(kb & (kb - 1))) v = 10 + __builtin_ctz(kb);
+        sh = v;
+        if (v) VLOG("raw global memory: the table carries a page map, pages of %u KiB; the library's table searches start from it (DM_VK_GMEM_PAGE_KB)", kb);
+        else VLOG("raw global memory: no page map, the library's table searches as built (DM_VK_GMEM_PAGE_KB=%s)", e ? e : ""); }
+    return sh;
+}
+// The table, with its page map, is made only when the placed segments change (vka_mem_gen), into one of GM_RING buffers of the process's life (vka_static), and bound
+// by every submission until the next change. A buffer is made again only once the submissions that read it are done (vka_gmem_retire, at each commit). Before, the
+// table was made in each submission's scratch (256 KiB filled at its first raw-memory draw); with a 1 MiB page map that would be 1.25 MiB a submission. When no
+// buffer is free yet (segments changing faster than the GPU finishes), the table goes into the submission's scratch as before
+uint32_t vka_gmem_page_base(void) { return (uint32_t)(VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY / 4); }   // the map's first word in the table buffer
+enum { GM_RING = 3 };
+static struct { vka_span s; uint64_t gen, fence; int made, used; } g_gr[GM_RING];
+static uint64_t g_gr_builds, g_gr_scratch;
+void vka_gmem_retire(uint64_t fence) { for (int i = 0; i < GM_RING; i++) if (g_gr[i].used) { g_gr[i].used = 0; g_gr[i].fence = fence; } }
+static void gmem_fill(uint8_t *t, size_t n, int sh) {
+    memset(t, 0xff, (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY); memset(t, 0, DMSH_GMEM_MAP_ENTRY);
     static uint64_t lo[VKA_GMEM_MAP_ENTRIES], hi[VKA_GMEM_MAP_ENTRIES], bda[VKA_GMEM_MAP_ENTRIES];
     int k = vka_mem_chunks(lo, hi, bda, VKA_GMEM_MAP_ENTRIES - 1);
-    for (int i = 0; i < k && i + 1 < VKA_GMEM_MAP_ENTRIES; i++) { uint64_t e[4] = {lo[i], hi[i], bda[i] - lo[i], 0}; memcpy(s.ptr + (size_t)(i + 1) * DMSH_GMEM_MAP_ENTRY, e, sizeof e); }
-    uint32_t *tw = (uint32_t *)s.ptr;   // the chunks' lookup hints in words 6 and 7, zero where there is none (vka_gmem_hint.h); a library without them does not read them
+    for (int i = 0; i < k && i + 1 < VKA_GMEM_MAP_ENTRIES; i++) { uint64_t e[4] = {lo[i], hi[i], bda[i] - lo[i], 0}; memcpy(t + (size_t)(i + 1) * DMSH_GMEM_MAP_ENTRY, e, sizeof e); }
+    uint32_t *tw = (uint32_t *)t;   // the chunks' lookup hints in words 6 and 7, zero where there is none (vka_gmem_hint.h); a library without them does not read them
     for (int i = k + 1; i < VKA_GMEM_MAP_ENTRIES; i++) tw[i * 8 + 6] = tw[i * 8 + 7] = 0;
     if (VKA_ENV("DM_VK_GMEM_HINT", 1)) vka_gmem_hints(tw, VKA_GMEM_MAP_ENTRIES, lo, hi, k < VKA_GMEM_MAP_ENTRIES - 1 ? k : VKA_GMEM_MAP_ENTRIES - 1);
+    if (!sh || n <= (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY) return;
+    int lost = 0, pages = vka_gmpage_fill((uint32_t *)(t + (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY), lo, hi, k, sh, &lost);
+    static int said; int lvl = k >= 4000 ? 4 : k >= 2000 ? 3 : k >= 1000 ? 2 : k >= 100 ? 1 : 0;
+    if (lvl > said) { said = lvl; VLOG("raw global memory: the page map holds %d pages of %u KiB of %d segments (%.0f MiB); %d pages left to the search for a word another took; tables made %llu (%llu in scratch)",
+                                    pages, 1u << (sh - 10), k, pages * (double)(1u << sh) / 1048576.0, lost, (unsigned long long)g_gr_builds, (unsigned long long)g_gr_scratch); }
+}
+static int gmem_map(VkDescriptorBufferInfo *bi) {
+    int sh = vka_gmem_page_shift();
+    size_t n = (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY + (sh ? VKA_GMPAGE_BYTES : 0);
+    uint64_t gen = vka_mem_gen();
+    if (g_drv_memo && g_gm.valid && g_gm.gen == gen) { *bi = (VkDescriptorBufferInfo){g_gm.s.buf, g_gm.s.off, n}; return 1; }
+    vka_span s; int r = -1;
+    if (sh) {   // a ring buffer of this gen, else one whose readers are done
+        for (int i = 0; i < GM_RING && r < 0; i++) if (g_gr[i].made && g_gr[i].gen == gen) r = i;
+        if (r < 0) { uint64_t done = vka_done();
+            for (int i = 0; i < GM_RING && r < 0; i++) if (!g_gr[i].used && g_gr[i].fence <= done) {
+                if (!g_gr[i].made && !vka_static(n, V.sb_align, &g_gr[i].s)) break;
+                g_gr[i].made = 1; g_gr[i].gen = gen; gmem_fill(g_gr[i].s.ptr, n, sh); g_gr_builds++; r = i; } }
+    }
+    if (r >= 0) { g_gr[r].used = 1; s = g_gr[r].s; }
+    else { if (!vka_scratch(n, V.sb_align, &s)) return 0; gmem_fill(s.ptr, n, sh); g_gr_scratch += sh != 0; }
     g_gm.valid = 1; g_gm.gen = gen; g_gm.s = s;   // (a segment that came between the read of gen and the table: the next draw sees a new gen and builds it again)
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, n}; return 1;
 }
@@ -2059,6 +2110,13 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     float n0 = d->dr[0] < 0 ? 0 : d->dr[0] > 1 ? 1 : d->dr[0], n1 = d->dr[1] < 0 ? 0 : d->dr[1] > 1 ? 1 : d->dr[1];
     if (!vw) vw = 1; if (!vh) vh = 1;
     VkViewport vp = {vx, vy + vh, vw, -vh, n0, n1};
+    // The scene's jitter (vka_ndsr.c DM_VK_NDSR_JITTER): what the draw puts at p lands at p + jitter. Draws that test depth only: a full-screen pass over the scene depth
+    // with its test off (lighting, fog) reads its inputs where they were drawn, and moving its triangle would move the coordinates it interpolates off the texels
+    // DM_VK_NDSR_JITTER_DRAWS (diagnostic, live): 0 the draws that test depth (default), 1 those that write it, 2 every draw of the pass
+    if (R.jit) {
+        int jm = VKA_ENV("DM_VK_NDSR_JITTER_DRAWS", 0);
+        if (jm == 2 || (jm == 1 ? d->ds.dt && d->ds.dw : d->ds.dt)) { vp.x += R.jxy[0]; vp.y += R.jxy[1]; R.jd++; } else R.jn++;
+    }
     DY_SET(vp, vp, vk.vkCmdSetViewport(g_cb, 0, 1, &vp));
     VkRect2D scr = R.area;
     if (has_sc && !d->rast_discard) {
@@ -2217,6 +2275,8 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         else vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst);
     }
     draw_log(d, sh, dw, di);
+    if (R.scan && d->ds.dt) { R.scan = 0; vka_ndsr_scan_draw(d); }   // (DM_VK_NDSR_CAM_SCAN)
+    R.ndraw++; if (d->ds.dt) { R.ndt++; if (d->ds.dw) R.ndw++; if (d->ds.df == 3) R.neq++; }
     if (!g_cr_draws++) { g_cr_vs = sh[0] ? sh[0]->key : sh[7] ? sh[7]->key : 0; g_cr_fs = sh[1] ? sh[1]->key : 0; }   // DM_VK_CRUMBS=2: the pass's first draw (vka_rp_end_at)
     if (ind || mdi || mesh || g_mesh_pull) g_cr_ind++;
     if (vka_gp_active) vka_gp_draw(sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0, sh[7] ? sh[7]->key : 0, sh[6] ? sh[6]->key : 0, (uint32_t)(dw ? dw->count : di->count), inst, ind != 0);
@@ -2387,6 +2447,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         if (was == g_cb) g_disp_saved++;   // the one the dispatch before this one left: never recorded
     }
     g_dispatches++;
+    vka_ndsr_after(g_cb);   // (diagnostic: DM_VK_NDSR_DUMP, the network's output after its dispatch)
     texstat_at();   // (diagnostic: DM_VK_TEXSTAT_AT, a compute key's textures and buffers)
     vka_pscan_dispatch(g_cb, sh[5]->key, g_wk.r[5], g_wk.n[5]);   // (diagnostic: DM_VK_PASSSCAN)
 }

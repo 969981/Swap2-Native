@@ -61,12 +61,12 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | unused 272-byte slot pool: 4,194,304 → 65,536 slots | address space | gap | judgement | 1 | [Mario + Rabbids® Sparks of Hope](../../dm/games/0100317013770000/README.md) | Sparks of Hope's own init (Kingdom Battle has none) |
 | `build` → `sdk` | rows the rules would add the alignment cuts to (2d369d99, 12f16103, 311deab1) | address space | blocked: the games that reach them (Pokémon Brilliant Diamond, Monster Hunter Rise, 13 Sentinels: Aegis Rim; Brain Memory Training Academy; Ace Attorney Investigations Collection) have no Mac build: run one per build with the alignment cuts | checked: the rules resolved on each build's sdk, 2026-10-29 and 2026-10-30 | 12 | [sdk_patches.py](../../dm/tools/sdk_patches.py) | the rules give these builds the same node area cut and the three alignment cuts more; each row keeps the alignment out |
 | `build` → `sdk` | rows of builds not on the game drive (56ec2474, 9c73fb73, e01950c5) | address space | blocked: no copy on the drive to compare | judgement | 3 | [sdk_patches.py](../../dm/tools/sdk_patches.py) | likely what the rules give (each names one of their implementations) |
+| `build` → `engine` | Ocarina of Time's scene context block layout (the camera's rows) for the temporal path in agl's NDSR slot (vka_ndsr.c, DM_VK_NDSR=gsr2, DM_VK_NDSR_CAM_LOG) | rendering | blocked: the layout is not yet checked on this build (DM_VK_NDSR_CAM_LOG on a phone); one gsys game read so far | judgement | 2 | [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md); [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | gsys's scene context block: if Donkey Kong Bananza and Mario Kart World lay it out the same, the block could be found by its size and its vertex shaders' reads instead of a build ID |
 | `build` → `game` | Unity BucketAllocator ALLOC_BUCKET: 255 blocks of 4 MB → 63 | address space | blocked: no extracted main of either Subnautica on the game drive to fingerprint | checked: the bucket allocator of five Unity 2021 and later mains (not Subnautica's), 2026-10-29 | 2 | [Subnautica](../../dm/games/0100429011144000/README.md); [Subnautica: Below Zero](../../dm/games/010014C011146000/README.md) | Unity 2019's constructor call takes the block count as a constant; Unity 2021 and later read the bucket sizes from boot.config with a default of one block (Cult of the Lamb, Monster Train 2, Blasphemous 2, BALL x PIT, Donkey Kong Country Returns HD; checked 2026-10-29) and need no cut, so no Unity rule. A function-matched rule could carry it over the game's updates |
 | `build` → `sdk` | VammManager node area and alignment, SDK 4.4.0 (9de92bad) | address space | blocked: one game ships it | judgement | 1 | [sdk_patches.py](../../dm/tools/sdk_patches.py) | an older implementation no rule covers (its large regions aligned to 32 MB, not the rules' 2 MB); a rule once a second game ships it |
 | `build` → `engine` | Criterion's 60 fps mode, frame ticks and game step at fixed addresses | frame rate | blocked: one game on that engine here | judgement | 1 | [Need For Speed™ Hot Pursuit Remastered](../../dm/games/010029B0118E8000/README.md) | the studio's engine, which its other games ship |
 | `build` → `engine` | Frostbite's frame regulator at a fixed pointer | frame rate | blocked: one Frostbite game here | judgement | 1 | [EA SPORTS FC 27](../../dm/games/0100C49025D3E000/README.md) | engine code other Frostbite games ship (the simulation's own rate is already set by name) |
 | `build` → `engine` | Next Level Games' frame limiter target at a fixed address | frame rate | blocked: one game on that engine here | judgement | 1 | [Luigi's Mansion 3](../../dm/games/0100DCA0064A6000/README.md) | the studio's engine, which its other games ship |
-| `build` → `engine` | Ocarina of Time's scene context block layout (the camera's rows) for the temporal path in agl's NDSR slot (vka_ndsr.c, DM_VK_NDSR=gsr2, DM_VK_NDSR_CAM_LOG) | rendering | blocked: the layout is not yet checked on this build (DM_VK_NDSR_CAM_LOG on a phone); one gsys game read so far | judgement | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | gsys's scene context block: if Donkey Kong Bananza and Mario Kart World lay it out the same, the block could be found by its size and its vertex shaders' reads instead of a build ID |
 | `build` → `engine` | RE Engine's frame limit at a fixed pointer | frame rate | blocked: one RE Engine game here | judgement | 1 | [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md) | engine code other RE Engine games ship |
 | `build` → `engine` | sead's dynamic interval controller floor behind a fixed global (the app object's framework) | frame rate | blocked: one game with this controller here | judgement | 1 | [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) | sead's game framework code that other Nintendo EPD games ship, so the controller could be found by its code (the clamp to [+0, +4] and 60 / interval) instead of a fixed address |
 | `build` → `engine` | ThreadedStreamBuffer load-acquires | race | blocked: no game files of those games on the drive to compare | judgement | 1 | [FINAL FANTASY CRYSTAL CHRONICLES Remastered Edition](../../dm/games/0100CE4010AAC000/README.md) | the race is in Unity 2018.4's ThreadedStreamBuffer, engine code other Unity games of that era ship (Cuphead, AI: THE SOMNIUM FILES, Raging Loop): a function-matched rule per Unity version |
@@ -84,7 +84,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [ASTRAL CHAIN](#astral-chain) | 0 | 0 | 112 | 0 | 0 | `build` → `game` |
 | [Batman: Arkham Knight](#batman-arkham-knight) | 8 | 0 | 0 | 0 | 1 | `build` → `game` ×2 |
 | [DARK SOULS: REMASTERED](#dark-souls-remastered) | 2 | 0 | 0 | 0 | 0 | `build` → `game` |
-| [Donkey Kong Bananza](#donkey-kong-bananza) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
+| [Donkey Kong Bananza](#donkey-kong-bananza) | 0 | 0 | 0 | 0 | 2 | `build` → `engine` ×2 |
 | [EA SPORTS FC 27](#ea-sports-fc-27) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
 | [FINAL FANTASY CRYSTAL CHRONICLES Remastered Edition](#final-fantasy-crystal-chronicles-remastered-edition) | 8 | 0 | 0 | 0 | 0 | `build` → `engine` |
 | [FINAL FANTASY TACTICS - The Ivalice Chronicles](#final-fantasy-tactics---the-ivalice-chronicles) | 2 | 0 | 0 | 0 | 0 | `build` → `game` |
@@ -269,9 +269,11 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md), `040074A01BF12000`.
 
+- **`build` → `engine`**, rendering, blocked: the layout is not yet checked on this build (DM_VK_NDSR_CAM_LOG on a phone); one gsys game read so far, judgement: Ocarina of Time's scene context block layout (the camera's rows) for the temporal path in agl's NDSR slot (vka_ndsr.c, DM_VK_NDSR=gsr2, DM_VK_NDSR_CAM_LOG). Gsys's scene context block: if Donkey Kong Bananza and Mario Kart World lay it out the same, the block could be found by its size and its vertex shaders' reads instead of a build ID
 - **`build` → `engine`**, frame rate, blocked: one game with this controller here, judgement: sead's dynamic interval controller floor behind a fixed global (the app object's framework). Sead's game framework code that other Nintendo EPD games ship, so the controller could be found by its code (the clamp to [+0, +4] and 60 / interval) instead of a fixed address
 
 - **v458752 `main`** `e25c90c1…`
+  - host [vka_ndsr.c:176](../../dm/gfx/vk_android/vka_ndsr.c#L176): scene camera block layout for the temporal NDSR path
   - host [hle_fpslock.c:39](../../dm/host/hle_fpslock.c#L39): engine frame limit set to fps_target: sead frame-rate controller minimum interval
 
 ### EA SPORTS FC 27
@@ -559,7 +561,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **1.1.1 `main`** `e0f3ccfa…` ([patches.py:320](../../dm/games/0400486024DEC000/patches.py#L320))
   - frame step `+0x6e6cc4`: frame step: the frame ratio is the host's vsyncs times the base rate / 60 (state page target fps; 0 = the game's own fps)
-  - host [vka_ndsr.c:159](../../dm/gfx/vk_android/vka_ndsr.c#L159): scene camera block layout for the temporal NDSR path
+  - host [vka_ndsr.c:175](../../dm/gfx/vk_android/vka_ndsr.c#L175): scene camera block layout for the temporal NDSR path
 
 ### The Legend of Zelda: Tears of the Kingdom
 

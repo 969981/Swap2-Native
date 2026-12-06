@@ -3,6 +3,7 @@
 // (measured: the game writes streamed assets into texture storage that is still being sampled, without re-registering).
 // Signal handler constraint: the page-fault path uses only atomic operations and mprotect, no allocation, no locks.
 #include "nvn_dirty.h"
+#include "range_index.h"
 #include "../../host/dm.h"
 #include <stdatomic.h>
 #include <errno.h>
@@ -92,8 +93,33 @@ static int busy_wait(range_t *r, uintptr_t p) {
     return 1;
 }
 static int live_at(int i) { return atomic_load_explicit(&rg(i)->live, memory_order_acquire); }
-// The registered range that holds all of [a, a+len) (used for a texture's tracking / protection / dirty check)
+static _Atomic uint64_t g_rgen;   // registrations and retirements (nvn_dirty_add_range, nvn_dirty_remove_range)
+// The live ranges sorted by base (range_index.h), kept per thread and made again when g_rgen has moved: a host write (prep_write) and a texture's span (find_span) look their
+// ranges up there instead of walking every one. Zelda registers thousands of pools, and the walks ran for every host write and every texture lookup. Never made from the
+// fault handler (it allocates and sorts): on_fault reads the published index below. DM_DIRTY_INDEX=0 walks every range as before.
+// From DroidPlay Core 9f4abede (MIT), which measured its completion thread 10.7 -> 2.3 ms of CPU a frame in Ocarina of Time
+static int g_ri_on = -1;
+static __thread ri_t t_ri;
+static int ri_build(ri_t *x, uint64_t gen) {   // 0: no memory (the caller walks every range)
+    int n = atomic_load(&g_nr);
+    if (!ri_reserve(x, n)) return 0;
+    for (int i = 0; i < n; i++) if (live_at(i)) { range_t *r = rg(i); ri_add(x, r->base, r->end, i); }
+    ri_sort(x); x->gen = gen; return 1;
+}
+static ri_t *ri_now(void) {
+    if (!g_ri_on) return NULL;
+    uint64_t gen = atomic_load_explicit(&g_rgen, memory_order_acquire); ri_t *x = &t_ri;
+    return x->gen == gen || ri_build(x, gen) ? x : NULL;
+}
+// The registered range that holds all of [a, a+len) (used for a texture's tracking / protection / dirty check). A range registered since the index was read holds nothing
+// protected or stamped yet: not finding it reads as untracked, as before its registration
 static range_t *find_span(uintptr_t a, size_t len) {
+    const ri_t *x = ri_now();
+    if (x) {
+        for (int j = ri_first(x, a); j < x->n && x->e[j].lo <= a; j++) { int i = x->e[j].idx; range_t *r = rg(i);   // NOLINT(clang-analyzer-security.ArrayBound): ri_first returns 0..n
+            if (live_at(i) && a >= r->base && a + len <= r->end) return r; }
+        return NULL;
+    }
     int n = atomic_load(&g_nr);
     for (int i = 0; i < n; i++) { range_t *r = rg(i); if (live_at(i) && a >= r->base && a + len <= r->end) return r; }
     return NULL;
@@ -144,19 +170,63 @@ static void fault_run(range_t *r, uintptr_t *p, uintptr_t *q) {
     while (e + 1 < np && e - *q < g_frun && atomic_load(&r->state[e + 1]) == PG_PROT) e++;
     *p = s; *q = e;
 }
+// The fault handler's index: the same sorted ranges, in one of two buffers made under g_slot_mu by nvn_dirty_protect (fi_refresh, which the handler can't do: it allocates
+// and sorts) and published by pointer. A buffer is made again only while it is not the published one; its seq is odd while it is being made, and a handler that read it
+// across a change (seq moved) walks every range instead, as it does when the index is older than g_rgen. Arrays outgrown are not freed, since a handler may still be
+// reading them (as the page tables above): one block per size, grown by half. Made again only after a fault had to walk (g_fi_walks), so registrations in a burst, as at a
+// load, don't make one each. From DroidPlay Core 9f4abede (MIT): 24 us a fault there, walking about 4,500 ranges
+typedef struct { int cap; ri_e *e; uintptr_t *mx; } fi_arr;
+typedef struct { _Atomic uint64_t seq; uint64_t gen; _Atomic int n; _Atomic(fi_arr *) arr; } fi_t;
+static fi_t g_fib[2]; static _Atomic(fi_t *) g_fi; static _Atomic uint64_t g_fi_walks;
+static void fi_refresh(void) {   // g_slot_mu held
+    if (!g_ri_on) return;
+    uint64_t gen = atomic_load_explicit(&g_rgen, memory_order_acquire); fi_t *p = atomic_load_explicit(&g_fi, memory_order_acquire);
+    if ((p && p->gen == gen) || !atomic_load_explicit(&g_fi_walks, memory_order_relaxed)) return;
+    fi_t *q = p == &g_fib[0] ? &g_fib[1] : &g_fib[0]; fi_arr *ar = atomic_load_explicit(&q->arr, memory_order_relaxed); int n = atomic_load(&g_nr);
+    atomic_fetch_add_explicit(&q->seq, 1, memory_order_relaxed); atomic_thread_fence(memory_order_release);   // odd: a handler reading q looks again
+    if (!ar || ar->cap < n) {
+        int c = n + n / 2 + 64; fi_arr *na = malloc(sizeof *na + (size_t)c * (sizeof *na->e + sizeof *na->mx));
+        if (!na) { atomic_thread_fence(memory_order_release); atomic_fetch_add_explicit(&q->seq, 1, memory_order_relaxed); return; }   // (unchanged, still stale: not published)
+        na->cap = c; na->e = (ri_e *)(na + 1); na->mx = (uintptr_t *)(na->e + c); ar = na; atomic_store_explicit(&q->arr, na, memory_order_relaxed);
+    }
+    ri_t t = {gen, 0, ar->cap, ar->e, ar->mx};
+    for (int i = 0; i < n; i++) if (live_at(i)) { range_t *r = rg(i); ri_add(&t, r->base, r->end, i); }
+    ri_sort(&t); q->gen = gen; atomic_store_explicit(&q->n, t.n, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release); atomic_fetch_add_explicit(&q->seq, 1, memory_order_relaxed);
+    atomic_store_explicit(&g_fi, q, memory_order_release); atomic_store_explicit(&g_fi_walks, 0, memory_order_relaxed);
+}
+static int fi_find(uintptr_t a, int *idx, int max) {   // the fault handler: the ranges holding a into idx, how many; -1: walk them all
+    fi_t *p = atomic_load_explicit(&g_fi, memory_order_acquire); if (!p) return -1;
+    uint64_t s = atomic_load_explicit(&p->seq, memory_order_acquire);
+    if ((s & 1) || p->gen != atomic_load_explicit(&g_rgen, memory_order_acquire)) return -1;
+    fi_arr *ar = atomic_load_explicit(&p->arr, memory_order_relaxed); int n = atomic_load_explicit(&p->n, memory_order_relaxed), cnt = 0;
+    if (!ar || n > ar->cap) return -1;   // (read across a change: the arrays read are whole either way, never freed)
+    ri_t t = {0, n, ar->cap, ar->e, ar->mx};
+    for (int k = ri_first(&t, a); k < n && ar->e[k].lo <= a; k++) if (ar->e[k].end > a) { if (cnt == max) return -1; idx[cnt++] = ar->e[k].idx; }
+    atomic_thread_fence(memory_order_acquire);
+    return atomic_load_explicit(&p->seq, memory_order_relaxed) == s ? cnt : -1;
+}
+// One range holding the faulting address: the run of protected pages around it released in one mprotect, then the page itself
+static int fault_in(range_t *r, uintptr_t a) {
+    uintptr_t f = (a - r->base) >> g_shift, p = f, q = f;
+    if (atomic_load(&r->state[f]) == PG_PROT) {   // (a page this range never protected releases nothing around it)
+        if (g_bmask) block_bounds(r, &p, &q);
+        fault_run(r, &p, &q);
+        release_pages(r, p, q, &g_faults);   // (the faulting page among them, in one mprotect with its run)
+    }
+    return release_page(r, f, &g_faults);   // its state now: NONE (released above or by another thread) claims it; still PROT tries the page alone
+}
 static int on_fault(void *addr, int is_write, void *uc) {
     (void)uc;
     if (!is_write) return 0;
-    uintptr_t a = (uintptr_t)addr; int ours = 0, n = atomic_load(&g_nr);
+    uintptr_t a = (uintptr_t)addr; int ours = 0, n = atomic_load(&g_nr), idx[16], nf = fi_find(a, idx, 16);
+    if (nf >= 0) {   // (each checked again against its range: a slot reused since is not ours)
+        for (int k = 0; k < nf; k++) { range_t *r = rg(idx[k]); if (live_at(idx[k]) && a >= r->base && a < r->end) ours |= fault_in(r, a); }
+        return ours;
+    }
+    atomic_fetch_add_explicit(&g_fi_walks, 1, memory_order_relaxed);
     for (int i = 0; i < n; i++)   // Every range sharing the page must be released: releasing only one leaves the other range's state at "protected", and later writes no longer fault and are missed
-        { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) {
-            uintptr_t f = (a - r->base) >> g_shift, p = f, q = f;
-            if (atomic_load(&r->state[f]) == PG_PROT) {   // (a page this range never protected releases nothing around it)
-                if (g_bmask) block_bounds(r, &p, &q);
-                fault_run(r, &p, &q);
-                release_pages(r, p, q, &g_faults);   // (the faulting page among them, in one mprotect with its run)
-            }
-            ours |= release_page(r, f, &g_faults); } }   // its state now: NONE (released above or by another thread) claims it; still PROT tries the page alone
+        { range_t *r = rg(i); if (live_at(i) && a >= r->base && a < r->end) ours |= fault_in(r, a); }
     return ours;
 }
 // Unprotect pages p..q of a range with one mprotect per run of protected pages (a host write over a whole texture, e.g. WriteTexels, used to make one system call per 16 KB page:
@@ -185,8 +255,10 @@ static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t
 static void prep_write(void *addr, size_t len) {
     uintptr_t a = (uintptr_t)addr, e = a + len; int n = atomic_load(&g_nr);
     if (!len) return;
-    for (int i = 0; i < n; i++) {
-        range_t *r = rg(i);
+    ri_t *x = ri_now();   // the walk goes through the index, from its first entry that can reach a
+    for (int k = x ? ri_first(x, a) : 0; k < (x ? x->n : n); k++) {
+        if (x && x->e[k].lo >= e) break;   // (sorted by base: no later entry reaches the write)
+        int i = x ? x->e[k].idx : k; range_t *r = rg(i);
         if (!live_at(i) || e <= r->base || a >= r->end) continue;
         uintptr_t lo = a > r->base ? a : r->base, hi = e < r->end ? e : r->end;
         uintptr_t p = (lo - r->base) >> g_shift, q = (hi - 1 - r->base) >> g_shift;
@@ -202,6 +274,7 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
           g_bwant = b > g_pg && !(b & (b - 1)) ? b - 1 : 0;
           e = getenv("DM_DIRTY_BLOCK_AT"); g_block_at = e ? strtoull(e, NULL, 0) : 8192;
           if (!g_block_at) g_bmask = g_bwant;
+          e = getenv("DM_DIRTY_INDEX"); g_ri_on = !e || atoi(e) != 0;
           e = getenv("DM_DIRTY_FAULT_RUN_KB"); { size_t kb = e ? strtoul(e, NULL, 0) : 1024; g_frun = (kb << 10) >> g_shift; } } dm_fault_hook_register(on_fault); dm_guest_write_prep_register(prep_write); }
     atomic_fetch_add(&g_adds_total, 1);
     pthread_mutex_lock(&g_slot_mu);
@@ -238,6 +311,7 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
     r->base = base; r->end = end; r->mem = (uintptr_t)mem; r->state = state; r->gen = gen; r->ever = ever; atomic_store(&r->red, 0);
     if (slot == n) atomic_store(&g_nr, n + 1);
     atomic_store_explicit(&r->live, 1, memory_order_release);
+    atomic_fetch_add_explicit(&g_rgen, 1, memory_order_release);
     pthread_mutex_unlock(&g_slot_mu);
 }
 // Pool destruction: first restore still-protected pages to writable (the pool memory may be reused for something else once returned to the game), then mark invalid
@@ -245,7 +319,7 @@ void nvn_dirty_remove_range(const void *mem) {
     pthread_mutex_lock(&g_slot_mu);
     range_t *r = NULL; int n = atomic_load(&g_nr);
     for (int i = 0; i < n && !r; i++) if (live_at(i) && rg(i)->mem == (uintptr_t)mem) r = rg(i);   // Match by the pool's exact start: an adjacent pool sharing a page may have the same rounded base
-    if (r) { prep_write((void *)r->base, r->end - r->base); atomic_store_explicit(&r->live, 0, memory_order_release); atomic_fetch_sub(&g_live, 1); }
+    if (r) { prep_write((void *)r->base, r->end - r->base); atomic_store_explicit(&r->live, 0, memory_order_release); atomic_fetch_sub(&g_live, 1); atomic_fetch_add_explicit(&g_rgen, 1, memory_order_release); }
     pthread_mutex_unlock(&g_slot_mu);
 }
 int nvn_dirty_tracked(const void *addr, size_t len) {
@@ -258,6 +332,7 @@ void nvn_dirty_protect(const void *addr, size_t len) {
     // Keep this descriptor live through the last mprotect. Retirement restores
     // RW under this same mutex; it must not finish between lookup and PG_BUSY.
     pthread_mutex_lock(&g_slot_mu);
+    fi_refresh();   // (the pages about to be protected fault next)
     range_t *r = len ? find_span((uintptr_t)addr, len) : NULL;
     if (!r) { pthread_mutex_unlock(&g_slot_mu); return; }
     uintptr_t a = (uintptr_t)addr, p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift;

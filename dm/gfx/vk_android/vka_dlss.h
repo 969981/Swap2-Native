@@ -68,9 +68,11 @@ int vka_dlss_ready(void);   // the stand-in's pipelines are made (vka_dlss_scale
 // vka_fsr3.c: FSR 3.1 for DM_VK_DLSS=4; 0 = not done (the caller falls back to FSR 1)
 int vka_dlss_fsr3(VkCommandBuffer cb, vka_img *src, VkFormat sfmt, vka_img *dst, int enc, vka_img *depth, vka_img *motion, const p_dlss_t2t *o);
 // GSR2 3-pass from views the caller made (agl's NDSR slot, vka_ndsr.c DM_VK_NDSR=gsr2): colour cv (linear, iw x ih from texel 0), reversed depth dv and motion mv (texels,
-// previous minus current, DLSS's convention) at the same size, no jitter; into d's rectangle (level dl). user: who calls (a change of caller starts the history again),
-// reset: start the history again. 1 = done, 0 = not done (the caller runs what it ran before)
-int vka_dlss_gsr2_views(VkCommandBuffer cb, int user, VkImageView cv, VkImageView dv, VkImageView mv, int iw, int ih, int reset, vka_img *d, uint32_t dl, int enc, int dx, int dy, int ow, int oh);
+// previous minus current, DLSS's convention) at the same size, jitter jx, jy (input texels: the point that belongs at p was drawn at p + jitter; 0, 0: none); into d's
+// rectangle (level dl); sharp: RCAS's strength 0..1 (below 0: DM_VK_DLSS_SHARP's). user: who calls (a change of caller starts the history again), reset: start the
+// history again. 1 = done, 0 = not done (the caller runs what it ran before)
+int vka_dlss_gsr2_views(VkCommandBuffer cb, int user, VkImageView cv, VkImageView dv, VkImageView mv, int iw, int ih, int reset, vka_img *d, uint32_t dl, int enc, int dx, int dy, int ow, int oh,
+                        float jx, float jy, float sharp);
 // The stand-in's compute layout (4 combined samplers at 0..3, 2 storage images at 4, 5, 128 bytes of push constants) for a caller's own pass of that shape
 // (vka_ndsr.c's motion pass): one dispatch of pipeline p over w x h in 8x8 groups, then a full barrier. VK_NULL_HANDLE / 0 when the stand-in is not ready
 VkPipelineLayout vka_dlss_layout(void);
