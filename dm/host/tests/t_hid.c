@@ -491,6 +491,24 @@ static void t_motion_hid(void) {
 
 // A whole controller shown in the supported style closest to it when the game takes no full-key one (pad_style): a Joy-Con pair (Nintendo Switch Sports Resort's lobby, Handheld |
 // JoyDual), else one Joy-Con, the right one first (Pokémon: Let's Go, Handheld | JoyLeft | JoyRight | Palma); its state, six-axis sensors and vibration devices follow
+// A single Joy-Con held sideways (upstream nxnative 145a51ae5, Banana Native #832): the stick gets the inverse of the game's rotation, the face buttons
+// their upright positions, L / R that side's SL / SR; vertical keeps the plain fold
+static void t_sideways_joy(void) {
+    int32_t axes[4] = {12000, -9000, 0, 0};
+    h_hid_HoldType(JOY_HOLD_HORIZONTAL);
+    single_joy_fold(STYLE_JOYLEFT, 0, axes);
+    CHECK(axes[0] == -9000 && axes[1] == -12000 && !axes[2] && !axes[3], "sideways left Joy-Con receives the inverse stick rotation");
+    axes[0] = 12000; axes[1] = -9000; axes[2] = axes[3] = 0;
+    single_joy_fold(STYLE_JOYRIGHT, 0, axes);
+    CHECK(!axes[0] && !axes[1] && axes[2] == 9000 && axes[3] == 12000, "sideways right Joy-Con receives the inverse stick rotation");
+    CHECK(single_joy_fold(STYLE_JOYLEFT, DM_BTN_A | DM_BTN_L, axes) == (DM_BTN_DOWN | (1u << 24)), "sideways left Joy-Con maps face position and SL");
+    CHECK(single_joy_fold(STYLE_JOYRIGHT, DM_BTN_LEFT | DM_BTN_R, axes) == (DM_BTN_B | (1u << 27)), "sideways right Joy-Con maps face position and SR");
+    h_hid_HoldType(JOY_HOLD_VERTICAL);
+    axes[0] = 0; axes[1] = 0; axes[2] = 9000; axes[3] = 12000;
+    CHECK(single_joy_fold(STYLE_JOYLEFT, DM_BTN_A | DM_BTN_L, axes) == (DM_BTN_RIGHT | DM_BTN_L), "vertical keeps the original button positions");
+    CHECK(axes[0] == 9000 && axes[1] == 12000 && !axes[2] && !axes[3], "vertical Joy-Con keeps the original directions");
+}
+
 static void t_joy_styles(void) {
     NpadState s; uint32_t h[2] = {0}, id = 0, info[2];
     g_mode = 1; ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); dm_pad_players(0x3);
@@ -561,6 +579,7 @@ int main(void) {
     t_motion_hid();
     t_rec();
     t_joy_styles();
+    t_sideways_joy();
     printf("hid players: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

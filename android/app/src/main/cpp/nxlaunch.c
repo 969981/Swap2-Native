@@ -219,6 +219,8 @@ static void text_input_setup(JNIEnv *env) {
 }
 
 // start(args, env, log path, cwd): args[0] is the program name (main.c reads args[1] as the pack folder), env is KEY=VALUE strings. 0 = started; the host runs on
+#pragma weak nxhost_heap_trace_start
+void nxhost_heap_trace_start(void);   // vka_dev.c
 JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclass cls, jobjectArray args, jobjectArray envs, jstring log, jstring cwd) {
     (void)cls;
     if (atomic_exchange(&g_started, 1)) return -1;
@@ -234,6 +236,8 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_start(JNIEnv *env, jclas
         if (eq) { *eq = 0; setenv(kv, eq + 1, 1); fprintf(stderr, "[nxlaunch] env %s=%s\n", kv, eq + 1); }
         free(kv);
     }
+    // DM_VK_HEAP_TRACE (vka_dev.c "Which host calls hold the process's malloc"): its hooks go in now, before the host boots the game, so its tables count too
+    if (nxhost_heap_trace_start) nxhost_heap_trace_start();
     // DM_THP=0: no transparent huge pages for this process from here on (the guest's memory is not mapped yet). A diagnostic of 2026-11-14: a Redmagic 11 Air
     // kills the game (signal 9, from outside) in a scene's loading bursts, and its kernel backs 70 to 290 MiB of the game with huge pages where the POCO F7
     // Ultra, with the same "always" setting, backs none; the host changes guest memory a 4 KiB page at a time (protections, placed GPU memory, give-backs), each

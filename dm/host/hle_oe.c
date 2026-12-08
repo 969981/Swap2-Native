@@ -289,7 +289,7 @@ HLE_FORCE("_ZN2nn2oe44SetPerformanceModeChangedNotificationEnabledEb", "performa
 
 // Read len bytes at off from the application's control.nacp (nn::ns::ApplicationControlProperty, 0x4000 bytes): DM_CONTROL_NACP, else control.nacp beside DM_ROMFS
 // (the NSP script's extraction folder <version>/{RomFS,control.nacp}). Returns 0 on success, -1 if missing, -2 if too short (upstream nxnative 7130d4db)
-static int oe_control_read(off_t off, void *out, size_t len) {
+int dm_control_read(off_t off, void *out, size_t len) {   // (hle.h; also the error applet's ApplicationErrorCodeCategory, hle_offline.c)
     char p[1100]; const char *e = getenv("DM_CONTROL_NACP");
     if (e && *e) snprintf(p, sizeof p, "%s", e);
     else {
@@ -316,7 +316,7 @@ static const char *oe_lang(void) {
         "pl", "th",
     };
     uint8_t b[4];
-    if (!oe_control_read(0x302C, b, sizeof b)) {
+    if (!dm_control_read(0x302C, b, sizeof b)) {
         uint32_t flag = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
         for (unsigned i = 0; i < sizeof k_nacp_lang / sizeof *k_nacp_lang; i++)
             if (flag & (1u << i)) return k_nacp_lang[i];

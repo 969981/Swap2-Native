@@ -18,6 +18,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <malloc.h>
 
 static vka_shlib g_lib; static int g_lib_state;   // 0 not tried, 1 loaded, -1 none
 static char g_lib_path[1024];                       // the library loaded (vka_shader_lib_path)
@@ -534,8 +535,27 @@ static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, con
     if (r) { snprintf(err, errn, "vkCreateShaderModule %d (variant %u of %016llx)", r, m->variant, (unsigned long long)key); *why = err; return VK_NULL_HANDLE; }
     return mod;
 }
+// ---------- Idle modules given back ----------
+// A module is needed only while pipelines are made from it (Vulkan lets it be destroyed once they exist), but the getters below kept every module the run made for the
+// process, and drivers keep each module's SPIR-V until it is destroyed (Mesa's vk_shader_module copies pCode). Found 2026-12-08 on PanVK (Mali-G68, Zelda at the title,
+// DM_VK_HEAP_TRACE): 239.5 MiB of the process's malloc, in 2191 blocks, made inside vkCreateShaderModule (about 1,640 modules and their pixel twins, vka_shader_pfb_pick),
+// nearly all for pipelines made long before (the prewarm). A thread (mod_trim) gives back the modules of shaders no pipeline asked for in DM_VK_MOD_IDLE_S seconds
+// (default 30; 0 keeps them all, as before); a pipeline that needs one later makes it again from the library (the same words, so the pipeline cache still hits).
+// Whoever takes a module from a getter pins its shaders until its pipeline is made (vka_pso.c): the trim gives back nothing of a pinned shader, and a shader is pinned
+// and trimmed under one lock, so a getter after the pin finds the modules there or makes them again. (A first version held one shared lock over every pipeline being
+// made and trimmed only when no one held it: with a cold pipeline cache the prewarm's four threads always held it, and nothing was given back in 90 s on the Redmi.)
+// The pipeline library parts are keyed by a module's identity, not its handle (vka_pso.c pstate.mid): a handle the driver reuses for another module cannot name an old part
+void vka_shader_hold(vka_shader *const *sh, int n) {
+    pthread_mutex_lock(&g_mu); for (int i = 0; i < n; i++) if (sh[i]) sh[i]->pins++; pthread_mutex_unlock(&g_mu);
+}
+void vka_shader_release(vka_shader *const *sh, int n) {
+    pthread_mutex_lock(&g_mu); for (int i = 0; i < n; i++) if (sh[i] && sh[i]->pins > 0) sh[i]->pins--; pthread_mutex_unlock(&g_mu);
+}
+static uint32_t mod_clock(void) { return (uint32_t)(now_ns() / 1000000000ull) + 1; }
+static void mod_note(vka_shader *s) { __atomic_store_n(&s->mod_used, mod_clock(), __ATOMIC_RELAXED); }
 VkShaderModule vka_shader_module(vka_shader *s, int variant) {
     if (variant < 0 || variant > DMSH_VK_MOD_MAX) return VK_NULL_HANDLE;
+    mod_note(s);
     if (s->mods[variant]) return s->mods[variant];
     const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, variant);
     if (!m) return VK_NULL_HANDLE;
@@ -561,6 +581,7 @@ static int gs_words(vka_shader *s, uint32_t **out, size_t *on, char *err, size_t
 }
 VkShaderModule vka_shader_gs_module(vka_shader *s) {
     if (s->gs_fx <= 0) return VK_NULL_HANDLE;
+    mod_note(s);
     if (s->gs_claim) return s->gs_claim;
     uint32_t *o = NULL; size_t on = 0; char err[256] = ""; VkShaderModule mod = VK_NULL_HANDLE;
     if (gs_words(s, &o, &on, err, sizeof err) > 0 && o) {
@@ -597,6 +618,7 @@ int vka_shader_fs_inert(vka_shader *s) {
 // The base vertex module with the inputs of umask / smask retyped (vka_spvpatch.c): made once per pair of masks, kept for the process like the base module
 struct vka_vinmod { struct vka_vinmod *next; uint32_t u, s; VkShaderModule mod; };
 VkShaderModule vka_shader_vin_module(vka_shader *s, uint32_t umask, uint32_t smask) {
+    mod_note(s);
     pthread_mutex_lock(&g_mu);
     for (struct vka_vinmod *v = s->vin; v; v = v->next) if (v->u == umask && v->s == smask) { VkShaderModule m = v->mod; pthread_mutex_unlock(&g_mu); return m; }
     pthread_mutex_unlock(&g_mu);
@@ -623,6 +645,7 @@ VkShaderModule vka_shader_vin_module(vka_shader *s, uint32_t umask, uint32_t sma
 }
 // The base pixel module with the float outputs of umask / smask retyped for integer attachments (vka_spvpatch.c vka_spv_fout_retype): made once per pair of masks, as the vertex ones
 VkShaderModule vka_shader_fout_module(vka_shader *s, uint32_t umask, uint32_t smask) {
+    mod_note(s);
     pthread_mutex_lock(&g_mu);
     for (struct vka_vinmod *v = s->fout; v; v = v->next) if (v->u == umask && v->s == smask) { VkShaderModule m = v->mod; pthread_mutex_unlock(&g_mu); return m; }
     pthread_mutex_unlock(&g_mu);
@@ -649,8 +672,11 @@ VkShaderModule vka_shader_fout_module(vka_shader *s, uint32_t umask, uint32_t sm
     return mod;
 }
 int vka_shader_fout_retyped(vka_shader *s, uint32_t umask, uint32_t smask) {
+    vka_shader_hold(&s, 1);   // (both handles of one moment: the trim may not give them back between them)
     VkShaderModule m = vka_shader_fout_module(s, umask, smask);
-    return m && m != vka_shader_module(s, DMSH_VK_MOD_BASE);
+    int r = m && m != vka_shader_module(s, DMSH_VK_MOD_BASE);
+    vka_shader_release(&s, 1);
+    return r;
 }
 // The compute module vka_shader_cs_module picks (its DMSH_VK_MOD_SHUFFLE_LDS module where shuffle_plan takes it, else the base) with the formatted storage images and
 // sampled images of rt (set 0 bindings) as integer images for the integer textures bound there (vka_spvpatch.c vka_spv_img_retype): made once per rt, as the vertex ones.
@@ -658,6 +684,7 @@ int vka_shader_fout_retyped(vka_shader *s, uint32_t umask, uint32_t smask) {
 // falls back to the unretyped one, whose bindings then stay unbound (vka_draw.c img_retype_of)
 struct vka_imgmod { struct vka_imgmod *next; vka_imgrt rt; VkShaderModule mod; };
 VkShaderModule vka_shader_img_module(vka_shader *s, const vka_imgrt *rt) {
+    mod_note(s);
     pthread_mutex_lock(&g_mu);
     for (struct vka_imgmod *v = s->imgm; v; v = v->next) if (!memcmp(&v->rt, rt, sizeof *rt)) { VkShaderModule m = v->mod; pthread_mutex_unlock(&g_mu); return m; }
     pthread_mutex_unlock(&g_mu);
@@ -690,15 +717,77 @@ VkShaderModule vka_shader_img_module(vka_shader *s, const vka_imgrt *rt) {
     return mod;
 }
 int vka_shader_img_retyped(vka_shader *s, const vka_imgrt *rt) {
+    vka_shader_hold(&s, 1);
     VkShaderModule m = vka_shader_img_module(s, rt);   // (a fallback is the unretyped module of its variant, made before it: no new module made here)
-    return m && m != s->mods[DMSH_VK_MOD_BASE] && m != s->mods[DMSH_VK_MOD_SHUFFLE_LDS];
+    int r = m && m != s->mods[DMSH_VK_MOD_BASE] && m != s->mods[DMSH_VK_MOD_SHUFFLE_LDS];
+    vka_shader_release(&s, 1);
+    return r;
+}
+// The trim (see "Idle modules given back"). Emulated task and mesh shaders keep their modules: their fallback modules alias (mods[MESH_COMPUTE] is mods[BASE], and the
+// pulling vertex shader's base, which is in no table, is the mesh's MESH_VERTEX). A list entry that fell back to an unretyped module names that module again: each
+// handle is destroyed once
+static int g_mod_idle;
+static void mod_push(VkShaderModule **v, size_t *n, size_t *cap, VkShaderModule m) {
+    if (!m) return;
+    if (*n == *cap) { size_t nc = *cap ? 2 * *cap : 512; VkShaderModule *x = realloc(*v, nc * sizeof *x); if (!x) return; *v = x; *cap = nc; }   // (no memory: that one stays alive)
+    (*v)[(*n)++] = m;
+}
+static int mod_cmp(const void *a, const void *b) { uintptr_t x = (uintptr_t)*(const VkShaderModule *)a, y = (uintptr_t)*(const VkShaderModule *)b; return x < y ? -1 : x > y; }
+static void mod_trim(uint32_t idle) {
+    uint64_t t0 = now_ns(); uint32_t now = mod_clock(); VkShaderModule *v = NULL; size_t n = 0, cap = 0; unsigned nsh = 0, live = 0;
+    pthread_mutex_lock(&g_mu);
+    for (size_t i = 0; i < g_shcap; i++) {
+        vka_shader *s = g_sh[i].sh;
+        if (!s || s->bad || !s->e || (!V.mesh && s->e->stage >= DMSH_VK_STAGE_TS) || s->mesh_vertex) continue;
+        if (s->pins > 0 || now - __atomic_load_n(&s->mod_used, __ATOMIC_RELAXED) < idle) { live++; continue; }
+        size_t n0 = n;
+        for (int k = 0; k <= DMSH_VK_MOD_MAX; k++) { mod_push(&v, &n, &cap, s->mods[k]); s->mods[k] = VK_NULL_HANDLE; }
+        for (struct vka_vinmod *x = s->vin, *nx; x; x = nx) { nx = x->next; mod_push(&v, &n, &cap, x->mod); free(x); }
+        for (struct vka_vinmod *x = s->fout, *nx; x; x = nx) { nx = x->next; mod_push(&v, &n, &cap, x->mod); free(x); }
+        for (struct vka_imgmod *x = s->imgm, *nx; x; x = nx) { nx = x->next; mod_push(&v, &n, &cap, x->mod); free(x); }
+        s->vin = s->fout = NULL; s->imgm = NULL;
+        mod_push(&v, &n, &cap, s->gs_claim); s->gs_claim = VK_NULL_HANDLE;
+        nsh += n > n0;
+    }
+    pthread_mutex_unlock(&g_mu);
+    size_t nd = 0;
+    if (n) { qsort(v, n, sizeof *v, mod_cmp);
+             for (size_t i = 0; i < n; i++) if (!i || v[i] != v[i - 1]) { vk.vkDestroyShaderModule(V.dev, v[i], NULL); nd++; } }   // (a pixel module's twin with it: dsm_pfb)
+    free(v);
+    // The pages the driver's copies were in go back to the system now (as vka_pso.c pw_purge does after the prewarm, which on a slow compiler goes on long into the
+    // game: a POCO X7 Pro's PanVK log, its malloc at 1.2-1.5 GiB in the forest and no purge). DM_VK_PREWARM_PURGE=0: not asked for here either
+    int purged = 0;
+    if (nd >= 64 && VKA_ENV("DM_VK_PREWARM_PURGE", 1)) {
+#ifdef M_PURGE_ALL
+        purged = mallopt(M_PURGE_ALL, 0);
+#endif
+#ifdef M_PURGE
+        if (!purged) purged = mallopt(M_PURGE, 0);
+#endif
+    }
+    static uint64_t tot_sh, tot_mod; static unsigned nlog; tot_sh += nsh; tot_mod += nd;
+    if (nd && (nlog++ < 8 || !(nlog & (nlog - 1))))
+        VLOG("shader modules: %zu given back from %u shaders idle %u s or more (%llu modules from %llu shaders so far; %u shaders used more recently keep theirs; %.1f ms%s; DM_VK_MOD_IDLE_S=0 keeps them)",
+             nd, nsh, idle, (unsigned long long)tot_mod, (unsigned long long)tot_sh, live, (now_ns() - t0) / 1e6, purged ? ", the allocator's freed pages given back" : "");
+}
+static void *mod_trim_main(void *a) {
+    (void)a; pthread_setname_np(pthread_self(), "vk-modtrim");
+    unsigned period = g_mod_idle / 4 < 2 ? 2 : g_mod_idle / 4 > 15 ? 15 : (unsigned)g_mod_idle / 4;
+    for (;;) { sleep(period); mod_trim((uint32_t)g_mod_idle); }
+    return NULL;
+}
+static void mod_trim_start(void) {
+    g_mod_idle = VKA_ENV("DM_VK_MOD_IDLE_S", 30);
+    if (g_mod_idle <= 0) { VLOG("shader modules: kept for the process (DM_VK_MOD_IDLE_S=0)"); return; }
+    pthread_t t; if (!pthread_create(&t, NULL, mod_trim_main, NULL)) pthread_detach(t);
 }
 vka_shader *vka_shader_make(const vka_shlib *L, uint64_t key) {
     pthread_mutex_lock(&g_mu);
     shent *h = sh_find(key, L);
     if (h) { vka_shader *s = h->sh; pthread_mutex_unlock(&g_mu); return s->bad ? NULL : s; }
     pthread_mutex_unlock(&g_mu);
-    vka_shader *s = calloc(1, sizeof *s); s->key = key; s->lib = L;
+    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, mod_trim_start);
+    vka_shader *s = calloc(1, sizeof *s); s->key = key; s->lib = L; mod_note(s);
     const dmsh_vk_entry *e = vka_shlib_find(L, key);
     const char *why = NULL; char err[256] = "";
     if (!e) why = "not in the shader library";

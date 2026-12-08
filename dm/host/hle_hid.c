@@ -440,20 +440,48 @@ static void rec_start(void) {
     LOG("DM_REC: recording player 1's input to %s as DM_KEYS steps in presented frames", e);
 }
 
+static _Atomic uint32_t g_hold_type;   // nn::hid::NpadJoyHoldType the game set: 0 vertical, 1 horizontal (single Joy-Cons held sideways)
+enum { JOY_HOLD_VERTICAL = 0, JOY_HOLD_HORIZONTAL = 1 };
+
 // A whole controller shown as one Joy-Con (pad_style): the other half's buttons count as the ones in the same place on the shown side (the D-pad as A / B / X / Y on a right
-// Joy-Con, and the other way round), and the more deflected stick is that side's stick; the other half reads nothing
+// Joy-Con, and the other way round), and the more deflected stick is that side's stick; the other half reads nothing.
+// Held sideways (SetNpadJoyHoldType horizontal), the game rotates a single Joy-Con's stick and face buttons from their upright positions: the fold applies the inverse,
+// so what the player presses on the whole controller arrives where they meant it, and the controller's L / R become that side's SL / SR (upstream nxnative 145a51ae5;
+// the buttons from Banana Native #832, MIT)
 static uint64_t single_joy_fold(uint32_t style, uint64_t b, int32_t a[4]) {
     static const uint32_t pairs[][2] = {   // {left half, right half}
         {DM_BTN_RIGHT, DM_BTN_A}, {DM_BTN_DOWN, DM_BTN_B}, {DM_BTN_UP, DM_BTN_X}, {DM_BTN_LEFT, DM_BTN_Y},
         {DM_BTN_LS, DM_BTN_RS}, {DM_BTN_L, DM_BTN_R}, {DM_BTN_ZL, DM_BTN_ZR}, {DM_BTN_MINUS, DM_BTN_PLUS},
     };
     int side = style == STYLE_JOYRIGHT;
+    int horizontal = atomic_load_explicit(&g_hold_type, memory_order_relaxed) == JOY_HOLD_HORIZONTAL;
     uint64_t f = 0;
-    for (size_t i = 0; i < sizeof pairs / sizeof pairs[0]; i++) if (b & (pairs[i][0] | pairs[i][1])) f |= pairs[i][side];
+    if (horizontal) {
+        static const struct { uint32_t src, out[2]; } buttons[] = {   // {pressed on the whole controller, {left Joy-Con, right Joy-Con}}
+            {DM_BTN_A | DM_BTN_RIGHT, {DM_BTN_DOWN, DM_BTN_X}},
+            {DM_BTN_B | DM_BTN_DOWN, {DM_BTN_LEFT, DM_BTN_A}},
+            {DM_BTN_X | DM_BTN_UP, {DM_BTN_RIGHT, DM_BTN_Y}},
+            {DM_BTN_Y | DM_BTN_LEFT, {DM_BTN_UP, DM_BTN_B}},
+            {DM_BTN_LS | DM_BTN_RS, {DM_BTN_LS, DM_BTN_RS}},
+            {DM_BTN_L, {1u << 24, 1u << 26}},   // left SL, right SL
+            {DM_BTN_R, {1u << 25, 1u << 27}},   // left SR, right SR
+            {DM_BTN_ZL | DM_BTN_ZR, {DM_BTN_ZL, DM_BTN_ZR}},
+            {DM_BTN_MINUS | DM_BTN_PLUS, {DM_BTN_MINUS, DM_BTN_PLUS}},
+        };
+        for (size_t i = 0; i < sizeof buttons / sizeof buttons[0]; i++) if (b & buttons[i].src) f |= buttons[i].out[side];
+    } else {
+        for (size_t i = 0; i < sizeof pairs / sizeof pairs[0]; i++) if (b & (pairs[i][0] | pairs[i][1])) f |= pairs[i][side];
+    }
     int64_t l = (int64_t)a[0] * a[0] + (int64_t)a[1] * a[1], r = (int64_t)a[2] * a[2] + (int64_t)a[3] * a[3];   // ax() gives 16-bit values: the squares' sum fits
     int from = r > l ? 2 : 0;
     int32_t x = a[from], y = a[from + 1];
-    a[0] = a[1] = a[2] = a[3] = 0; a[2 * side] = x; a[2 * side + 1] = y;
+    a[0] = a[1] = a[2] = a[3] = 0;
+    if (horizontal) {   // the game turns a sideways Joy-Con's physical axes upright: the inverse rotation for each side
+        a[2 * side] = side ? -y : y;
+        a[2 * side + 1] = side ? x : -x;
+    } else {
+        a[2 * side] = x; a[2 * side + 1] = y;
+    }
     return f;
 }
 static void fill(NpadState *s, uint32_t id, uint32_t style) {
@@ -559,8 +587,7 @@ HLE_FORCE("_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyDualStateEiRKj", "dual Joy-Co
 HLE_FORCE("_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyLeftStateEiRKj", "left Joy-Con states: a whole controller when the game takes only single Joy-Cons and no right one (pad_style)", int, h_hid_StatesJoyLeft, NpadState *s, int n, const uint32_t *id) { return states(s, n, *id, STYLE_JOYLEFT); }
 HLE_FORCE("_ZN2nn3hid13GetNpadStatesEPNS0_17NpadJoyRightStateEiRKj", "right Joy-Con states: a whole controller when the game takes only single Joy-Cons (pad_style)", int, h_hid_StatesJoyRight, NpadState *s, int n, const uint32_t *id) { return states(s, n, *id, STYLE_JOYRIGHT); }
 HLE_FORCE("_ZN2nn3hid14DisconnectNpadERKj", "disconnect a controller; ignored by the host", void, h_hid_Disconnect, const uint32_t *id) { (void)id; }
-static uint32_t g_hold_type;
-HLE_FORCE("_ZN2nn3hid18SetNpadJoyHoldTypeENS0_15NpadJoyHoldTypeE", "Joy-Con hold orientation; the host only records it", void, h_hid_HoldType, int t) { g_hold_type = (uint32_t)t; }
+HLE_FORCE("_ZN2nn3hid18SetNpadJoyHoldTypeENS0_15NpadJoyHoldTypeE", "Joy-Con hold orientation: a whole controller shown as one Joy-Con turns with it (single_joy_fold)", void, h_hid_HoldType, int t) { atomic_store_explicit(&g_hold_type, (uint32_t)t, memory_order_relaxed); }
 HLE_FORCE("_ZN2nn3hid20GetNpadJoyAssignmentERKj", "Joy-Con assignment: dual", int, h_hid_GetJoyAssign, const uint32_t *id) { (void)id; return 0; }
 HLE_FORCE("_ZN2nn3hid30SetNpadJoyAssignmentModeSingleERKj", "Joy-Con single assignment; ignored by the host", void, h_hid_JoySingle, const uint32_t *id) { (void)id; }
 HLE_FORCE("_ZN2nn3hid18SwapNpadAssignmentERKjS2_", "swap controller ids; ignored by the host", void, h_hid_Swap, const uint32_t *a, const uint32_t *b) { (void)a; (void)b; }
@@ -855,7 +882,7 @@ HLE_FORCE("_ZN2nn3hid12GetNpadStateEPNS0_16NpadJoyLeftStateERKj", "left Joy-Con 
 HLE_FORCE("_ZN2nn3hid12GetNpadStateEPNS0_17NpadJoyRightStateERKj", "right Joy-Con current state: a whole controller when the game takes only single Joy-Cons (pad_style)", void, h_hid_StateJoyRight, NpadState *s, const uint32_t *id) { fill(s, *id, STYLE_JOYRIGHT); }
 
 static uint32_t g_comm_mode, g_hh_mode;
-HLE_FORCE("_ZN2nn3hid18GetNpadJoyHoldTypeEv", "Joy-Con hold orientation: returns the value that was set", int, h_hid_GetHold, void) { return (int)g_hold_type; }
+HLE_FORCE("_ZN2nn3hid18GetNpadJoyHoldTypeEv", "Joy-Con hold orientation: returns the value that was set", int, h_hid_GetHold, void) { return (int)atomic_load_explicit(&g_hold_type, memory_order_relaxed); }
 HLE_FORCE("_ZN2nn3hid24GetSupportedNpadStyleSetEv", "supported controller styles: all", uint32_t, h_hid_GetStyles, void) { return g_styles_supported; }
 HLE_FORCE("_ZN2nn3hid24GetNpadCommunicationModeEv", "wireless communication mode: returns the value that was set", int, h_hid_GetComm, void) { return (int)g_comm_mode; }
 HLE_FORCE("_ZN2nn3hid24SetNpadCommunicationModeENS0_21NpadCommunicationModeE", "wireless communication mode; the host only records it", void, h_hid_SetComm, int m) { g_comm_mode = (uint32_t)m; }

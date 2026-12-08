@@ -78,6 +78,7 @@ static void *signaller(void *unused) {
 int main(void) {
     alarm(20);
     me_handle = svc_thread_main_init();
+    { thr_t *busy = calloc(1, sizeof *busy); busy->started = busy->entered = 1; busy->handle = 0x2000; pthread_mutex_lock(&G); busy->all = g_all; g_all = busy; pthread_mutex_unlock(&G); }   // another guest thread at work: the 2 ms start holds (yield pacing backs off sooner when none is)
     poll_run(500, 0, 0);
     puts("PASS: 500 ns condition variable waits back off at 2 ms, not before");
     poll_run(30, 1, 0);

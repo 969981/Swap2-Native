@@ -990,6 +990,7 @@ HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", "fsp-srv → pread(2)", 
             return err_res("pread", "fd"); }
         if (r == 0) break;
         got += r;
+        reprep = 0;   // the 8 retries are for EFAULTs in a row with no progress, not for the whole read: a large read into tracked pages meets several (peanuts-native 72be2ba8, MIT)
     }
     *out = got;
     fs_stat_note(1, fst0, got);

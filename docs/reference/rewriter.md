@@ -368,6 +368,20 @@ To enroll a cut for any game's own module:
 - **Fix:** on Android arm64, `crash.c` `on_crash` decodes the instruction at a `BUS_ADRALN` (`lse_unaligned.h`: LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX, LDUMIN, SWP and CAS, 32 and 64 bit, every acquire / release form, also with the result register XZR) and does it again atomically on the aligned 16-byte block holding the bytes (`ldaxp` / `stlxp`, so an aligned atomic on a neighbouring word stays ordered with it). It writes the old value to the register and goes on at the next instruction. Bytes across a 16-byte block are done under a lock, atomic only against another such access. Each access costs one signal; the log line `[dm] unaligned atomic ... done in software: this CPU has no FEAT_LSE2` comes at the 1st, 1,000th and 100,000th. Unit test: `t_lse_unaligned`. Ported from Banana Native v0.3.40 (commit e6b6f0d0, MIT).
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game), in Banana Native (their issue #343, Galaxy S21 Ultra); not yet seen on this fork's test phones, and not checked on an Armv8.2 phone here (open).
 
+### Pointer authentication instructions on a CPU without FEAT_PAuth (Android)
+
+- **Symptom:** the game stops at once with `CRASH sig=4` (SIGILL) and the app says the CPU does not run an instruction. The PC is at a `retab` (`d65f0fff`) near the start of the code: `sdk+0x16ffec` on Zelda: Ocarina of Time, where the function opened with `pacibsp`. This happens on an Armv8.2 phone (Redmi Note 12 Pro+: Dimensity 1080, Cortex-A78 / A55, `/proc/cpuinfo` without `paca pacg`) and not on newer ones.
+- **Cause:** Switch 2 code is built for a CPU with FEAT_PAuth (Armv8.3; the Switch 2's Cortex-A78C has it). It uses the instructions' non-hint forms: `retaa` / `retab`, `pacib` / `autib` / `xpaci Xd` and `pacga` (the SDK's fibers), and in principle `braa` / `blraa` / `ldraa`. Without PAuth those are UNDEFINED. The hint forms (`pacibsp`, `autibsp`) are NOPs there, so the code signs nothing and only the non-hint forms trap. Counted on 2026-12-07 in the Android packs of Ocarina of Time, Splatoon Raiders, Star Fox, Hyrule Warriors: Age of Imprisonment, Mario Tennis Fever and the 0400A3A01EE4C000 dump: 1,000 to 196,000 `retab` per main, about 22,600 per sdk, 2 to 7 `pacib` / `autib` / `xpaci` and 0 or 58 `pacga` in sdk. None had `ldraa` / `ldrab`, `braa` / `blraa` or any in the patch areas.
+- **Fix:** `loader.c` `map_image` (Android) runs `pac_lift.h` over each module's text and patch areas before sealing them, when `getauxval(AT_HWCAP)` lacks `HWCAP_PACA` (address keys) or `HWCAP_PACG` (generic key). Each instruction becomes what it does on an unsigned pointer, one word for one:
+  - `retaa` / `retab` → `ret`; `braa(z)` / `blraa(z)` and the B forms → `br` / `blr Xn`;
+  - every `pac*` / `aut*` / `xpac* Xd` → NOP; `pacga Xd` → `mov Xd, #0`, so a seal is the same wherever it is made and checked, as with the fibers' `pacga`;
+  - `ldraa` / `ldrab` → `ldr` (unsigned offset), `ldur` or `ldr` pre-index; an offset none of these holds stays as it is, with a `[RED]` line;
+  - the hint forms → NOP as well, already the CPU's behaviour, so that `DM_PAC_LIFT=1` reproduces a CPU without PAuth on a phone with it.
+
+  `DM_PAC_LIFT=0` turns the lift off. The log names each module area lifted and the counts. Unit test: `t_android_paclift` (every form assembled by clang, against the instruction it becomes).
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) on the Redmi Note 12 Pro+ (Mali-G68), 2026-12-07: with the lift it ran twice for 4 minutes with PanVK r10 and no crash; the log listed main's 126,456 `ret` and sdk's 22,524 `ret`, 10 `pac` / `aut` / `xpac` and 58 `pacga`, plus 3 hints in sdk's patch area.
+- **Check:** the log line `pointer authentication lifted from the game's code (this CPU has no FEAT_PAuth)`, then one `<module>+0x0: lifted N RET ...` per area; `grep -o 'paca\|pacg' /proc/cpuinfo` on the phone.
+
 ## Relocations and module layout
 
 ### Packed relative relocations (DT_RELR)
@@ -393,6 +407,14 @@ To enroll a cut for any game's own module:
 - **Fix:** `patch_nso.py` scans code ranges in 1 MB pieces and distributes spin candidates across forked workers. Each pool inherits the image and analysis state at that pass; workers return addresses, and the parent rebuilds accepted spin regions in address order before emitting patches. SIGTERM exits through Python's cleanup so the pool terminates and joins its children. `DM_REWRITE_J` must be a positive integer (`1` runs serially), checked before loading modules; the NSP script honours an explicit value and otherwise chooses its budget from the core and module counts. These changes apply to every NSO and NRO; patch selection and runtime semantics stay the same.
 - **Found on:** [Breath of the Wild](../../dm/games/01007EF00011E000/README.md#found-on-this-game).
 - **Check:** synthetic tests cover SIGTERM during active pool jobs, invalid counts and explicit worker limits through the packing script. The original speed measurements and module comparisons are in [PR #761](https://github.com/seedds/nxnative/pull/761); their timings are contributor measurements, not local regression results. Local game validation is recorded in Breath of the Wild's note; other games and NROs have no new local runtime validation here.
+
+### A rewrite that never ends after its last pool job
+
+- **Symptom:** a rewrite with two or more workers now and then never ends on a PC: the work is done, and one worker process waits for ever with one thread on a lock, its parent waiting for it.
+- **Cause:** the SIGTERM handler at the top of `patch_nso.py` (`sys.exit(143)`, so that a cancelled rewrite unwinds its pool) is inherited by the forked pool workers. Every `with Pool` ends with `terminate()`, which sends each worker SIGTERM while it waits for its next task; the worker then raised `SystemExit` at that point and could wait for ever on a lock it held.
+- **Fix:** the pool's workers start with the system's SIGTERM (`pool_worker`, the pool's initializer), so `terminate()` ends them; SIGTERM is blocked while the pool forks them (`fork_pool`), so one sent meanwhile reaches each worker after it has its own, and the parent through its handler. A cancelled rewrite still unwinds the pool as before. Output, patch selection and the rewrite key are unchanged: the workers' signal handling is all that changed, so the earlier file is kept as equivalent (`dm/tools/rewriter_equiv/patch_nso.py.b958aa5b`). Ported from Peanuts Native 911318a3 (MIT).
+- **Found on:** Peanuts Native's tool tests on Linux (WSL2, Python 3.14.4), with two to eight workers.
+- **Check:** `dm/tools/tests/test_rewrite_parallel.py` ends pools of eight workers while they wait.
 
 ### The spin-wait search's decode cache is per head
 

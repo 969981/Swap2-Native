@@ -15,6 +15,7 @@ static int g_nanp;   // DM_VK_NAN_PRESERVE (host_csm)
 #include "vka_memreport.h"   // DM_VK_MEMREPORT: the driver's memory by object type (DroidPlay Core 151f1557)
 #include "vka_remap_probe.h"   // advertised placed maps that refuse the pools' remaps (Banana Native v0.3.44)
 #include "vka_shmcap.h"   // a Qualcomm GPU's real compute shared memory
+#include "vka_auto.h"   // vka_qcom_old: Qualcomm's own driver before 512.800 (DM_VK_DESC_LOCK)
 
 // The device's facts as init_once found them, for the game's log (said once by vka_mem.c at the first memory pool: init_once runs before that log is open)
 static char g_facts[3][900];
@@ -96,6 +97,43 @@ static int placed_kill_check(int forget, int threshold, int asked) {
     return r.use_alias;
 }
 #include "vka_validation.inc"
+// DM_VK_DESC_LOCK: descriptor writes one thread at a time on Qualcomm's own driver before 512.800 (Peanuts Native 6ea3acb0, MIT; docs/reference/rendering.md "Two
+// threads writing descriptors at once on Qualcomm's driver before 512.800"). The encoder thread (vka_enc.c) makes the replay's vkCmdPushDescriptorSetKHR calls while
+// the replay thread goes on with its own vkUpdateDescriptorSets (the texture pool's set, layouts past maxPushDescriptors, the presenter's). Vulkan allows that: the
+// calls name different objects. Peanuts Native found 512.676.53 (AYN Thor) crashing in one place both calls reach (vulkan.adreno.so+0x1ed124, a read at 0xa8: from
+// vkCmdPushDescriptorSetKHR on vk-enc and from vkUpdateDescriptorSets on vk-replay), never with the encoder off (DM_VK_ENC=0) or with descriptor sets in place of
+// pushes, the two states with one thread writing descriptors; four of its games drew wrong on 512.676 / 512.762 in the same state. So on those drivers every
+// vkUpdateDescriptorSets and vkCmdPushDescriptorSetKHR of the vk table takes one mutex, and push descriptors stay. Unset: on with Qualcomm's own driver before 512.800
+// (vka_auto.h vka_qcom_old), off elsewhere (891.x, Turnip, Mali); DM_VK_DESC_LOCK=0 / 1 (restart) turns it off or on with any driver
+_Static_assert(VKA_DRV_QCOM == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VKA_DRV_TURNIP == VK_DRIVER_ID_MESA_TURNIP, "vka_auto.h driver IDs");
+static pthread_mutex_t g_desc_mu = PTHREAD_MUTEX_INITIALIZER;
+static PFN_vkUpdateDescriptorSets g_desc_upd; static PFN_vkCmdPushDescriptorSetKHR g_desc_push;
+int vka_desc_lock_on; _Atomic uint64_t vka_desc_lock_calls, vka_desc_lock_waits;
+static inline void desc_lock(void) {
+    atomic_fetch_add_explicit(&vka_desc_lock_calls, 1, memory_order_relaxed);
+    if (pthread_mutex_trylock(&g_desc_mu)) { atomic_fetch_add_explicit(&vka_desc_lock_waits, 1, memory_order_relaxed); pthread_mutex_lock(&g_desc_mu); }
+}
+static void VKAPI_CALL desc_upd(VkDevice d, uint32_t nw, const VkWriteDescriptorSet *w, uint32_t nc, const VkCopyDescriptorSet *c) {
+    desc_lock(); g_desc_upd(d, nw, w, nc, c); pthread_mutex_unlock(&g_desc_mu);
+}
+static void VKAPI_CALL desc_push(VkCommandBuffer cb, VkPipelineBindPoint bp, VkPipelineLayout l, uint32_t set, uint32_t n, const VkWriteDescriptorSet *w) {
+    desc_lock(); g_desc_push(cb, bp, l, set, n, w); pthread_mutex_unlock(&g_desc_mu);
+}
+// Before vka_enc_install, so the encoder's own entry for the push (its copy of the vk table's) is the locked one
+static void desc_lock_install(const char *driver_name) {
+    int old = vka_qcom_old(V.driver_id, V.props.driverVersion);
+    char ver[32]; vka_qcom_version(V.props.driverVersion, ver, sizeof ver);
+    char e[8]; int set = vka_env_str("DM_VK_DESC_LOCK", e, sizeof e) == 1;
+    vka_desc_lock_on = VKA_ENV("DM_VK_DESC_LOCK", old) != 0;
+    if (vka_desc_lock_on && vk.vkUpdateDescriptorSets && !g_desc_upd) {
+        g_desc_upd = vk.vkUpdateDescriptorSets; vk.vkUpdateDescriptorSets = desc_upd;
+        if (vk.vkCmdPushDescriptorSetKHR) { g_desc_push = vk.vkCmdPushDescriptorSetKHR; vk.vkCmdPushDescriptorSetKHR = desc_push; }
+    }
+    if (old || set)
+        VLOG("descriptor writes: %s (%s; driver %s, driver ID %d, version %s%s)", vka_desc_lock_on ? "one thread at a time" : "not serialized",
+             set ? (vka_desc_lock_on ? "DM_VK_DESC_LOCK=1" : "DM_VK_DESC_LOCK=0") : "Qualcomm's driver before 512.800", driver_name && *driver_name ? driver_name : "?", V.driver_id,
+             V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY ? ver : "n/a", old ? ", before 512.800" : "");
+}
 static int init_once(void) {
     void *lib = vka_driver_open();   // DM_VK_DRIVER: a custom driver through libadrenotools (vka_driver.c); NULL = the system's
     if (!lib) lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
@@ -122,6 +160,14 @@ static int init_once(void) {
     VkApplicationInfo ai = {VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "nxnative", .pEngineName = "nxnative", .apiVersion = VK_API_VERSION_1_3};
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &ai, .enabledExtensionCount = niext, .ppEnabledExtensionNames = iext,
                                 .enabledLayerCount = nlayer, .ppEnabledLayerNames = &layer};
+    // PanVK and vertex-stage stores: PanVK exposes vertexPipelineStoresAndAtomics only on Mali v13+ (its drirc pan_enable_vertex_pipeline_stores_atomics; older Malis
+    // may shade a vertex more than once, or speculatively, under IDVS), so the texture pool reads' marks (vka_tex.c "Texture pool reads") could not be written from a
+    // vertex stage, and the first library module that reads the pool there put every slot back to eager: every registered texture made and kept. Zelda's Kokiri load on
+    // a Mali-G68 (PanVK r10, 8 GB) held 2.6 GiB of images, 3,400 named by live slots, and lmkd killed it (2026-12-07). The marks are an atomic OR of a bit in a bitmap
+    // at the read's ID masked to the bitmap's 2^20 bits (vka_spvpatch.h vka_spv_pool_fb): a vertex shaded twice or speculatively sets a bit already set, or one more image is made; Mesa's
+    // compiler keeps vertex-stage stores under IDVS (bifrost_nir_lower_vs_atomics). The driver's switch, read as a driconf option from the environment when the instance
+    // is made: set before vkCreateInstance, only PanVK reads it. DM_VK_PANVK_VSTORES=0 (restart): not set (the driver's default); a value the user set is kept
+    if (VKA_ENV("DM_VK_PANVK_VSTORES", 1) && !getenv("pan_force_enable_shader_atomics")) setenv("pan_force_enable_shader_atomics", "true", 0);
     const VkAllocationCallbacks *vka_hostmem_callbacks(void);   // DM_VK_HOSTMEM=1: the driver's host memory counted (vka_hostmem.c); NULL otherwise
     VkResult r = vk.vkCreateInstance(&ici, vka_hostmem_callbacks(), &V.inst);
     if (r) { VRED("vkCreateInstance %d", r); return 0; }
@@ -187,6 +233,25 @@ static int init_once(void) {
     int x_gpl = has_ext(de, nde, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) && has_ext(de, nde, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
     if (x_gpl) { dext[ndext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME; dext[ndext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME; }
     int mesh_ext = has_ext(de, nde, VK_EXT_MESH_SHADER_EXTENSION_NAME); const char *mesh_env = getenv("DM_VK_MESH");   // restart only: the device's extensions
+    // PanVK and the gralloc's window buffers: on a Mali phone ARM's gralloc gives the swapchain's buffers a layout of its own (not linear) for the GPU and compositor usages
+    // the driver asks for, and PanVK imports every window buffer as linear, so the host's copy into it lands where the display does not read: a black screen with the
+    // pre-rotated copy, the buffer's old bytes in bands of 64 rows with the blit, while the game's own frame is right (the Redmi Note 12 Pro+, Mali-G68, PanVK r10,
+    // 2026-12-07). The driver's own switch, MESA_GRALLOC_LINEAR=1 (or the property debug.mesa_gralloc_linear), adds CPU usage to those buffers so the gralloc lays them out
+    // linearly; it turns that on by itself only where ro.hardware.vulkan is "samsung". Set before the device and its swapchain exist (the driver reads it once); a value
+    // the user set is kept (MESA_GRALLOC_LINEAR=0: the gralloc's own layout)
+    {
+        VkPhysicalDeviceDriverProperties dpg = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 ppg = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dpg};
+        vk.vkGetPhysicalDeviceProperties2(V.pd, &ppg);
+        if (dpg.driverID == VK_DRIVER_ID_MESA_PANVK) {
+            const char *gl = getenv("MESA_GRALLOC_LINEAR");
+            if (!gl) setenv("MESA_GRALLOC_LINEAR", "1", 0);
+            VLOG("PanVK: window buffers in a linear layout (MESA_GRALLOC_LINEAR=%s%s): the driver imports the gralloc's window buffers as linear", gl ? gl : "1", gl ? ", set by the user" : "");
+            const char *pa = getenv("pan_force_enable_shader_atomics"); VkPhysicalDeviceFeatures pf; vk.vkGetPhysicalDeviceFeatures(V.pd, &pf);
+            VLOG("PanVK: vertex-stage stores %s (pan_force_enable_shader_atomics=%s; DM_VK_PANVK_VSTORES=0: the driver's default): the texture pool reads' marks %s",
+                 pf.vertexPipelineStoresAndAtomics ? "on" : "off", pa ? pa : "unset", pf.vertexPipelineStoresAndAtomics ? "are written from vertex stages too" : "cannot be written from vertex stages (every slot eager once a vertex module reads the pool)");
+        }
+    }
     // Qualcomm's own driver (driver ID 8) draws NVN2's task and mesh programs through the compute fallback (vka_mesh.inc) even where it has VK_EXT_mesh_shader (the
     // Adreno 840 and 850 packages): its native mesh pipelines drew Ocarina of Time's scene as scattered garbage triangles on an Adreno 850 (891.14), and on the Adreno 840
     // put that game's foliage colour pass behind its own mesh depth prepass (DroidPlay Core f7447509), where the fallback, which every Adreno 830 package runs, draws it
@@ -265,11 +330,13 @@ static int init_once(void) {
     f2.features.robustBufferAccess &= VKA_ENV("DM_VK_ROBUST_DIAG", 0) != 0; f13.robustImageAccess = VK_FALSE;
     f12.bufferDeviceAddressCaptureReplay = VK_FALSE; f12.bufferDeviceAddressMultiDevice = VK_FALSE;
     frob.robustBufferAccess2 = VK_FALSE; frob.robustImageAccess2 = VK_FALSE;   // only nullDescriptor: unbound slots read a null descriptor
+    // DM_VK_NULL_DESC=0 (diagnostic, restart): the replay takes the device as one without null descriptors (Arm's Mali driver): placeholders in the set 0 bindings and the
+    // texture pool slots (vka_draw.c placeholder, vka_tex.c pool_ph), on a device where that path can be run and compared (the feature itself stays enabled)
     // Mesh shading: the task and mesh stages only (multiview, shading-rate and query support each need more of the device than the replay enables or uses)
     fmesh.multiviewMeshShader = VK_FALSE; fmesh.primitiveFragmentShadingRateMeshShader = VK_FALSE; fmesh.meshShaderQueries = VK_FALSE;
     if (x_mesh && !fmesh.meshShader) fmesh.taskShader = VK_FALSE;   // (task shading is of no use without mesh shading)
     V.indirect_count = f12.drawIndirectCount && f2.features.multiDrawIndirect;
-    V.push_desc = x_push; V.vin_dyn = x_vin && fvin.vertexInputDynamicState; V.null_desc = x_rob && frob.nullDescriptor; V.ext_storage = f2.features.shaderStorageImageExtendedFormats; V.idx8 = x_i8 && fi8.indexTypeUint8;
+    V.push_desc = x_push; V.vin_dyn = x_vin && fvin.vertexInputDynamicState; V.null_desc = x_rob && frob.nullDescriptor && VKA_ENV("DM_VK_NULL_DESC", 1); V.ext_storage = f2.features.shaderStorageImageExtendedFormats; V.idx8 = x_i8 && fi8.indexTypeUint8;
     V.divisor = x_div && fdiv.vertexAttributeInstanceRateDivisor; V.logic_op = f2.features.logicOp; V.dual_src = f2.features.dualSrcBlend; V.geom = f2.features.geometryShader;
     V.tess = f2.features.tessellationShader; V.depth_clamp = f2.features.depthClamp; V.fill_lines = f2.features.fillModeNonSolid; V.depth_bias_clamp = f2.features.depthBiasClamp;
     V.depth_bounds = f2.features.depthBounds && VKA_ENV("DM_VK_DEPTH_BOUNDS", 1);   // (enabled with the rest of f2; DM_VK_DEPTH_BOUNDS=0: the bounds ignored, as before; Banana Native v0.3.51, 94009e1d)
@@ -442,6 +509,7 @@ static int init_once(void) {
     VLOG("colour blend state: %s", V.eds3 ? "dynamic (EDS3: blend enable, equation and write mask set per draw, out of the pipeline key; DM_VK_EDS3=0 in the pipeline)"
          : x_eds3 ? "in the pipeline (EDS3 without the three features or their entry points)" : eds3_env && !strcmp(eds3_env, "0") ? "in the pipeline (DM_VK_EDS3=0)"
          : "in the pipeline (EDS3 not on this device, or off on this driver: DM_VK_EDS3=1 tries it)");
+    desc_lock_install(pdr.driverName);   // DM_VK_DESC_LOCK, before the encoder takes the push entry
     vka_enc_install();
     vka_gbar_install();   // on top of the encoder: sees every work command the replay records (vka_gbar.c)
     const VkPhysicalDeviceLimits *lim = &V.props.limits;
@@ -578,11 +646,31 @@ static held_t g_held[NHELD]; static uint64_t g_held_in, g_held_out;   // (under 
 static _Atomic uint64_t g_held_n, g_held_peak;
 static _Atomic uint64_t g_gate_open_v;   // the last gate value opened (hold mode)
 int vka_gate_hold_mode(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_VK_GATE_HOLD"); v = !e || atoi(e); } return v; }
+// A submission the driver refused for memory (VK_ERROR_OUT_OF_DEVICE_MEMORY / OUT_OF_HOST_MEMORY: on Adreno the kernel's command and context memory, which the work
+// already on the queue holds until it completes) is tried again once that work is done, up to 3 times (an idea from Longshot's Ocarina of Time port, submit_retry.h,
+// reimplemented). Vulkan leaves everything a failed vkQueueSubmit names unchanged (its command buffers, semaphores and fence), so the same submission can go again; before,
+// it was lost: its timeline value never came, and every wait for it ran to the hang timeout. The wait is for the main timeline's last value already in the driver's queue
+// (g_tl_sent: not one still held behind a gate, which needs this lock to go), bounded at 2 s, under V.qmu so nothing passes the refused submission in the queue's order.
+// The log says each refusal and whether the submission then went (the first 8 of each)
+static uint64_t g_tl_sent;   // the highest V.tl value a successful vkQueueSubmit signals (under V.qmu)
 static VkResult held_submit(const held_t *h) {   // (under V.qmu)
     VkTimelineSemaphoreSubmitInfo ti = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .waitSemaphoreValueCount = h->nw, .pWaitSemaphoreValues = h->wv, .signalSemaphoreValueCount = h->ns, .pSignalSemaphoreValues = h->sv};
     VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .pNext = &ti, .waitSemaphoreCount = h->nw, .pWaitSemaphores = h->ws, .pWaitDstStageMask = h->wst,
                        .commandBufferCount = h->cb ? 1 : 0, .pCommandBuffers = &h->cb, .signalSemaphoreCount = h->ns, .pSignalSemaphores = h->sig};
-    return vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, h->fence);
+    VkResult r = VK_ERROR_DEVICE_LOST; int t = 0;
+    for (; t < 4; t++) {
+        if (vka_hung()) return VK_ERROR_DEVICE_LOST;
+        r = vk.vkQueueSubmit(V.q, 1, &si, h->fence);
+        if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY && r != VK_ERROR_OUT_OF_HOST_MEMORY) break;
+        if (t == 3 || !VKA_ENV("DM_VK_SUBMIT_RETRY", 1)) break;
+        uint64_t v = g_tl_sent; VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &V.tl, .pValues = &v};
+        VkResult w = v ? vk.vkWaitSemaphores(V.dev, &wi, 2000000000ull) : VK_SUCCESS;
+        { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("vkQueueSubmit refused for memory (%d): tried again after the queue's work up to fence %llu (%s)", r, (unsigned long long)v, w ? "not reached in 2 s" : "done"); }
+        if (w == VK_ERROR_DEVICE_LOST) return w;
+    }
+    if (!r) for (uint32_t i = 0; i < h->ns; i++) if (h->sig[i] == V.tl && h->sv[i] > g_tl_sent) g_tl_sent = h->sv[i];
+    if (t) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("vkQueueSubmit refused for memory: %s after %d tries (%d)", r ? "still refused" : "went", t + 1, r); }
+    return r;
 }
 // Hands h over: to the queue, or behind a gate that is not open yet (and behind what is held already). Under V.qmu
 static VkResult held_or_submit(const held_t *h) {
@@ -1104,10 +1192,15 @@ void vka_scratch_retire(uint64_t fence) { retire(0, fence); }
 // When the batches in flight hold more than DM_VK_UPLOAD_INFLIGHT_MB (live, default 256) of staging, the replay thread waits for the oldest. Only a new image is safe here:
 // nothing recorded earlier in the submission reads it (a re-upload of a live image stays in the submission, in order with the draws before it). DM_VK_UPLOAD_BATCH=0 (live)
 // records first contents into the submission, as before
+// A batch also goes when it holds DM_VK_UPLOAD_BATCH_CMDS copies (live, default 256), and a sent batch's command buffer is reset as soon as the GPU has run it, not when
+// its slot comes round again 16 batches later: a driver that makes copies with its own draws or dispatches (Mesa's vk_meta: PanVK) keeps objects for each copy until
+// the command buffer is reset, and PanVK on Arm's kbase maps each of them (16-28 KiB each on /dev/mali0). Zelda: Ocarina of Time's load into the Kokiri Forest recorded
+// ~18,000 copies into the batches (64 MiB of staging each), whose objects stayed mapped in the 16 slots until the process ran out of memory maps (65,530; Redmi Note 12
+// Pro+, 2026-12-07; found with DM_VK_MMAP_TRACE=1)
 enum { NUP = 16 };
-static struct { VkCommandBuffer cb; uint64_t val; } g_ub[NUP];
+static struct { VkCommandBuffer cb; uint64_t val; int dirty; } g_ub[NUP];   // dirty: recorded since its last reset
 static VkCommandPool g_upool; static uint64_t g_uval; static int g_ui = -1; static unsigned g_unext;   // g_ui: the open batch's slot (-1: none); replay thread only
-static uint64_t g_n_ubatch, g_n_uwait, g_uwait_ns;
+static uint64_t g_n_ubatch, g_n_uwait, g_uwait_ns, g_n_ucmdsent, g_n_ureset; static uint32_t g_ucmds;   // g_ucmds: copies in the open batch
 static int up_wait(uint64_t v) {   // 1 = the upload timeline reached v
     if (up_done() >= v) return 1;
     VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &g_utl, .pValues = &v};
@@ -1118,6 +1211,11 @@ static int up_wait(uint64_t v) {   // 1 = the upload timeline reached v
     return !r || vka_hung();
 }
 int vka_up_on(void) { return VKA_ENV("DM_VK_UPLOAD_BATCH", 1) != 0; }
+static void up_release_done(void) {   // the sent batches the GPU has run: their command buffers reset (what the driver keeps for their copies goes back)
+    if (!g_upool) return;
+    uint64_t done = up_done();
+    for (int i = 0; i < NUP; i++) if (i != g_ui && g_ub[i].dirty && g_ub[i].val && g_ub[i].val <= done) { vk.vkResetCommandBuffer(g_ub[i].cb, vka_cb_reset_flags()); g_ub[i].dirty = 0; g_n_ureset++; }
+}
 VkCommandBuffer vka_up_begin(void) {
     if (g_ui < 0) {
         static int failed; if (failed) return VK_NULL_HANDLE;
@@ -1136,10 +1234,12 @@ VkCommandBuffer vka_up_begin(void) {
         unsigned k = g_unext % NUP;   // (16 slots: the backpressure below keeps them mostly done)
         if (g_ub[k].val && !up_wait(g_ub[k].val)) return VK_NULL_HANDLE;   // (its batch still runs: the caller records into the submission)
         g_unext++;
-        vk.vkResetCommandBuffer(g_ub[k].cb, vka_cb_reset_flags());
+        up_release_done();
+        if (g_ub[k].dirty) { vk.vkResetCommandBuffer(g_ub[k].cb, vka_cb_reset_flags()); g_ub[k].dirty = 0; }
         VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        g_ub[k].dirty = 1;   // (a failed begin leaves it to be reset too)
         if (vk.vkBeginCommandBuffer(g_ub[k].cb, &bi)) return VK_NULL_HANDLE;
-        g_ui = (int)k;
+        g_ui = (int)k; g_ucmds = 0;
     }
     vka_scr_up = 1;
     return g_ub[g_ui].cb;
@@ -1154,11 +1254,15 @@ VkCommandBuffer vka_up_cur(VkCommandBuffer cb) {   // the open batch when cb was
     if (g_ui >= 0) return g_ub[g_ui].cb;
     VkCommandBuffer n = vka_up_begin(); return n ? n : up_fallback();
 }
+void vka_up_copies(VkCommandBuffer cb, uint32_t n) { if (g_ui >= 0 && cb == g_ub[g_ui].cb) g_ucmds += n; }
 VkCommandBuffer vka_up_point(VkCommandBuffer cb) {
     if (g_ui < 0 || cb != g_ub[g_ui].cb) return cb;
+    g_ucmds++;   // (a point follows each copy of an upload's loop; upload_mt counts its own with vka_up_copies)
     pthread_mutex_lock(&g_smu); VkDeviceSize n = g_ubytes; pthread_mutex_unlock(&g_smu);
-    double mb = VKA_ENVF("DM_VK_UPLOAD_BATCH_MB", 64.0);
-    if ((double)n < mb * 1048576.0) return cb;
+    double mb = VKA_ENVF("DM_VK_UPLOAD_BATCH_MB", 64.0); int cmax = VKA_ENV("DM_VK_UPLOAD_BATCH_CMDS", 256);
+    int by_cmds = cmax > 0 && g_ucmds >= (uint32_t)cmax;
+    if ((double)n < mb * 1048576.0 && !by_cmds) return cb;
+    if (by_cmds && (double)n < mb * 1048576.0 && !g_n_ucmdsent++) VLOG("upload batch sent at %u copies (%.1f MiB of staging): DM_VK_UPLOAD_BATCH_CMDS=%d copies a batch at most (0: by staging alone)", g_ucmds, n / 1048576.0, cmax);
     vka_up_flush();
     VkCommandBuffer nb = vka_up_begin(); return nb ? nb : up_fallback();
 }
@@ -1190,6 +1294,7 @@ void vka_up_flush(void) {
 // replay thread holds no lock (vka_tex_get after the table lock, chunk, the commit): the present and other threads that take the image table do not wait for the GPU
 void vka_up_throttle(void) {
     if (!g_utl) return;
+    up_release_done();
     double cap = VKA_ENVF("DM_VK_UPLOAD_INFLIGHT_MB", 256.0) * 1048576.0;
     for (;;) {
         uint64_t udone = up_done(), oldest = UINT64_MAX; VkDeviceSize fl = 0;
@@ -1264,9 +1369,11 @@ static int floor_auto(int top, uint64_t f) {
     // clock a frame's span sits just under the period (Super Mario Bros. Wonder's map on the Thor: 9 ms at 680 MHz, 15.8 ms at 550, 59.3 fps either way), so the
     // raise within 1 ms of the period sent it straight back to the highest clock and the floor never left it (2026-11-30)
     if (host_bin ? p90 > per + VKA_ENVF("DM_VK_GPU_FLOOR_OVER", 0.5) : p90 > per - 0.5) cur = top;
-    else if (host_bin) { if (p90 < per - lo && f - changed_f >= 60 && f >= hold_until) { cur = 0; lowered_f = f; } }
+    // A step down only from above 0: at 0 every calm frame took it again and rewrote lowered_f, so a drop never counted as held (the reset below), the backoff only
+    // doubled and each boost after a calm stretch held the highest clock longer, up to 4,800 frames (peanuts-native 6300433a, MIT; the same code here)
+    else if (host_bin) { if (cur > 0 && p90 < per - lo && f - changed_f >= 60 && f >= hold_until) { cur = 0; lowered_f = f; } }
     else if (p90 > per - hi) cur = cur + 25 > top ? top : cur + 25;
-    else if (p90 < per - lo && f - changed_f >= 60 && f >= hold_until) { cur = cur - 25 < 0 ? 0 : cur - 25; lowered_f = f; }
+    else if (cur > 0 && p90 < per - lo && f - changed_f >= 60 && f >= hold_until) { cur = cur - 25 < 0 ? 0 : cur - 25; lowered_f = f; }
     if (cur > was && lowered_f && f - lowered_f < 60) { hold_until = f + backoff; backoff = backoff * 2 > 4800 ? 4800 : backoff * 2; lowered_f = 0; }
     if (lowered_f && f - lowered_f > 600) { backoff = 300; lowered_f = 0; }   // a step down that held
     if (cur != was) { changed_f = f; if (VKA_ENV("DM_VK_GPU_FLOOR_LOG", 0)) VLOG("GPU clock floor %d -> %d %%: frame %llu, span p90 %.1f ms of %.1f", was, cur, (unsigned long long)f, p90, per); }
@@ -1406,8 +1513,235 @@ static void kg_filter(void) {
     if (!g_kf_ioctl) g_kf_ioctl = (int (*)(int, int, ...))dlsym(RTLD_DEFAULT, "ioctl");
     if (g_kf_ioctl) dl_iterate_phdr(kg_filter_cb, NULL);
 }
+// ---------- Which host calls make the driver's memory maps (diagnostic, DM_VK_MMAP_TRACE=1, read at the device) ----------
+// PanVK on Arm's kbase (the Redmi Note 12 Pro+, 2026-12-07) maps every buffer object it makes (kbase SAME_VA memory takes its GPU address from the CPU map), and the
+// Kokiri load in Zelda: Ocarina of Time put ~17,000 new maps of 16, 24 and 28 KiB on /dev/mali0 in a few seconds, past vm.max_map_count; /proc/<pid>/mem cannot read
+// them (I/O error), so what they hold is told by who makes them. With the switch on, the GOT slots for mmap and munmap of the libraries the Vulkan driver brought (the
+// same set as the KGSL filter above) go through mt_mmap / mt_munmap: each shared map of a device or buffer file is keyed by (its size, the first two return addresses in
+// libnxhost.so on its stack, the driver's own return address just below them) and counted live; the largest keys go with the maps report (vka_mem.c maps_hist_log).
+// The offsets are libnxhost.so's and the driver's: llvm-addr2line on the unstripped libnxhost.so names the host's call sites
+#include <unwind.h>
+enum { MT_KEYS = 256, MT_ADDR = 1 << 17, MT_FDS = 256 };
+typedef struct { uintptr_t h0, h1, drv; size_t size; long live, made; } mt_key;
+static mt_key g_mt_k[MT_KEYS]; static int g_mt_nk; static long g_mt_lost, g_mt_full;
+static struct { uintptr_t a; int k; } g_mt_a[MT_ADDR];   // a live map's address -> its key (open addressing; a = 0 empty, k < 0 deleted)
+static signed char g_mt_fd[MT_FDS];   // 0 not looked at, 1 a device or buffer file, -1 not
+static pthread_mutex_t g_mt_mu = PTHREAD_MUTEX_INITIALIZER;
+static void *(*g_mt_mmap)(void *, size_t, int, int, int, off_t); static int (*g_mt_munmap)(void *, size_t);
+static uintptr_t g_mt_host_lo, g_mt_host_hi; static int g_mt_on;
+typedef struct { uintptr_t pc[3]; int nh, depth; } mt_walk;
+static _Unwind_Reason_Code mt_frame(struct _Unwind_Context *c, void *u) {
+    mt_walk *w = u; uintptr_t pc = (uintptr_t)_Unwind_GetIP(c);
+    if (++w->depth > 40) return _URC_END_OF_STACK;
+    if (pc >= g_mt_host_lo && pc < g_mt_host_hi) {
+        if (w->depth <= 2) return _URC_NO_REASON;   // (mt_mmap itself)
+        w->pc[w->nh++] = pc - g_mt_host_lo; return w->nh == 2 ? _URC_END_OF_STACK : _URC_NO_REASON;
+    }
+    if (!w->nh) w->pc[2] = pc;   // the driver's (or libc's) frame nearest the host
+    return _URC_NO_REASON;
+}
+static int mt_is_dev(int fd) {
+    if (fd < 0) return 0;
+    if (fd < MT_FDS && g_mt_fd[fd]) return g_mt_fd[fd] > 0;
+    char p[40], to[48]; snprintf(p, sizeof p, "/proc/self/fd/%d", fd); ssize_t n = readlink(p, to, sizeof to - 1); int r = n > 0 && (!strncmp(to, "/dev/", 5) || !strncmp(to, "/dmabuf", 7));
+    if (fd < MT_FDS && n > 0) g_mt_fd[fd] = r ? 1 : -1;   // (a descriptor's file does not change while it stays open; a closed one's number comes back for the same kind)
+    return r;
+}
+static unsigned mt_hash(uintptr_t a) { return (unsigned)((a >> 12) * 2654435761u) & (MT_ADDR - 1); }
+static void *mt_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
+    void *r = g_mt_mmap(addr, len, prot, flags, fd, off);
+    if (r == MAP_FAILED || !(flags & MAP_SHARED) || !mt_is_dev(fd)) return r;
+    mt_walk w = {{0, 0, 0}, 0, 0}; _Unwind_Backtrace(mt_frame, &w);
+    pthread_mutex_lock(&g_mt_mu);
+    int k = 0; while (k < g_mt_nk && !(g_mt_k[k].size == len && g_mt_k[k].h0 == w.pc[0] && g_mt_k[k].h1 == w.pc[1] && g_mt_k[k].drv == w.pc[2])) k++;
+    if (k == g_mt_nk) { if (g_mt_nk < MT_KEYS) { g_mt_k[k] = (mt_key){w.pc[0], w.pc[1], w.pc[2], len, 0, 0}; g_mt_nk++; } else k = -1; }
+    if (k < 0) g_mt_full++;
+    else {
+        g_mt_k[k].made++; g_mt_k[k].live++;
+        unsigned h = mt_hash((uintptr_t)r), i = 0;
+        while (i < MT_ADDR && g_mt_a[h].a && g_mt_a[h].k >= 0) { h = (h + 1) & (MT_ADDR - 1); i++; }
+        if (i < MT_ADDR) { g_mt_a[h].a = (uintptr_t)r; g_mt_a[h].k = k; } else { g_mt_k[k].live--; g_mt_lost++; }
+    }
+    pthread_mutex_unlock(&g_mt_mu);
+    return r;
+}
+static int mt_munmap(void *addr, size_t len) {
+    pthread_mutex_lock(&g_mt_mu);
+    unsigned h = mt_hash((uintptr_t)addr);
+    for (unsigned i = 0; i < MT_ADDR && g_mt_a[h].a; i++, h = (h + 1) & (MT_ADDR - 1))
+        if (g_mt_a[h].a == (uintptr_t)addr && g_mt_a[h].k >= 0) { g_mt_k[g_mt_a[h].k].live--; g_mt_a[h].k = -1; break; }   // (a whole map: the driver unmaps a buffer object at once)
+    pthread_mutex_unlock(&g_mt_mu);
+    return g_mt_munmap(addr, len);
+}
+static int mt_patch_cb(struct kg_info *in, size_t sz, void *u) {   // one library loaded since the mark: its GOT slots for mmap and munmap
+    (void)sz; int *n = u;
+    for (int i = 0; i < g_kf_nmark; i++) if (g_kf_mark[i] == in->addr) return 0;
+    const struct kg_dyn *dyn = NULL;
+    for (int i = 0; i < in->phnum; i++) if (in->phdr[i].type == 2) dyn = (const struct kg_dyn *)(in->addr + in->phdr[i].vaddr);
+    if (!dyn) return 0;
+    uintptr_t b = in->addr, jr = 0, ra = 0, sy = 0, st = 0; size_t jn = 0, rn = 0;
+    for (const struct kg_dyn *d = dyn; d->tag; d++) switch (d->tag) {
+        case 23: jr = d->val; break; case 2: jn = d->val; break; case 7: ra = d->val; break; case 8: rn = d->val; break; case 6: sy = d->val; break; case 5: st = d->val; break; }
+    if (!sy || !st) return 0;
+    if (sy < b) sy += b; if (st < b) st += b; if (jr && jr < b) jr += b; if (ra && ra < b) ra += b;
+    for (int pass = 0; pass < 2; pass++) {
+        const struct kg_rela *r = (const struct kg_rela *)(pass ? ra : jr); size_t cnt = (pass ? rn : jn) / sizeof *r; if (!r) continue;
+        for (size_t i = 0; i < cnt; i++) {
+            unsigned t = (unsigned)(r[i].info & 0xffffffff), sx = (unsigned)(r[i].info >> 32);
+            if ((t != 1026 && t != 1025) || !sx) continue;
+            const char *nm = (const char *)st + ((const struct kg_sym *)sy)[sx].name;
+            void *to = !strcmp(nm, "mmap") || !strcmp(nm, "mmap64") ? (void *)mt_mmap : !strcmp(nm, "munmap") ? (void *)mt_munmap : NULL;
+            if (!to) continue;
+            void **slot = (void **)(b + r[i].off);
+            if (*slot == to) continue;
+            if (mprotect((void *)((uintptr_t)slot & ~(uintptr_t)4095), 4096, PROT_READ | PROT_WRITE)) { VRED("mmap trace: the GOT of %s stays as it is (mprotect %d)", in->name ? in->name : "?", errno); continue; }
+            *slot = to; (*n)++;
+        }
+    }
+    return 0;
+}
+static int mt_host_cb(struct kg_info *in, size_t sz, void *u) {   // libnxhost.so's extent (the library holding this function)
+    (void)sz; (void)u;
+    if (in->addr != g_mt_host_lo) return 0;
+    for (int i = 0; i < in->phnum; i++) if (in->phdr[i].type == 1 && in->addr + in->phdr[i].vaddr + in->phdr[i].memsz > g_mt_host_hi) g_mt_host_hi = in->addr + in->phdr[i].vaddr + in->phdr[i].memsz;
+    return 1;
+}
+static void mt_install(void) {
+    if (g_mt_on || g_kf_nmark < 0 || !VKA_ENV("DM_VK_MMAP_TRACE", 0)) return;
+    Dl_info di; if (!dladdr((void *)mt_install, &di) || !di.dli_fbase) return;
+    g_mt_host_lo = (uintptr_t)di.dli_fbase; dl_iterate_phdr(mt_host_cb, NULL);
+    g_mt_mmap = (void *(*)(void *, size_t, int, int, int, off_t))dlsym(RTLD_DEFAULT, "mmap"); g_mt_munmap = (int (*)(void *, size_t))dlsym(RTLD_DEFAULT, "munmap");
+    if (!g_mt_mmap || !g_mt_munmap || !g_mt_host_hi) { VRED("mmap trace: libc's mmap or libnxhost.so's extent not found: off"); return; }
+    int n = 0; dl_iterate_phdr(mt_patch_cb, &n); g_mt_on = 1;
+    VLOG("mmap trace (DM_VK_MMAP_TRACE=1): %d GOT slots of the driver's libraries go through the host; the driver's shared maps by (size, host call site) go with the maps report", n);
+}
+// ---------- Which host calls hold the process's malloc (diagnostic, DM_VK_HEAP_TRACE=<KiB>, read at the library's load) ----------
+// On the Redmi Note 12 Pro+ (8 GB, PanVK) Zelda: Ocarina of Time's title held 540-670 MiB of malloc (mallinfo), of which the driver's host memory was about 200 MiB
+// (DM_VK_HOSTMEM=1), and the Kokiri load was killed for RAM (2026-12-07). With the switch on, libnxhost.so's own GOT slots for malloc, calloc, realloc, free,
+// posix_memalign, aligned_alloc and memalign go through ht_*: each block of that many KiB or more (default 16) is keyed by the first two return addresses in libnxhost.so
+// on its stack and counted live; the keys holding the most go with the malloc line (vka_hostmem.c vka_hostmem_log). Blocks the driver, libc or other libraries allocate are not
+// seen, nor blocks made before the hooks went in (the library's load, the launcher once it set the environment, nxhost_heap_trace_start, or the device). The offsets are libnxhost.so's: llvm-addr2line on the unstripped library names the call sites
+enum { HT_KEYS = 512, HT_ADDR = 1 << 18 };
+typedef struct { uintptr_t h0, h1; long live, made; uint64_t bytes, peak; } ht_key;
+static ht_key g_ht_k[HT_KEYS]; static int g_ht_nk; static long g_ht_full, g_ht_lost; static size_t g_ht_min;
+static struct { uintptr_t a; uint32_t size_kb; int k; } g_ht_a[HT_ADDR];
+static pthread_mutex_t g_ht_mu = PTHREAD_MUTEX_INITIALIZER;
+static void *(*g_ht_malloc)(size_t), *(*g_ht_calloc)(size_t, size_t), *(*g_ht_realloc)(void *, size_t), *(*g_ht_aligned)(size_t, size_t), *(*g_ht_memalign)(size_t, size_t);
+static void (*g_ht_free)(void *); static int (*g_ht_posix)(void **, size_t, size_t);
+static uintptr_t g_ht_lo, g_ht_hi;
+typedef struct { uintptr_t pc[2]; int nh, depth; } ht_walk;
+static _Unwind_Reason_Code ht_frame(struct _Unwind_Context *c, void *u) {
+    ht_walk *w = u; uintptr_t pc = (uintptr_t)_Unwind_GetIP(c);
+    if (++w->depth > 24) return _URC_END_OF_STACK;
+    if (w->depth <= 2 || pc < g_ht_lo || pc >= g_ht_hi) return _URC_NO_REASON;   // (ht_note and the hook itself are the first two)
+    w->pc[w->nh++] = pc - g_ht_lo; return w->nh == 2 ? _URC_END_OF_STACK : _URC_NO_REASON;
+}
+static unsigned ht_hash(uintptr_t a) { return (unsigned)((a >> 4) * 2654435761u) & (HT_ADDR - 1); }
+static void ht_drop_locked(void *p) {
+    unsigned h = ht_hash((uintptr_t)p);
+    for (unsigned i = 0; i < HT_ADDR && g_ht_a[h].a; i++, h = (h + 1) & (HT_ADDR - 1))
+        if (g_ht_a[h].a == (uintptr_t)p && g_ht_a[h].k >= 0) { ht_key *e = &g_ht_k[g_ht_a[h].k]; e->live--; e->bytes -= (uint64_t)g_ht_a[h].size_kb << 10; g_ht_a[h].k = -1; return; }
+}
+static __attribute__((noinline)) void ht_note(void *p, size_t size) {
+    if (!p || size < g_ht_min) return;
+    ht_walk w = {{0, 0}, 0, 0}; _Unwind_Backtrace(ht_frame, &w);
+    pthread_mutex_lock(&g_ht_mu);
+    int k = 0; while (k < g_ht_nk && !(g_ht_k[k].h0 == w.pc[0] && g_ht_k[k].h1 == w.pc[1])) k++;
+    if (k == g_ht_nk) { if (g_ht_nk < HT_KEYS) { g_ht_k[k] = (ht_key){w.pc[0], w.pc[1], 0, 0, 0, 0}; g_ht_nk++; } else k = -1; }
+    if (k < 0) g_ht_full++;
+    else {
+        unsigned h = ht_hash((uintptr_t)p), i = 0;
+        while (i < HT_ADDR && g_ht_a[h].a && g_ht_a[h].k >= 0) { h = (h + 1) & (HT_ADDR - 1); i++; }
+        if (i < HT_ADDR) { g_ht_a[h].a = (uintptr_t)p; g_ht_a[h].size_kb = (uint32_t)(size >> 10); g_ht_a[h].k = k; ht_key *e = &g_ht_k[k];
+                           e->live++; e->made++; e->bytes += (uint64_t)(size >> 10) << 10; if (e->bytes > e->peak) e->peak = e->bytes; }
+        else g_ht_lost++;
+    }
+    pthread_mutex_unlock(&g_ht_mu);
+}
+static void ht_forget(void *p) { if (!p) return; pthread_mutex_lock(&g_ht_mu); ht_drop_locked(p); pthread_mutex_unlock(&g_ht_mu); }
+static void *ht_malloc(size_t n) { void *p = g_ht_malloc(n); ht_note(p, n); return p; }
+static void *ht_calloc(size_t a, size_t b) { void *p = g_ht_calloc(a, b); ht_note(p, a * b); return p; }
+static void *ht_realloc(void *o, size_t n) { if (o) ht_forget(o); void *p = g_ht_realloc(o, n); ht_note(p, n); return p; }   // (a failed realloc keeps o, uncounted from then on)
+static void ht_freef(void *p) { ht_forget(p); g_ht_free(p); }
+static int ht_posix(void **r, size_t al, size_t n) { int e = g_ht_posix(r, al, n); if (!e) ht_note(*r, n); return e; }
+static void *ht_aligned(size_t al, size_t n) { void *p = g_ht_aligned(al, n); ht_note(p, n); return p; }
+static void *ht_memalign(size_t al, size_t n) { void *p = g_ht_memalign(al, n); ht_note(p, n); return p; }
+static int ht_patch_cb(struct kg_info *in, size_t sz, void *u) {   // libnxhost.so's own GOT slots for the allocator
+    (void)sz; int *n = u;
+    if (in->addr != g_ht_lo) return 0;
+    const struct kg_dyn *dyn = NULL;
+    for (int i = 0; i < in->phnum; i++) { if (in->phdr[i].type == 2) dyn = (const struct kg_dyn *)(in->addr + in->phdr[i].vaddr);
+                                          if (in->phdr[i].type == 1 && in->addr + in->phdr[i].vaddr + in->phdr[i].memsz > g_ht_hi) g_ht_hi = in->addr + in->phdr[i].vaddr + in->phdr[i].memsz; }
+    if (!dyn) return 1;
+    uintptr_t b = in->addr, jr = 0, ra = 0, sy = 0, st = 0; size_t jn = 0, rn = 0;
+    for (const struct kg_dyn *d = dyn; d->tag; d++) switch (d->tag) {
+        case 23: jr = d->val; break; case 2: jn = d->val; break; case 7: ra = d->val; break; case 8: rn = d->val; break; case 6: sy = d->val; break; case 5: st = d->val; break; }
+    if (!sy || !st) return 1;
+    if (sy < b) sy += b; if (st < b) st += b; if (jr && jr < b) jr += b; if (ra && ra < b) ra += b;
+    static const struct { const char *nm; void *to; } hk[] = {{"malloc", (void *)ht_malloc}, {"calloc", (void *)ht_calloc}, {"realloc", (void *)ht_realloc}, {"free", (void *)ht_freef},
+        {"posix_memalign", (void *)ht_posix}, {"aligned_alloc", (void *)ht_aligned}, {"memalign", (void *)ht_memalign}};
+    for (int pass = 0; pass < 2; pass++) {
+        const struct kg_rela *r = (const struct kg_rela *)(pass ? ra : jr); size_t cnt = (pass ? rn : jn) / sizeof *r; if (!r) continue;
+        for (size_t i = 0; i < cnt; i++) {
+            unsigned t = (unsigned)(r[i].info & 0xffffffff), sx = (unsigned)(r[i].info >> 32);
+            if ((t != 1026 && t != 1025) || !sx) continue;
+            const char *nm = (const char *)st + ((const struct kg_sym *)sy)[sx].name; void *to = NULL;
+            for (size_t j = 0; j < sizeof hk / sizeof *hk; j++) if (!strcmp(nm, hk[j].nm)) to = hk[j].to;
+            void **slot = (void **)(b + r[i].off);
+            if (!to || *slot == to) continue;
+            if (mprotect((void *)((uintptr_t)slot & ~(uintptr_t)4095), 4096, PROT_READ | PROT_WRITE)) continue;
+            *slot = to; (*n)++;
+        }
+    }
+    return 1;
+}
+static int g_ht_on, g_ht_slots;
+__attribute__((constructor)) static void ht_install(void) {   // (at the library's load when the switch is in its environment, else at the device: env.txt's lines come after the load)
+    const char *e = getenv("DM_VK_HEAP_TRACE"); int kb = e && *e ? atoi(e) : 0;
+    if (kb <= 0 || g_ht_on) return;
+    Dl_info di; if (!dladdr((void *)ht_install, &di) || !di.dli_fbase) return;
+    g_ht_lo = (uintptr_t)di.dli_fbase; g_ht_min = (size_t)kb << 10;
+    g_ht_malloc = dlsym(RTLD_DEFAULT, "malloc"); g_ht_calloc = dlsym(RTLD_DEFAULT, "calloc"); g_ht_realloc = dlsym(RTLD_DEFAULT, "realloc"); g_ht_free = dlsym(RTLD_DEFAULT, "free");
+    g_ht_posix = dlsym(RTLD_DEFAULT, "posix_memalign"); g_ht_aligned = dlsym(RTLD_DEFAULT, "aligned_alloc"); g_ht_memalign = dlsym(RTLD_DEFAULT, "memalign");
+    if (!g_ht_malloc || !g_ht_calloc || !g_ht_realloc || !g_ht_free || !g_ht_posix || !g_ht_aligned || !g_ht_memalign) return;
+    dl_iterate_phdr(ht_patch_cb, &g_ht_slots); g_ht_on = g_ht_slots > 0;
+}
+void nxhost_heap_trace_start(void) { ht_install(); }   // (nxlaunch.c, once the launcher's environment is set: before the game boots)
+void vka_heap_trace_log(void) {   // (vka_hostmem.c, with the malloc line)
+    if (!g_ht_on) return;
+    ht_key top[16]; int n = 0; long nk; uint64_t live = 0;
+    pthread_mutex_lock(&g_ht_mu);   // (copied under the lock, logged after it: the log's own malloc comes back through these hooks)
+    unsigned char taken[HT_KEYS] = {0}; nk = g_ht_nk;
+    for (int k = 0; k < g_ht_nk; k++) live += g_ht_k[k].bytes;
+    while (n < 16) { int best = -1; for (int k = 0; k < g_ht_nk; k++) if (!taken[k] && (best < 0 || g_ht_k[k].bytes > g_ht_k[best].bytes)) best = k;
+                     if (best < 0 || !g_ht_k[best].bytes) break; taken[best] = 1; top[n++] = g_ht_k[best]; }
+    long full = g_ht_full, lost = g_ht_lost;
+    pthread_mutex_unlock(&g_ht_mu);
+    VLOG("heap trace (DM_VK_HEAP_TRACE=%zu KiB, %d GOT slots): %.1f MiB live in libnxhost.so's blocks of that size or more, %ld keys (%ld blocks not keyed: the table is full, %ld not tracked); the largest:",
+         g_ht_min >> 10, g_ht_slots, live / 1048576.0, nk, full, lost);
+    for (int j = 0; j < n; j++) VLOG("  heap trace #%d: %.1f MiB in %ld blocks (%ld made, peak %.1f MiB): host +0x%lx < +0x%lx", j + 1, top[j].bytes / 1048576.0, top[j].live, top[j].made,
+                                     top[j].peak / 1048576.0, (unsigned long)top[j].h0, (unsigned long)top[j].h1);
+}
+// The keys with the most live maps (vka_mem.c maps_hist_log; strong here)
+void vka_mmap_trace_log(void) {
+    if (!g_mt_on) return;
+    pthread_mutex_lock(&g_mt_mu);
+    int idx[12], n = 0; unsigned char taken[MT_KEYS] = {0};
+    while (n < 12) {   // (at most MT_KEYS keys: picked one by one)
+        int best = -1; for (int k = 0; k < g_mt_nk; k++) if (!taken[k] && (best < 0 || g_mt_k[k].live > g_mt_k[best].live)) best = k;
+        if (best < 0 || g_mt_k[best].live <= 0) break;
+        taken[best] = 1; idx[n++] = best;
+    }
+    long live = 0; for (int k = 0; k < g_mt_nk; k++) live += g_mt_k[k].live;
+    VLOG("mmap trace: %ld of the driver's shared maps live in %d keys (%ld not keyed: the table is full, %ld not tracked); the largest (libnxhost.so offsets, the driver's frame below them):", live, g_mt_nk, g_mt_full, g_mt_lost);
+    for (int j = 0; j < n; j++) { const mt_key *e = &g_mt_k[idx[j]]; Dl_info d = {0}; int dl = e->drv && dladdr((void *)e->drv, &d) && d.dli_fname;
+        VLOG("  mmap trace #%d: %ld live (%ld made) of %zu KiB: host +0x%lx < +0x%lx, below them %s+0x%lx", j + 1, e->live, e->made, e->size >> 10, (unsigned long)e->h0, (unsigned long)e->h1,
+             dl ? (strrchr(d.dli_fname, '/') ? strrchr(d.dli_fname, '/') + 1 : d.dli_fname) : "?", dl ? (unsigned long)(e->drv - (uintptr_t)d.dli_fbase) : (unsigned long)e->drv); }
+    pthread_mutex_unlock(&g_mt_mu);
+}
 static uint8_t g_kg_was[KG_FDS][KG_IDS / 8]; static int g_kg_wasfd[KG_FDS], g_kg_wasn, g_kg_tried;
 void vka_kgsl_before(int has_ext) {   // (not with the queue hint's extension: its driver's contexts are left alone)
+    ht_install(); mt_install();
     g_kg_tried = !has_ext && VKA_ENV("DM_VK_GPU_FLOOR_KGSL", 1) != 0;
     if (!g_kg_tried) return;
     kg_filter();

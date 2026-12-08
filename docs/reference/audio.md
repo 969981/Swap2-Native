@@ -197,6 +197,13 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 - **Found on:** shared CI's `t_audio_stats` ASan/UBSan fixture, reproduced locally without a sound device or game. This is a general AudioOut mechanism; no gameplay reproduction is claimed.
 - **Check:** the existing blocked-diagnostics cases remain intact. The fixture also renders and individually reclaims 100,000 event-driven PCM buffers, so releases cannot be hidden by bulk notification coalescing. The old notifier naturally strands a release in this case; diagnostics distinguish event delivery, PCM contents and returned-buffer identity without retrying the failed wait.
 
+### AudioOut release event coalescing strands a buffer after a stall
+
+- **Symptom:** after a stall (a level load), an AudioOut stream stays one block short and underruns at every block boundary, though the stall is over.
+- **Cause:** the release event is auto-clear (`au_open_at` binds it so). When two or more buffers finish before the game's audio thread wakes, their notifications give one wake, and a loop that takes one buffer per `WaitSystemEvent` (Unreal Engine 4's Switch AudioOut backend) leaves the others released for good.
+- **Fix:** `GetReleasedAudioOutBuffer` (`dm/host/hle_audio.c`) signals the event again (`hle_signal_bound_system_event`) before it returns while released buffers remain; the host's own readers (`os_reclaim`, `dm_pcmout_released`) drain through `au_pop_released` without signalling. From upstream nxnative 32f246a63d (MIT).
+- **Found on:** upstream nxnative, Grounded (Unreal Engine 4; not in the games table): 285-286 underruns per 2,000 callbacks to 0. Unreal games here: [Yoshi and the Mysterious Book](../../dm/games/0400245021D2C000/README.md) (Unreal Engine 5.4), not measured.
+
 ### Stopping an AudioOut releases its pending buffers
 
 - **Symptom:** FMOD waits for buffer release after stopping an AudioOut, hanging the game during a scene transition.

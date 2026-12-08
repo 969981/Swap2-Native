@@ -7,6 +7,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <limits.h>
+#if PLAT_ANDROID
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#endif
 #include "hle.h"
 
 module_t *g_mod;
@@ -269,6 +273,10 @@ static void read_layout(module_t *m, const char *dir) {
             strcpy(m->ue_cvar[m->n_ue_cvar].name, key + 8); m->ue_cvar[m->n_ue_cvar++].off = v;
         }
         else if (!strcmp(key, "BUILD_ID")) sscanf(line, "# %*s %32s", m->build_id);
+#if PLAT_ANDROID
+        else if (!strcmp(key, "REQUIRES_LSE") && v && !(getauxval(AT_HWCAP) & HWCAP_ATOMICS))   // patch_nso.py exclusive_swap_spill_sites wrote swpal (ARMv8.1 LSE) (Banana Native #832)
+            die("%s: this rewritten module requires the CPU's LSE atomics (ARMv8.1), which this CPU lacks", path);
+#endif
         else if (!strcmp(key, "TARGET_ANDROID")) android = v != 0;   // patch_nso.py --target android: the slot base the rewritten code reads (plat.h "Guest thread slots")
         else for (int k = 0; k < KEY_N; k++) {
             size_t n = strlen(kn[k]);
@@ -722,6 +730,31 @@ static void window_apply(module_t *m) {
         (unsigned long long)fn[0], (unsigned long long)fn[1], rows[r].w, rows[r].h, was[0], was[1]);
 }
 
+#if PLAT_ANDROID
+#include "pac_lift.h"
+// Pointer authentication on a CPU without it (pac_lift.h): the code area's words lifted before it is sealed (text, then the patch areas, where the rewriter's displaced
+// instructions are). Decided once from the CPU's HWCAP_PACA / HWCAP_PACG; DM_PAC_LIFT=1 lifts on a CPU that has them too (the check of the lift on a phone with PAuth: the hint
+// forms are lifted as well, so the game signs nothing), DM_PAC_LIFT=0 never (on a CPU without PAuth the game then stops with SIGILL on its first RETAB)
+static int g_pac_addr = -1, g_pac_gen;
+static void lift_pac(module_t *m, uint8_t *p, uint64_t len) {
+    if (g_pac_addr < 0) {
+        unsigned long hw = getauxval(AT_HWCAP); const char *e = getenv("DM_PAC_LIFT"); int f = e ? atoi(e) : -1;
+        g_pac_addr = f >= 0 ? f != 0 : !(hw & HWCAP_PACA); g_pac_gen = f >= 0 ? f != 0 : !(hw & HWCAP_PACG);
+        if (g_pac_addr || g_pac_gen)
+            LOG("pointer authentication lifted from the game's code (%s): address keys %s, generic key %s", e ? "DM_PAC_LIFT" : "this CPU has no FEAT_PAuth", g_pac_addr ? "lifted" : "the CPU's", g_pac_gen ? "lifted" : "the CPU's");
+    }
+    if ((!g_pac_addr && !g_pac_gen) || !len) return;
+    pac_lift_n c = {0};
+    pac_lift((uint32_t *)p, len / 4, g_pac_addr, g_pac_gen, &c);
+    if (c.ret | c.br | c.nop | c.hint | c.pacga | c.ldra)
+        LOG("%s+%#llx: lifted %llu RET, %llu BR / BLR, %llu PAC / AUT / XPAC, %llu hints, %llu PACGA, %llu LDRAA / LDRAB", m->name, (unsigned long long)(p - m->base), (unsigned long long)c.ret,
+            (unsigned long long)c.br, (unsigned long long)c.nop, (unsigned long long)c.hint, (unsigned long long)c.pacga, (unsigned long long)c.ldra);
+    if (c.ldra_far) LOG("[RED] %s+%#llx: %llu LDRAA / LDRAB with an offset no plain load holds, left as they are: SIGILL if one runs (pac_lift.h)", m->name, (unsigned long long)(p - m->base), (unsigned long long)c.ldra_far);
+}
+#else
+#define lift_pac(m, p, len) ((void)0)   // (Apple: every CPU it runs on has PAuth)
+#endif
+
 static uint8_t *slurp(const char *path, size_t *n) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) die("open %s", path);
@@ -748,6 +781,7 @@ static void map_image(module_t *m, const char *dir) {
         m->base = a + pre;
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
         free(raw); install_key_page(m); window_apply(m);
+        lift_pac(m, m->base, m->text_end & ~3ull); lift_pac(m, a, m->patch_len); if (bl) lift_pac(m, m->base + m->back_off, bl);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
         uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
         if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
@@ -759,6 +793,7 @@ static void map_image(module_t *m, const char *dir) {
     m->base = mmap(NULL, m->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
     memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m);
+    lift_pac(m, m->base, m->text_end & ~3ull); lift_pac(m, m->base + m->patch_off, m->size - m->patch_off);
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
     uint64_t po = m->patch_off & ~0x3FFFull;

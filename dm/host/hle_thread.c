@@ -74,7 +74,10 @@ typedef struct thr {
     uint64_t srun_svc, srun_t0, spin_ret;     // Current spin wait: nsvc at its passes, when it began, when the last pass returned
     uint64_t cpu_seen_us;                     // CPU time (µs) at the last power report (dm_thread_cpu)
     uint64_t yrun_svc, yrun_t0, yrun_sig, yrun_sig2, poll_ret;   // Current run of yields: nsvc of the last yield, when the run began, and the caller's x19–x28 at the last two yields (a run lasts while no other SVC comes between two yields and those registers match one of the last two, thr_yield); when the last yield or short timed-out wait returned (poll_wait_begin)
-    plat_thread_t mport;       // Host thread (to get CPU time, to stop it for a dump)
+    uint64_t yrun_t0_y, ychk_ns; int ychk_idle;   // yrun_t0 when thr_yield began the run (not a short timed wait or a zero-timeout poll); when yield_others_idle last looked and what it found
+    _Atomic uint64_t ypoll_until;   // this thread waits in a run of yields (or a spin gate, or zero-timeout polls) until about then: yield_others_idle does not count it as busy
+    uint64_t lw_sig, lw_end, lw_per[4], lw_paced; unsigned lw_n;   // the last wait of 1 ms or more at a yield: its registers, when it ended, the last periods between such waits with the same registers (lw_n of them), the run last paced (yield_wait)
+    plat_thread_t mport;      // Host thread (to get CPU time, to stop it for a dump)
     _Atomic int qos_pending;   // SetThreadPriority from another thread changed prio: the thread applies the new class at its next SVC (only a thread can set its own QoS)
     uint32_t qos;
     // Pausing (SetThreadActivity, used by IL2CPP's garbage collector to stop the world): pause_req = requested, paused = stopped; when stopped inside an SVC the context comes from the gate frame svc_regs (registered on SVC entry),
@@ -547,7 +550,7 @@ static void cores_check(const char *what, int core, uint64_t mask) {
     if (atomic_fetch_or(&seen[what[0] != 'C'], 1ull << key) & 1ull << key) return;
     LOG("[RED] %s core %d mask %#llx outside the process's cores %#llx (Horizon answers InvalidCoreId; kept)", what, core, (unsigned long long)mask, (unsigned long long)pm);
 }
-static void yield_spin_init(void);   // DM_YIELD_BACKOFF, DM_SPIN, DM_SPIN_POLL
+static void yield_spin_init(void);   // DM_YIELD_BACKOFF, DM_YIELD_PACE, DM_SPIN, DM_SPIN_POLL
 // Register the main thread and return its handle (passed to nnosInitialize as the main thread handle)
 uint32_t svc_thread_main_init(void) {
     pthread_key_create(&g_keythr, NULL);
@@ -818,6 +821,7 @@ static int svc_thread_impl(int num, uint64_t *regs);
 static int64_t g_bo_cap = 250000, g_bo_start = 2000000;
 static int g_spin_on = 1;                       // DM_SPIN (dm_spin_wait)
 static uint64_t g_spin_poll_ns = 2000000;       // DM_SPIN_POLL
+static int g_yield_pace = 1;                    // DM_YIELD_PACE (yield_wait)
 // Nonnegative microseconds that cannot overflow the nanosecond fields, with surrounding white space; the caller checks the separator and the end. A malformed DM_YIELD_BACKOFF
 // fell to atoll: a signed overflow, a word read as 0 (the back-off silently off), a negative cap that wrapped to a huge unsigned sleep (nxnative dbfe1d8141)
 static int backoff_us(const char *text, const char **end, int64_t *ns) {
@@ -845,19 +849,89 @@ static void yield_spin_init(void) {
     g_spin_poll_ns = (p && *p ? strtoull(p, 0, 10) : 2000) * 1000; g_spin_on = !(e && *e && atoi(e) == 0);
     if (!g_spin_on) LOG("DM_SPIN=0: spin waits do not yield or sleep");
     else if (p && *p) LOG("DM_SPIN_POLL: spin waits poll for %llu µs, then yield", (unsigned long long)(g_spin_poll_ns / 1000));
+    e = getenv("DM_YIELD_PACE"); g_yield_pace = !(e && *e && atoi(e) == 0);
+    if (!g_yield_pace) LOG("DM_YIELD_PACE=0: yields back off only after the back-off's start and never pace to a learned deadline");
 }
-static uint64_t yield_backoff_ns(uint64_t run_ns) {
-    if (!g_bo_cap || run_ns < (uint64_t)g_bo_start) return 0;
+// The sleep for a wait that has lasted run_ns once it backs off: an eighth of the wait so far, between 10 µs and the cap
+static uint64_t yield_sleep_ns(uint64_t run_ns) {
     uint64_t s = run_ns / 8; if (s < 10000) s = 10000;
     return s < (uint64_t)g_bo_cap ? s : (uint64_t)g_bo_cap;
 }
+static uint64_t yield_backoff_ns(uint64_t run_ns) {
+    if (!g_bo_cap || run_ns < (uint64_t)g_bo_start) return 0;
+    return yield_sleep_ns(run_ns);
+}
+static _Atomic uint64_t g_y_n, g_y_bo, g_y_early, g_y_paced, g_y_per, g_y_rep;   // yields, back-off sleeps, those taken before the start (no other guest thread busy), paced waits, the last learned period, the last report (yield_report)
 // One back-off sleep of bo ns, counted for the power line (a cap of 1 s or more is split into seconds: nanosleep refuses tv_nsec past 999,999,999)
-static void backoff_sleep(thr_t *me, uint64_t bo) { me->nbackoff++; me->sleeping = 1; struct timespec ts = {(time_t)(bo / 1000000000ull), (long)(bo % 1000000000ull)}; nanosleep(&ts, 0); me->sleeping = 0; }
-// sched_yield, or a short sleep once the wait has lasted run_ns past the back-off's start
-static void yield_for(thr_t *me, uint64_t run_ns) {
-    uint64_t bo = yield_backoff_ns(run_ns);
+static void backoff_sleep(thr_t *me, uint64_t bo) { me->nbackoff++; atomic_fetch_add_explicit(&g_y_bo, 1, memory_order_relaxed); me->sleeping = 1; struct timespec ts = {(time_t)(bo / 1000000000ull), (long)(bo % 1000000000ull)}; nanosleep(&ts, 0); me->sleeping = 0; }
+// sched_yield, or a short sleep (bo ns)
+static void yield_sleep(thr_t *me, uint64_t bo) {
     if (bo) backoff_sleep(me, bo);
     else sched_yield();
+}
+// sched_yield, or a short sleep once the wait has lasted run_ns past the back-off's start (spin gates)
+static void yield_for(thr_t *me, uint64_t run_ns) { yield_sleep(me, yield_backoff_ns(run_ns)); }
+// Yield pacing (Peanuts Native f2c0303c, MIT; DM_YIELD_PACE=0 turns both parts off, for an A/B run). The 2 ms start keeps handoffs between working threads on time, but a wait
+// with no other guest thread at work cannot be one: nothing in the game can end it but time, a host thread (audio, the GPU) or another thread's wakeup. Three Houses' frame limiter
+// is such a wait (main+0x5be430, yield and read the tick until 16.68 ms have passed since the last frame end; its render thread waits in TimedWaitEvent meanwhile): about 9,700 plain
+// yields a frame before the back-off began, 0.9 to 1.2 W of CPU on the Mac against 0.14 to 0.42 W with a per-build cut that made it sleep, and frames 16.73 ms instead of 16.68,
+// as the last 250 µs sleep overran the deadline (measured on Peanuts Native). 1) Once a run has lasted YIELD_IDLE_NS and no other guest thread is busy (yield_others_idle), it
+// backs off at once, with the same sleeps (an eighth of the wait so far, so a wait ends at most about 12.5% late, plus the host's timer slack). Tears of the Kingdom's main thread,
+// which waits for its working ModuleSystem threads, is not idle and keeps the 2 ms start. 2) A wait at a yield of 1 ms or more that comes back with the same registers at a steady
+// period (a frame limiter) has a deadline the host can learn: the previous wait's end plus the shortest of the last periods. The back-off's sleeps stop YIELD_PACE_GUARD_NS before
+// it and the thread yields plainly until that much after it, then backs off again. Pacing only ever shortens a sleep, so it cannot make a wait end later
+#define SPIN_GAP_NS 20000   // a wait goes on while at most this much guest work comes between its steps (spin gates, short timed waits, yield_others_idle)
+#define YIELD_IDLE_NS 50000
+#define YIELD_LEARN_NS 1000000
+#define YIELD_PACE_GUARD_NS 150000
+// Whether no guest thread other than me is busy: each one blocks, sleeps, waits in host code, waits at a yield, a spin gate or a zero-timeout poll (ypoll_until), or is the
+// host's own. Looked up at most every 100 µs per thread (it takes G)
+static int yield_others_idle(thr_t *me, uint64_t now) {
+    if (me->ychk_ns && now - me->ychk_ns < 100000) return me->ychk_idle;
+    int idle = 1;
+    pthread_mutex_lock(&G);
+    for (thr_t *t = g_all; t && idle; t = t->all)
+        if (t != me && t->started && !t->exited && !t->host_owned && thr_runnable(t) && atomic_load_explicit(&t->ypoll_until, memory_order_relaxed) <= now) idle = 0;
+    pthread_mutex_unlock(&G);
+    me->ychk_ns = now; me->ychk_idle = idle;
+    return idle;
+}
+// A wait at a yield ended at `end` with the caller's registers `sig`: learn the period of waits that recur with the same registers (2 to 100 ms)
+static void yield_learn(thr_t *me, uint64_t sig, uint64_t end) {
+    uint64_t p = end - me->lw_end;
+    if (sig == me->lw_sig && me->lw_end && end > me->lw_end && p >= 2000000 && p <= 100000000) me->lw_per[me->lw_n++ & 3] = p;
+    else me->lw_n = 0;
+    me->lw_sig = sig; me->lw_end = end;
+}
+// One step of a wait at a yield whose run began at me->yrun_t0
+static void yield_wait(thr_t *me, uint64_t sig, uint64_t now) {
+    uint64_t run = now - me->yrun_t0, bo = yield_backoff_ns(run);
+    if (g_bo_cap && g_yield_pace) {
+        if (!bo && run >= YIELD_IDLE_NS && yield_others_idle(me, now)) { bo = yield_sleep_ns(run); atomic_fetch_add_explicit(&g_y_early, 1, memory_order_relaxed); }
+        if (bo && me->lw_n >= 3 && sig == me->lw_sig) {
+            uint64_t per = me->lw_per[0]; for (unsigned i = 1; i < (me->lw_n < 4 ? me->lw_n : 4); i++) if (me->lw_per[i] < per) per = me->lw_per[i];
+            uint64_t dl = me->lw_end + per;
+            if (now + YIELD_PACE_GUARD_NS < dl) { if (now + bo + YIELD_PACE_GUARD_NS > dl) bo = dl - YIELD_PACE_GUARD_NS - now; }
+            else if (now < dl + YIELD_PACE_GUARD_NS) bo = 0;
+            if (me->lw_paced != me->yrun_t0) { me->lw_paced = me->yrun_t0; atomic_fetch_add_explicit(&g_y_paced, 1, memory_order_relaxed); atomic_store_explicit(&g_y_per, per, memory_order_relaxed); }
+        }
+    }
+    yield_sleep(me, bo);
+}
+// Every 30 s, from a yielding thread: the yields and how they waited, and the process's CPU time (the power line with the per-thread counts is Apple's only; this one shows on
+// Android which back-off runs)
+static void yield_report(uint64_t now) {
+    uint64_t last = atomic_load_explicit(&g_y_rep, memory_order_relaxed);
+    if (!last) { atomic_compare_exchange_strong(&g_y_rep, &last, now); return; }
+    if (now - last < 30000000000ull || !atomic_compare_exchange_strong(&g_y_rep, &last, now)) return;
+    static uint64_t pn, pbo, pe, pp, pcpu; struct timespec ts; uint64_t cpu = 0;
+    if (!clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts)) cpu = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    uint64_t n = atomic_load(&g_y_n), bo = atomic_load(&g_y_bo), e = atomic_load(&g_y_early), p = atomic_load(&g_y_paced), per = atomic_load(&g_y_per);
+    double s = (now - last) / 1e9;
+    LOG("yields last %.0f s: %llu, back-off sleeps %llu (%llu before the back-off's start: no other guest thread busy), waits paced to a learned period %llu (last %.2f ms)%s; process CPU %.0f%% (100 = one core)",
+        s, (unsigned long long)(n - pn), (unsigned long long)(bo - pbo), (unsigned long long)(e - pe), (unsigned long long)(p - pp), per / 1e6, g_yield_pace ? "" : " [DM_YIELD_PACE=0]",
+        pcpu && cpu > pcpu ? (cpu - pcpu) / 1e7 / s : 0);
+    pn = n; pbo = bo; pe = e; pp = p; pcpu = cpu;
 }
 // One yield SVC of the calling thread (me may be NULL); regs = the guest registers at the SVC.
 // A run of yields is a wait only while the loop makes no progress: it also starts again when the caller's callee-saved registers x19–x28 differ from the last yield's. The SDK's
@@ -881,9 +955,16 @@ static void thr_yield(thr_t *me, const uint64_t *regs) {
     if (!me) { sched_yield(); return; }
     uint64_t y0 = now_ns(), sig = yield_sig(regs);
     int moved = me->yrun_svc + 1 == me->nsvc && me->yrun_sig != sig && me->yrun_sig2 != sig;   // the loop moved on since its last two yields
-    me->nyield++; if (me->yrun_svc + 1 != me->nsvc || moved) me->yrun_t0 = y0; me->yrun_svc = me->nsvc; me->yrun_sig2 = me->yrun_sig; me->yrun_sig = sig;
-    if (!moved) yield_for(me, y0 - me->yrun_t0);
+    me->nyield++; atomic_fetch_add_explicit(&g_y_n, 1, memory_order_relaxed);
+    if (me->yrun_svc + 1 != me->nsvc || moved) {   // a new run: the last one ended at the last yield's return (yield pacing learns from waits that a yield began)
+        if (me->yrun_t0 == me->yrun_t0_y && me->poll_ret >= me->yrun_t0 + YIELD_LEARN_NS) yield_learn(me, me->yrun_sig, me->poll_ret);
+        me->yrun_t0 = me->yrun_t0_y = y0;
+    }
+    me->yrun_svc = me->nsvc; me->yrun_sig2 = me->yrun_sig; me->yrun_sig = sig;
+    if (!moved) yield_wait(me, sig, y0);
     me->poll_ret = now_ns();
+    atomic_store_explicit(&me->ypoll_until, !moved && me->poll_ret - me->yrun_t0 >= YIELD_IDLE_NS ? me->poll_ret + SPIN_GAP_NS : 0, memory_order_relaxed);   // a waiting yield is not busy (yield_others_idle)
+    yield_report(me->poll_ret);
     if (me->handle == 0x1001) { g_main_yield_ns += me->poll_ret - y0; g_main_yield_n++; }
 }
 // Spin waits (patch_nso.py "Spin waits"): a guest loop that polls memory with no SVC, which the rewriter has made go through a spin gate on every pass after the first. On the Switch
@@ -893,7 +974,6 @@ static void thr_yield(thr_t *me, const uint64_t *regs) {
 // and at most SPIN_GAP_NS of guest work between two) therefore polls on for its first DM_SPIN_POLL µs (2000, the yield back-off's start), and then sleeps as a run of yields does
 // (yield_backoff_ns, DM_YIELD_BACKOFF), which leaves the core to the threads doing the work. A sched_yield on every pass instead (DM_SPIN_POLL=0) raised the Mac's frame p95 by 2-5 ms,
 // as a yield there hands the core to other processes. DM_SPIN=0: no sleeps either. gate = the gate's address, site = the loop head (module offset)
-#define SPIN_GAP_NS 20000
 void dm_spin_wait(uint64_t gate, uint64_t site) {   // (DM_SPIN, DM_SPIN_POLL: yield_spin_init)
     thr_t *me = pthread_getspecific(g_keythr);
     if (!me) return;
@@ -903,6 +983,7 @@ void dm_spin_wait(uint64_t gate, uint64_t site) {   // (DM_SPIN, DM_SPIN_POLL: y
     if (site != me->spin_site || !me->spin_mod) { const module_t *m = module_of((void *)gate); me->spin_mod = m ? m->name : "?"; me->spin_site = site; }
     if (g_spin_on && now - me->srun_t0 >= g_spin_poll_ns) { me->nyield++; yield_for(me, now - me->srun_t0); }
     me->spin_ret = now_ns();
+    atomic_store_explicit(&me->ypoll_until, me->spin_ret - me->srun_t0 >= YIELD_IDLE_NS ? me->spin_ret + SPIN_GAP_NS : 0, memory_order_relaxed);   // a waiting spin is not busy (yield_others_idle)
 }
 // Short timed waits as polls. A wait with a timeout under 20 µs (a condition variable, WaitSynchronization or WaitForAddress) that times out is a poll, as a SleepThread that short is
 // (case 0x0B): Hyrule Warriors: Definitive Edition (KTGL, SDK 3.5.1) waits out its frames in two such loops, its main thread with TimedWaitEvent(30 ns) and SleepThread(1 µs) in turn
@@ -938,7 +1019,11 @@ static void poll_wait_end(int64_t ns, int64_t r, const uint64_t *regs, uint64_t 
     if (ns < 0 || ns >= 20000 || dm_detclock_enabled()) return;
     thr_t *me = pthread_getspecific(g_keythr); if (!me) return;
     if (r != R_TIMEOUT) { me->yrun_svc = 0; return; }
-    if (ns) { me->poll_ret = now_ns(); return; }
+    if (ns) {   // a short timed wait that timed out: a step of the run, and a waiting thread for yield_others_idle once the run has lasted YIELD_IDLE_NS
+        me->poll_ret = now_ns();
+        atomic_store_explicit(&me->ypoll_until, me->poll_ret - me->yrun_t0 >= YIELD_IDLE_NS ? me->poll_ret + SPIN_GAP_NS : 0, memory_order_relaxed);
+        return;
+    }
     uint64_t now = now_ns(), sig = fnv_mix(yield_sig(regs), target_sig);
     int same = me->yrun_svc && me->yrun_svc + 1 == me->nsvc && now >= me->poll_ret && now - me->poll_ret <= SPIN_GAP_NS;
     if (!same || (me->yrun_sig != sig && me->yrun_sig2 != sig)) me->yrun_t0 = now;   // a new run: another SVC or guest work came between, or the loop moved on
@@ -946,6 +1031,7 @@ static void poll_wait_end(int64_t ns, int64_t r, const uint64_t *regs, uint64_t 
     uint64_t bo = yield_backoff_ns(now - me->yrun_t0);
     if (bo) { me->nyield++; backoff_sleep(me, bo); }   // counted as a yield that backed off (the power line)
     me->poll_ret = now_ns();
+    atomic_store_explicit(&me->ypoll_until, me->poll_ret - me->yrun_t0 >= YIELD_IDLE_NS ? me->poll_ret + SPIN_GAP_NS : 0, memory_order_relaxed);   // a waiting poll is not busy (yield_others_idle)
 }
 // The threads that yielded or passed through spin waits most since the last call (the power line every 300 frames, hle_nvn.c): "handle name N (back-off sleeps M)", at most two,
 // N the yields (spin wait passes that yielded among them), with the spin wait passes and the last one's site ("; spin passes K, last at main+0x…")
@@ -988,10 +1074,16 @@ void dm_thread_cpu(char *out, size_t n, double secs) {
 }
 // Sleep until dl (host monotonic ns) on time: macOS nanosleep / mach_wait_until carry timer slack; measured, 33 ms sleeps take about 36.4 ms, 5 ms take 6.1 ms, 1 ms take 1.26 ms (the same at any QoS).
 // Metroid Dread's sound thread sleeps "33 ms minus this round's work" (main+0xf95b0), and on the host its period became 36.9 ms; cutscenes render a frame whenever the audio play position that thread updates moves, so they ran at about 27 fps (30 on the Switch).
-// Each step sleeps only 3/4 of the remaining time (the slack is at most about 25%, so it never oversleeps), looping until within 20 µs: a 33 ms sleep takes about 4 system calls with an error of tens of microseconds, and nothing spins
+// Each step sleeps only 3/4 of the remaining time (the slack is at most about 25%, so it never oversleeps), looping until within 20 µs: a 33 ms sleep takes about 4 system calls with an error of tens of microseconds, and nothing spins.
+// A sleep that starts within those 20 µs (SleepThread(20000): The Legend of Zelda: Ocarina of Time's job barriers sleep exactly 20 µs, an idea from Longshot) sleeps once for what is left: returning at once,
+// it went neither through a sleep nor through SleepThread's yield back-off (only shorter sleeps take that), so the waiting threads spun through SVCs
 static void sleep_precise(uint64_t dl) {
     for (int i = 0; i < 16; i++) {
-        uint64_t now = now_ns(); if (now + 20000 >= dl) return;
+        uint64_t now = now_ns();
+        if (now + 20000 >= dl) {
+            if (!i && now < dl) { struct timespec ts = {0, (long)(dl - now)}; nanosleep(&ts, 0); }
+            return;
+        }
         uint64_t rem = dl - now, s = rem < 100000 ? rem : rem - rem / 4;
         struct timespec ts = {(time_t)(s / 1000000000u), (long)(s % 1000000000u)}; nanosleep(&ts, 0);
     }

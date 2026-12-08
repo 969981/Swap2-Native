@@ -86,6 +86,14 @@
 - **Fix:** `aoc_locate` in `dm/ios/Sources/main.m` preserves an explicit `DM_AOC_DIR` from the launch environment or `env.txt`; otherwise it selects the first directory at `Documents/aoc`, then `<App>/aoc`, and logs `boot: DLC from <path>`. `Documents/aoc` is excluded from backups. Given `resources.env`, `scripts/push_romfs.sh` transfers the complete `DM_RESOURCE_AOC` directory with `--remove-existing-content true`, replacing old `<index>.img` files and legacy `<index>/` trees. An empty or omitted value sends an empty directory, clearing previous content and explicitly selecting no external DLC rather than falling back to bundled content. A nonempty path that is unavailable stops before any transfer. A direct RomFS-image push has no DLC metadata and leaves DLC unchanged. Transfers are not atomic: rerun a failed push before launching the game. Usage: [Quick reinstalls](../development.md#quick-reinstalls).
 - **Found on:** synthetic startup and transfer fixtures while reviewing [PR #486](https://github.com/seedds/nxnative/pull/486), part of [issue #388](https://github.com/seedds/nxnative/issues/388). The Foundation fixture runs the actual iOS locator; the push-helper fixture models devicectl's documented merge and replacement behavior, including smaller and empty DLC sets and transfer failure. Applies to every game; no device gameplay validation was performed.
 
+### A Switch 2 game's add-ons with Switch 1 title IDs
+
+- **Symptom:** packing a Switch 2 game (or a Switch 2 Edition) whose add-ons carry the application's `01…` title ID stops with `add-on … is not a DLC of …`, or names the add-on's `.img` with a huge index.
+- **Cause:** the add-on's index was its title ID minus the game's minus 0x1000, with the platform byte (`01` Switch, `04` Switch 2) and the program index (the game's low byte, a Switch 2 Edition's program 1) left in.
+- **Fix:** `pack_dump.dlc_index` takes the index without the platform byte and relative to the application (the game's low byte cleared), and `dlc_tid` keys each add-on in the game's own range; `scan`, `nup_scan`, `pack_dlc` and `pack_android.py`'s `aoc` rows use them. Ported from Banana Native #831 (MIT).
+- **Found on:** Banana Native #831; not run on a local game here.
+- **Check:** `dm/tools/tests/test_nup.py` (`UpgradeAddon`).
+
 ## Launcher metadata
 
 ### A Mac front end's default settings change Metal execution paths
@@ -260,6 +268,7 @@
 
   | File | Shipped in | Its output |
   |---|---|---|
+  | `patch_nso.py.bd6a0d2dbb44` | bd6a0d2 to 0.2.3-beta and the commits after it, before Banana Native #832's exclusive-swap spill lowering | identical: no module of the games checked has such a loop (2026-12-07, below); a module that has one keeps its earlier rewrite, without the lowering, until it is prepared again |
   | `patch_nso.py.7f25c5e36af4` | 7f25c5e to the commit before 1057566 (0.2.0-beta-pre, aaffe01, on the POCO F7 Ultra) | identical (the decode cache and the filter change no output) |
   | `patch_nso.py.1057566b6657` | test builds of 1057566 and 689f6fa, before bd6a0d2's type filter | identical |
   | `patch_nso.py.b08912656b9c` | test builds of b089126 to 7f25c5e (2026-11-18 to 21) | identical (7f25c5e's lint fixes change no output) |
@@ -267,6 +276,7 @@
 
   A pack keeps its code only when the rest of its key is current too: a profile whose `patches.py` or build rows changed since (The Legend of Zelda: Ocarina of Time's `patches.py` in ac628c9, its build rows after 0.1.9.3) is rewritten as before.
 - **Check:** WSL, `--target android`, every output file but `build_src.sha256` compared by SHA-256 against the current files' (2026-11-27): Ocarina of Time v131072 (main, sdk, subsdk0), Mario Kart World v917504 (main, sdk, subsdk0, subsdk1), Donkey Kong Bananza v0 and v458752 (main, sdk), Pokemon Pokopia v0 (main, sdk, subsdk0) and v655360 (main), Splatoon Raiders v65536 (main, sdk, subsdk0) and Mario Tennis Fever v327680 (main, sdk): identical with each entry, but Splatoon Raiders' main with 0.1.9.3's files (the gate its `.not` names). The keys those modules got from the trees of 2160474 (0.1.9.3-beta), b089126, 7f25c5e and 1057566 (each commit's rewriter files and profiles) are now taken as current, but Ocarina of Time's before ac628c9 (its `patches.py` changed); without the entries none of 2160474 to aaffe01's was. The launcher's keys over the APK's `tools.zip` equal `rewrite_keys`' on Mario Kart World's subsdk0 and Ocarina of Time's sdk. `test_android_rewritekey.py` (`Equiv`) runs the Python and the launcher's keys on synthetic trees and checks each entry is its commit's file.
+- **Check of `patch_nso.py.bd6a0d2dbb44`** (2026-12-07): `exclusive_swap_spill_sites` over the whole text of every module (a superset of the code ranges the rewriter scans) found no site in Ocarina of Time v131072 (main, sdk, subsdk0), Mario Kart World v917504 (main, sdk, subsdk0, subsdk1, rtld), Donkey Kong Bananza v0 and v458752, Pokemon Pokopia v0 and v655360, Mario Tennis Fever v0 and v327680, Splatoon Raiders v0 and v65536 and the 0400A3A01EE4C000 dump (main, rtld, sdk, subsdk0 each): the pass is the change's only output difference, and the loader's REQUIRES_LSE row is written only with a site.
 - **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#prepare-on-the-phone-180) 1.8.0 on the POCO F7 Ultra (0.2.0-beta, 2026-11-24). Applies to every game.
 
 ### A new build row rewrote every module of the game
@@ -322,3 +332,10 @@
 - **Cause:** each library card checks its pack on a thread of its own, and a `.nup`'s module is read whole into the Java heap (Ocarina of Time's main: 105 MB decompressed beside its compressed bytes), so a few at once pass the heap's limit.
 - **Fix:** `PackCheck.java`: one `.nup` module read at a time across threads (`Mod.NUP_READ`). Streaming the module from the `.nup` instead of reading it whole is open. With it the launcher stayed up after an update with the same library.
 - **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md) and the other `.nup` games of a test phone's library (POCO F7 Ultra, 2026-12-04); applies to every `.nup` game.
+
+### A Switch 2 Edition update of a Switch 1 game is not packed
+
+- **Symptom:** `pack_android.py` on a dump whose base is the Switch 1 game and whose update is its complete Switch 2 Edition stops with "program ID 04…, the base is 01…", or loads the Switch 1 game's profile.
+- **Cause:** the pack loaded the profile of the base's title ID before it looked at the selected version, and required the version's program ID to be the base's.
+- **Fix:** `pack_dump.selected_program` resolves the version first: an update whose program ID is the base's plus `03 << 56`, with its own exefs and a non-empty romfs, is packed as that program under its own profile (its add-on content stays the base's); `pack_dump.py` names its work folder after it too. From Banana Native #831 (MIT); `dm/tools/tests/test_nsp_dump.py`.
+- **Found on:** upstream Banana Native (Switch 2 Edition dumps); applies to every such game.

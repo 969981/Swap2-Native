@@ -127,7 +127,7 @@ Most service calls can be found before they crash, before the first boot or the 
 
 - **Symptom:** `[RED] fs ReadFile into … failed at +0 (EFAULT): VM region … protection 1`, now and then.
 - **Cause:** the destination was texture pool memory, which the dirty-page tracker write-protects after each upload (`nvn_dirty.c`). `ReadFile` lifts the protection first (`dm_guest_write_prepare`), but the graphics layer can protect the pages again before `pread` writes them, and a system call gets EFAULT where a plain write would fault into the tracker's handler; at 60 fps uploads come twice as often.
-- **Fix:** on EFAULT the host now prepares the rest of the buffer again (unprotect, mark dirty, so the texture is uploaded again) and reads on, up to eight times (`h_fs_ReadFile`; the first case is logged, `[fs] ReadFile … prepared again`).
+- **Fix:** on EFAULT the host now prepares the rest of the buffer again (unprotect, mark dirty, so the texture is uploaded again) and reads on, up to eight times in a row with no progress (`h_fs_ReadFile`; the first case is logged, `[fs] ReadFile … prepared again`). The count starts again after each read that makes progress, so a large read that meets several protections over its length does not run out (peanuts-native 72be2ba8, MIT).
 - **Found on:** [Monster Train 2](../../dm/games/010051701FB46000/README.md) at 60 fps: two runs in three as the route map loads, never at 30 fps.
 - **Check:** four runs at 60 fps: one retry, no failed read.
 
@@ -304,6 +304,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** a whole controller is shown in the supported style closest to it (`pad_style` in `hle_hid.c`): full-key when supported, else a JoyDual pair (every button, both sticks, two six-axis sensors, two vibration devices), else one Joy-Con, the right one first since it has the controller's own A / B / X / Y, then the left one; a game with none of these keeps full-key, and the Handheld npad stays Handheld. As one Joy-Con, the other half's buttons count as the ones in the same place on the shown side (`single_joy_fold`: the D-pad as A / B / X / Y on a right Joy-Con, L as R, − as +, and the other way round), and the more deflected stick is that side's stick; the state's attributes name only that half. It has one six-axis sensor (a right Joy-Con's is device 1) and one vibration device, style index 6 or 7, which drives the pad's motor on that side; a full-key handle the game got before still reaches the pair, or the shown side's motor. A change of the supported styles that changes the shown style signals the connected npads' style events and stops the rumble of the old style's motors. Six-axis handles of a set of several styles take the shown style when the set holds it.
 - **Found on:** upstream nxnative: [Nintendo Switch Sports Resort](https://git.eden-emu.dev/moceure/BananaNative/src/tag/eden/v0.3.50/dm/games/04008E001F098000/README.md#motion-controls) (Handheld | JoyDual) and Pokémon: Let's Go, Eevee! (docked keyboard input checked there); neither has a profile here. Ported from Banana Native eden/v0.3.50 (bd929626); not run on Android. Here mounted and `GetVibrationDeviceInfo` still answer only for a channel with a routed output (`vib_targets`).
 - **Check:** `t_hid` (`t_joy_styles`: a JoyDual pair, a right and a left Joy-Con, their buttons, sticks, attributes, sensors and vibration handles, the style events, handheld mode and a game with none of these styles).
+
+### A single Joy-Con held sideways
+
+- **Symptom:** a game that takes single Joy-Cons held sideways (`SetNpadJoyHoldType` horizontal) reads a whole controller shown as one Joy-Con turned by a quarter: the stick moves the wrong way and the face buttons are swapped round.
+- **Cause:** the game rotates a sideways Joy-Con's stick and face buttons from their upright positions; the host recorded the hold type but folded the controller as if held upright.
+- **Fix:** with the hold type horizontal, `single_joy_fold` (`hle_hid.c`) applies the inverse rotation: the stick turned the other way for each side, the face buttons and the D-pad pressed on the whole controller arriving at their upright positions (A as the left Joy-Con's down, the right one's X, and so on), and the controller's L / R as that side's SL / SR. Vertical keeps the plain fold of [A game that takes no full-key controller](#a-game-that-takes-no-full-key-controller). The hold type is read and written atomically.
+- **Found on:** upstream nxnative 145a51ae5 (the stick) and Banana Native #832 (the buttons, MIT); not run on a local game here.
+- **Check:** `t_hid` (`t_sideways_joy`: both sides' stick rotation, face buttons and SL / SR, and vertical unchanged).
 
 ### Six-axis sensors
 
@@ -1001,3 +1009,10 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix (Swap2-Native, 2026-11-17):** this tree's `hle_sdk16.c` had no Android fallback, so the launcher now supplies the font, as upstream Banana Native does: the APK carries Noto Sans Regular (SIL OFL 1.1, `dm/third_party/fonts`, copied into `assets/fonts` by `build.gradle` `nxFontAssets`), `GameFonts.java` places it as `<files>/fonts/standard.ttf` when the bytes differ, and `GameActivity` adds `DM_FONT_DIR` (a player's own line comes later and wins). Text no longer depends on the phone's fonts. The Nintendo extension font is still not supplied (open).
 - **Found on:** Splatoon Raiders on the phone (Turnip): boots past the font with it, as with `DM_SHARED_FONT=/system/fonts/Roboto-Regular.ttf`. [Splatoon Raiders](../../dm/games/0400380020056000/README.md#swap2-native) in Swap2-Native (Qualcomm 891.14): the crash at 1.2 s, then the menus at 60 fps with the stand-in.
 - **Check:** `make -C dm/host/tests GAME=<id> build/t_shared_font && dm/host/tests/build/t_shared_font`.
+
+### Upgrade and application error codes in the log
+
+- **Symptom:** an outdated Switch 2 upgrade add-on brings up an error the log names without its Horizon code, and an application error's log line has no code at all.
+- **Cause:** the error applet's HLE had no hook for the upgrade add-on's version error, and its application error handler logged only the SDK call's name.
+- **Fix:** `hle_offline.c` hooks `ShowUnacceptableAddOnContentForUpgradeVersionError` (a `[RED]` line with 2162-0102) and names 2162-0100 / 2162-0101 for the other version errors; for a version-2 `ApplicationErrorArg` it logs `2-<category>-<number>`, the category being the printable `ApplicationErrorCodeCategory` of the title's control.nacp (0x30a8, read by `dm_control_read`, `hle_oe.c`), else the number alone (`err_code.h`; `dm/host/tests/t_err_code.c`). From Banana Native #838 (MIT).
+- **Found on:** [Super Mario Bros. Wonder: Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md) upstream (the upgrade error); applies to every game.

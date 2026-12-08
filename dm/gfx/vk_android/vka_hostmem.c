@@ -83,6 +83,7 @@ void vka_hostmem_install(void) {   // vka_dev.c, once, right after the device's 
 }
 
 // The lines: the objects (when counted), the driver's host memory (DM_VK_HOSTMEM=1), and malloc's own total for the whole process (host, driver, its compiler)
+void vka_heap_trace_log(void) __attribute__((weak));
 void vka_hostmem_log(void) {
     char b[1600];
     if (nx_vkCreateImage) { vko_line(&g_vo, b, sizeof b); VLOG("%s", b); }
@@ -93,5 +94,6 @@ void vka_hostmem_log(void) {
     struct mallinfo mi = mallinfo();
     VLOG("malloc in use: %.1f MiB in all of the process (host, driver, the driver's compiler; mallinfo), %.1f MiB mapped by the allocator",
          mi.uordblks / 1048576.0, mi.hblkhd / 1048576.0);
+    if (vka_heap_trace_log) vka_heap_trace_log();   // (DM_VK_HEAP_TRACE: the host's call sites holding it, vka_dev.c)
 }
 #endif

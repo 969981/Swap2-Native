@@ -46,7 +46,7 @@ void mtl_sub_counter(uint64_t addr, uint32_t type);                       // Wri
 uint64_t mtl_sub_commit(void);
 
 uint64_t mtl_last_fence(void);                       // Fence value of the most recent submit (0 = never submitted)
-uint64_t mtl_acquire_fence(uint64_t presented);       // The fence a window acquire sync waits for (presented: the last fence reserved when that image was last presented); weak default in hle_nvn.c: mtl_last_fence()
+uint64_t mtl_acquire_fence(uint64_t presented);       // The fence a window acquire sync waits for (presented: win_t.pfence of that image); weak default in hle_nvn.c: mtl_last_fence()
 uint64_t mtl_present_period_fit(uint64_t period_ns);   // The game's present period fitted to the display (the Vulkan layer's genlock, vka_present.c); weak default in hle_nvn.c: the period as it is
 void mtl_queue_wait_fence(uint64_t serial, uint64_t fence);   // QueueWaitSync on a fenced sync: that queue's later work runs after the fence's submission (weak no-op in hle_nvn.c; vka_worker.c on Android)
 void mtl_event_cpu_signal(void);                     // EventSignal wrote an event word on the CPU: a queue waiting for it may go on (weak no-op in hle_nvn.c; vka_worker.c on Android)

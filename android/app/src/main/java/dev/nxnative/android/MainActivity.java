@@ -102,6 +102,7 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         appContext = getApplicationContext();
         ProfileUpdate.start(this);   // the downloaded profiles and shader deltas, in the background (the APK's copies count until one arrives)
+        Updater.onStart(this);   // the release app: a newer release on GitHub opens the update dialog (once per process start: not on a resume or a rotation)
         if (saved != null) {
             settingsPage = saved.getBoolean("settings");
             settingsCat = saved.getString("settingsCat");
@@ -908,6 +909,7 @@ public final class MainActivity extends Activity {
         LinearLayout help = Ui.add(p, Ui.panel(this), 12);
         help.addView(new Ui.Setting(this, R.drawable.s2_ic_info, getString(R.string.s2_guide_title), v -> LauncherTutorial.show(this))
                 .value(getString(R.string.s2_guide_replay)).chevron(this).view);
+        help.addView(new Ui.Setting(this, R.drawable.s2_ic_info, getString(R.string.s2_update_check), v -> Updater.checkNow(this)).value(Updater.versionText(this)).chevron(this).view);   // the in-app updater (Updater.java)
         help.addView(new Ui.Setting(this, R.drawable.s2_ic_folder, this.getString(R.string.s2_folders), v -> Folders.dialog(this)).value(getString(R.string.s2_folders_note)).chevron(this).view);   // the game, pack and save folders, kept across updates (Folders.java)
         help.addView(new Ui.Setting(this, R.drawable.s2_ic_external, this.getString(R.string.s2_share_log), v -> shareLog()).value(getString(R.string.s2_share_log_note)).chevron(this).view);
         help.addView(new Ui.Setting(this, R.drawable.s2_ic_info, getString(R.string.s2_adb_control), null)
@@ -1029,6 +1031,7 @@ public final class MainActivity extends Activity {
         Ondevice.listen(this::prepSummary);
         prepSummary(Ondevice.state());
         Profile.reload();   // a profile folder put in Switch2/profiles while the app was away (Profile.userDir)
+        Updater.resume(this);   // back from "Install unknown apps" with an update download waiting
         if (gameBox != null && Game.load(this).size() != games.size()) refresh();   // a card FrontendLaunch added while Home was in the background
         else if (gameBox != null && sortedPlayed != null && !sortedPlayed.equals(Game.playedTimes(this))) refresh();   // back from a game: the Last played order moves it
         onResumeViews();

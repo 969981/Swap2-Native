@@ -125,6 +125,14 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 - **Found on:** [Kirby and the Forgotten Land](../../dm/games/01004D300C5AE000/README.md): the first guide movie ("A Jump", 480×270 VP9) froze the game on the first walk from the beach, every time. The job worker (priority 46) and the movie threads (priority 44) are all pinned to core 0.
 - **Found on:** [Xenoblade Chronicles 3](../../dm/games/010074F013262000/README.md), whose 140-second opening VP9 movie stopped at its first output release. A live stack sample identified the input thread in `md_pump` waiting on `dmu`, and the output thread holding it inside `SignalEvent` → `dm_yield_to_core_peers`.
 
+### A thread name cut inside a UTF-8 character aborts the game on MediaTek phones (Android)
+
+- **Symptom:** (Android, a MediaTek phone, the test app) the game aborts when the player moves the on-screen stick or swipes over the screen. The log ends with `CRASH sig=6 ... pc=abort` and `art::JavaVMExt::JniAbort` in its backtrace. The system's tombstone says `JNI DETECTED ERROR IN APPLICATION: input is not valid Modified UTF-8: illegal continuation byte 0xa`, called from `android.os.Process.readProcFile` by `com.mediatek.boostfwk.utils.TasksUtil.readCmdlineFromProcfs` (MediaTek's boost framework, inside the app's process, on a scroll gesture).
+- **Cause:** the host names each guest thread's host thread `<handle> <guest name>` (`hle_thread.c`), and the kernel keeps 15 bytes of a name. Ocarina of Time's movie reader is named `\xE3\x83\xA0\xE3\x83\xBC\xE3\x83\x93...` ("movie input reader" in Japanese, 24 bytes): `0x1066 ` and two characters are 13 bytes, and the cut at 15 left two bytes of the third character. MediaTek's framework reads every thread's name and makes a Java string of it. CheckJNI, which is on in a debuggable app such as the test app, refuses the invalid UTF-8 and aborts the process.
+- **Fix:** `plat_thread_set_name` (`plat_android.c`) cuts the name at a character boundary (`plat/thread_name.h` `thread_name_cut`). A byte that does not begin or continue a well-formed sequence becomes `?`, and so does an overlong form, a surrogate or a four-byte form, since Modified UTF-8 has none. Test: `t_android_threadname` (the movie reader's name and 200,000 random names, each checked as well-formed).
+- **Also:** the two aborts each came while a fragment shader had been compiling for seconds, so the [deadly list](shaders.md#android-pipelines-that-kill-the-driver-while-it-compiles-them) left two innocent shaders out of the next runs. An abort on another thread now only notes the build (see that entry).
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) on a Redmi Note 12 Pro+ (Dimensity 1080, PanVK), 2026-12-07: two of the player's runs.
+
 ### Simultaneous crashes of several threads
 
 - **Symptom:** several threads crash at once and the dumps interleave, then the process hangs instead of exiting.
@@ -196,7 +204,7 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 
 ## Yields and spin waits
 
-The yield back-off (`DM_YIELD_BACKOFF`) and the rewriter's spin waits (`patch_nso.py` "Spin waits", `dm_spin_wait` in `hle_thread.c`), with their measurements, are in [development.md](../development.md#power) ("Yield loops", "Spin loops").
+The yield back-off (`DM_YIELD_BACKOFF`), yield pacing (`DM_YIELD_PACE`) and the rewriter's spin waits (`patch_nso.py` "Spin waits", `dm_spin_wait` in `hle_thread.c`), with their measurements, are in [development.md](../development.md#power) ("Yield loops", "Spin loops").
 
 ### Timer slack in guest sleeps (`sleep_precise`)
 
@@ -212,6 +220,13 @@ The yield back-off (`DM_YIELD_BACKOFF`) and the rewriter's spin waits (`patch_ns
 - **Cause:** `sleep_precise` returns at once for anything under 20 µs (its nanosleep would overshoot), so a loop of such sleeps never sleeps.
 - **Fix:** sleeps under 20 µs take the yield path and its back-off (plain yields for the first 2 ms of a run, then short sleeps).
 - **Found on:** [Super Mario Galaxy](../../dm/games/010099C022B96000/README.md): Hagi polls with `SleepThread(100 ns)` (`main+0x517c`), 1.4 billion calls in 200 s, and the render thread nearly as busy. The two threads went from 199 s and 171 s of CPU per 200 s to 5 s and 19 s per 120 s, at the same frame rate.
+
+### A sleep of exactly 20 µs returned at once
+
+- **Symptom:** (by reading the code) threads that wait with `SleepThread(20000)` spin through SVCs: each sleep returns at once, without a sleep and without the yield back-off.
+- **Cause:** `SleepThread` sends sleeps of 20 µs or more to `dm_guest_sleep_ns`, whose `sleep_precise` loops until within 20 µs of the deadline and returned at once when it already started within them; only sleeps under 20 µs take the yield path ([Sleeps under 20 µs take the yield path](#sleeps-under-20-µs-take-the-yield-path)). A sleep of exactly 20 µs therefore went through neither.
+- **Fix:** a sleep that starts within 20 µs of its deadline sleeps once for what is left (`sleep_precise` in `hle_thread.c`); the loop's later steps still stop within 20 µs as before, so longer sleeps are unchanged.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md): its job barriers sleep exactly 20 µs (from Longshot's notes on the game, an idea only). Not measured on a phone yet (open: the loader and job threads' CPU in Kokiri Forest).
 
 ### Short timed waits are polls
 
@@ -280,3 +295,10 @@ The yield back-off (`DM_YIELD_BACKOFF`) and the rewriter's spin waits (`patch_ns
 - **Fix:** `dm_thread_native_wait` marks the blocked native-wait interval under the scheduler lock and drops the inherited handoff. `PopNotificationMessage` enters that state while holding the queue mutex, waits, and restores runnable state after reacquiring the mutex. Ordinary native execution is still runnable.
 - **Found on:** [Paper Mario: The Thousand-Year Door](../../dm/games/0100ECD018EBE000/README.md#startup).
 - **Check:** the original PR #291 reproducer on upstream `1402ded2` blocks until its watchdog exits with code 99. `make -C dm/host/tests GAME=0100ECD018EBE000 notify-scheduler` now uses real `CreateThread`, `StartThread`, wait-for-exit and close SVCs; only the assembly transition to a guest stack is replaced by a C test entry. The original notification HLE strands `StartThread` until the watchdog exits with code 99. The fixed HLE passes 100 runs in each scheduling mode, including a wake without a queued message, runnable-state restoration and delivery of focus notification 15. The full host test suite (`make -C dm/host/tests GAME=0100ECD018EBE000 run`) also passes with CoreAudio access. The game's note records its separate Mac startup comparison and iPhone report.
+
+### A stack spill clears an exclusive exchange's reservation
+
+- **Symptom:** a guest thread retries a store-exclusive forever (Pokémon Legends: Arceus 1.1.1 stopped loading after the Arceus dialogue upstream).
+- **Cause:** the compiler spilled the loaded register to the stack between the exclusive load and store; a store in the same 64-byte reservation granule clears the reservation, so the store-exclusive never succeeds.
+- **Fix:** `patch_nso.py` `exclusive_swap_spill_sites` rewrites that four-instruction loop (exclusive load, the spill through sp or x29, store-exclusive, cbnz back) to `swpal`, the spill, a zero status and a nop, unless a direct branch enters it; the module's fixups then name `REQUIRES_LSE` and the Android loader refuses it on a CPU without LSE atomics. Banana Native #832 (MIT) matches the acquire/release forms only (its rewriter orders every exclusive access first); this one takes the plain forms too. No module of the Switch 2 games checked has such a loop ([the rewriter's equivalence](packing.md#every-prepared-game-rewritten-again-after-an-update-whose-rewriter-output-is-the-same)).
+- **Found on:** Pokémon Legends: Arceus upstream (Banana Native, iOS; no profile in this repository); `dm/tools/tests/test_exclusive_spill.py`.

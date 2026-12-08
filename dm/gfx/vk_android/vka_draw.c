@@ -13,6 +13,9 @@
 #include "vka_psogate.h"         // vkpg_draw_waits (which draws wait for a pipeline in the making)
 #include "vka_wbfollow.h"       // a shader image only read is not a GPU write
 #include "vka_quad_indirect_spv.h"   // quad_indirect_spv, vka_qdx_fill_indices (indirect quad draws)
+#include "vka_prim_restart.h"     // vka_tri_list_restart (restart markers in a direct triangle list)
+#include "vka_dloop.h"            // vka_dfeed_split, vka_ds_writes (depth sampled after the pass wrote it)
+#include "vka_auto.h"             // vka_qcom_old (dyn_filter_default)
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/nvn_dbnd.h"      // dbnd_resolve (the depth bounds test)
 #include "../../host/plat/plat.h"
@@ -146,7 +149,7 @@ static void ds_forget(void);   // (below, with the dynamic state)
 // blocks and speckles, which DM_VK_DYN_FILTER=2 (the state set again at each pass) did not fix and 0 did. Turnip and 512.800 and later keep the filter
 static int dyn_filter_default(void) {
     uint32_t dv = V.props.driverVersion;
-    int old = V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && (dv >> 22) == 512 && (dv >> 12 & 0x3ff) < 800;
+    int old = vka_qcom_old(V.driver_id, dv);   // (vka_auto.h)
     static _Atomic int told;
     if (old && !atomic_exchange(&told, 1)) VLOG("dynamic state: set at every draw by default (DM_VK_DYN_FILTER=0) on Qualcomm's driver %u.%u, before 512.800; DM_VK_DYN_FILTER=1 filters it", dv >> 22, dv >> 12 & 0x3ff);
     return !old;
@@ -202,6 +205,8 @@ static struct {
     int swrite;                                          // a draw of the pass wrote memory (storage buffers or images, raw global stores, a geometry shader's claim)
     int bar_pending;                                     // a game barrier came inside the pass and was taken there (vka_rp_game_barrier): the draws after it are checked (bar_hazard)
     int dnone;                                           // its depth attachment ends with storeOp NONE ("Depth the pass only reads"): a draw that writes depth, or a depth clear, ends it first
+    int dwrote; vka_img *dimg; uint32_t dlv;             // the pass wrote its depth / stencil attachment, that attachment's image and level ("Depth sampled after the pass wrote it")
+    vka_img *fbim[9]; uint32_t fblv[9]; int nfb;         // its attachments as given to vka_tex_feedback (put back after dfeed_sampled's depth-only query)
     struct { vka_img *im, *sh; uint32_t lv, l0, nl, bw, bh; } bc[8]; int nbc;   // block-compressed targets drawn through their shadows (bcrt_attach), copied back at the pass end
     uint64_t srate;   // the pass's shading rate state (vka_vrs_key)
     int jit, scan; float jxy[2];   // its draws' viewport offset in pixels: the scene's jitter (vka_ndsr.c DM_VK_NDSR_JITTER), for a pass whose depth is the scene depth
@@ -217,6 +222,18 @@ static struct {
 // STORE), and so does a depth clear inside it (vka_rp_clear: done outside). After Erick's Ocarina fork (b9cd4d6, which keeps it to Ocarina's 1280x720 passes), for every
 // game. DM_VK_DEPTH_NONE=0 (live, default 1): every pass stores its depth, as before; the replay statistics line counts the passes and the splits
 static uint64_t g_dnone_passes, g_dnone_splits;
+// ---------- Depth sampled after the pass wrote it ----------
+// A draw that samples the open pass's depth / stencil attachment after the pass wrote it (a draw with depth or stencil writes, a depth or stencil clear inside the pass
+// or as its load op: R.dwrote) reads what Vulkan leaves undefined without a barrier; on a tiler the earlier writes are still in tile memory or the depth cache and the
+// texture read sees the image as it was before them, tile by tile (Batman: Arkham Knight's road decals in 16-pixel blocks on Turnip, Peanuts Native). A game barrier
+// between them was already covered (bar_hazard ends the pass at such a draw after a kept barrier); this covers the draws with none, where NVN's own hardware happens to
+// read the written depth. The pass ends before such a draw (vka_rp_end: its barrier makes the depth writes visible, the next pass loads them, vka_dloop.h
+// vka_dfeed_split), and a pass just begun with a depth / stencil clear whose first draw samples that depth is ended and begun again with LOAD. The sampled check asks
+// vka_tex_id_in_pass with the depth attachment alone as the pass's set (dfeed_sampled): the image itself, or one that may share its memory or is not known. Bindings the
+// walk could not read and direct pool reads are not looked at (as bar_hazard's split, those end a pass only after a game barrier). After Peanuts Native 1f682386 (MIT),
+// whose own read-then-write rule (R.dread) and feedback loop announcement (VKA_DREAD_KEEP) the replay does not have. DM_VK_DEPTH_FEEDBACK_SPLIT=0 (live, default 1):
+// such draws stay in their pass, as before; each fragment shader that causes a split is logged once (the first 16), and the replay statistics count the splits
+static uint64_t g_dfeed_split;
 // Clears waiting for the pass of their targets (vka_rp_clear), in order: the next draw over the same targets opens its pass with them (loadOp CLEAR, or vkCmdClearAttachments),
 // anything else does them outside a pass first (pc_flush), as before
 enum { NPC = 16 };
@@ -242,7 +259,7 @@ static uint64_t g_bar_in, g_bar_kept, g_bar_late;
 // or something that may share its memory. The phone log's split says which one ends kept passes most (whether narrowing the pool case, Erick's da81e0d, is worth it)
 enum { BH_NONE, BH_WRITES, BH_POOL, BH_WALK, BH_TEX, BH_N };
 static uint64_t g_bar_late_why[BH_N];
-void vka_oq_pass_end(void), vka_oq_draw(uint64_t k1, uint64_t k2); int vka_oq_key_wanted(void);   // vka_exec.c "Occlusion queries"
+void vka_oq_pass_end(void), vka_oq_draw(uint64_t k1, uint64_t k2, int colour); int vka_oq_key_wanted(void);   // vka_exec.c "Occlusion queries"
 // ---------- Pass-end barriers ----------
 // A pass ended with a full barrier (ALL_COMMANDS to ALL_COMMANDS, every write to every read), which on a tiler waits for the whole GPU and flushes the shader write path at
 // every pass end, also for the many passes whose draws only read memory and write their attachments. Such a pass now ends with a barrier scoped to what it can have
@@ -472,7 +489,7 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const vka_dstate *d) {
                 if (im->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) { dp = &da; R.df = im->f.vk; R.dserial = im->serial; R.dmem = rt->depth->mem;
                     if (im->f.vk == VK_FORMAT_D32_SFLOAT || im->f.vk == VK_FORMAT_D32_SFLOAT_S8_UINT) { R.jit = vka_ndsr_jitter(im->w >> lv ? im->w >> lv : 1, im->h >> lv ? im->h >> lv : 1, R.jxy); R.scan = vka_ndsr_scan_pass(im->w >> lv ? im->w >> lv : 1, im->h >> lv ? im->h >> lv : 1); } }
                 if (im->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) { sp = &da; R.sf = im->f.vk; }
-                samples = im->samples; fb_im[nfb] = im; fb_lv[nfb++] = lv;
+                samples = im->samples; fb_im[nfb] = im; fb_lv[nfb++] = lv; R.dimg = im; R.dlv = lv;
                 uint32_t lw = im->w >> lv ? im->w >> lv : 1, lh = im->h >> lv ? im->h >> lv : 1;
                 R.dnl = nl; R.dext = (VkExtent2D){lw, lh};
                 if (lw < w) w = lw; if (lh < h) h = lh; if (nl < layers) layers = nl;
@@ -510,6 +527,10 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const vka_dstate *d) {
         int clear = 0; for (int k = 0; k < nlate; k++) if (late[k]->ci < 0) clear = 1;
         if (!clear) { da.storeOp = VK_ATTACHMENT_STORE_OP_NONE; R.dnone = 1; g_dnone_passes++; }
     }
+    // A depth or stencil clear at the pass's begin (its load op, or a late clear) is a write of the pass ("Depth sampled after the pass wrote it")
+    R.dwrote = (dp && dp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) || (sp && sp->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR);
+    for (int k = 0; k < nlate; k++) if (late[k]->ci < 0) R.dwrote = 1;
+    memcpy(R.fbim, fb_im, (size_t)nfb * sizeof *fb_im); memcpy(R.fblv, fb_lv, (size_t)nfb * sizeof *fb_lv); R.nfb = nfb;
     vka_tex_feedback(fb_im, fb_lv, nfb);
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = R.area, .layerCount = layers, .colorAttachmentCount = (uint32_t)n, .pColorAttachments = ca,
                           .pDepthAttachment = dp, .pStencilAttachment = sp};
@@ -574,6 +595,11 @@ void vka_rp_bar_stats(char *b, size_t n, double frames) {
         snprintf(b + o, n - o, "%spasses with their depth not stored per frame: %.1f, %.1f ended early by a depth write or clear (DM_VK_DEPTH_NONE)", o ? "; " : "",
                  (g_dnone_passes - dn0) / frames, (g_dnone_splits - ds0) / frames);
     dn0 = g_dnone_passes; ds0 = g_dnone_splits;
+    static uint64_t df0;   // "Depth sampled after the pass wrote it"
+    if (frames > 0 && g_dfeed_split != df0 && (o = strlen(b)) + 40 < n)
+        snprintf(b + o, n - o, "%sdepth feedback splits per frame: %.1f (a pass ended before a draw sampling the depth / stencil it wrote; DM_VK_DEPTH_FEEDBACK_SPLIT)", o ? "; " : "",
+                 (g_dfeed_split - df0) / frames);
+    df0 = g_dfeed_split;
     if (frames > 0) {   // which recording sites ended the passes (vka.h vka_rp_end)
         o = strlen(b);
         if (o + 40 < n) { size_t h = (size_t)snprintf(b + o, n - o, "%spass ends by site per frame: ", o ? "; " : ""); size_t r = rps_stats(b + o + h, n - o - h, frames); if (!r) b[o] = 0; }
@@ -608,6 +634,7 @@ int vka_rp_clear(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_
     if ((uint32_t)rc.offset.x + rc.extent.width > R.area.extent.width || (uint32_t)rc.offset.y + rc.extent.height > R.area.extent.height) return 0;
     VkClearAttachment ca = {c->asp, ci >= 0 ? (uint32_t)ci : 0, c->in}; VkClearRect cr = {rc, 0, nl};
     vk.vkCmdClearAttachments(g_cb, 1, &ca, 1, &cr);
+    if (ci < 0) R.dwrote = 1;   // ("Depth sampled after the pass wrote it")
     return 1;
 }
 
@@ -1294,6 +1321,11 @@ void vka_drv_memo_stats(char *b, size_t n) {
              "partial pushes (DM_VK_PUSH_DELTA) wrote %.0f %% of their descriptors", h + m ? 100.0 * h / (double)(h + m) : 0.0, sk + pu ? 100.0 * sk / (double)(sk + pu) : 0.0,
              g_pd_delta_all ? 100.0 * g_pd_delta_w / (double)g_pd_delta_all : 0.0);
     g_pd_delta_w = g_pd_delta_all = 0;
+    if (vka_desc_lock_on) {   // DM_VK_DESC_LOCK (vka_dev.c; Peanuts Native 6ea3acb0, MIT): descriptor writes through its lock since the last line, and how many found the other thread in the driver
+        static uint64_t c0, w0; uint64_t c = atomic_load_explicit(&vka_desc_lock_calls, memory_order_relaxed), w = atomic_load_explicit(&vka_desc_lock_waits, memory_order_relaxed);
+        size_t l = strlen(b); if (l < n) snprintf(b + l, n - l, "; descriptor writes one at a time (DM_VK_DESC_LOCK): %llu, %llu waited for the other thread", (unsigned long long)(c - c0), (unsigned long long)(w - w0));
+        c0 = c; w0 = w;
+    }
 }
 static VkWriteDescriptorSet g_dw[512]; static uint32_t g_dwn;   // the writes that changed (push_same returns 2)
 static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
@@ -1418,7 +1450,8 @@ static int draw_writes(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
 }
 // A draw whose vertex, tessellation or geometry shader writes memory on a device without vertexPipelineStoresAndAtomics (Arm's Mali drivers: Vulkan leaves those stores
 // undefined, and the driver may drop them). Logged once per vertex-stage shader (the first 16), so a Mali report names the shaders: DroidPlay Core runs such a shader's
-// writes as a fragment shader over points (4e6105e5, 81b6eb20; Xenoblade's skinned characters), not ported here (open: no Switch 2 game here is known to need it)
+// writes as a fragment shader over points (4e6105e5, 81b6eb20; Xenoblade's skinned characters), not ported here (open: Ocarina of Time draws with two such shaders,
+// 801831711ec757f4 and d0330ddb01bc632a, and on a Mali-G720 with Arm's driver a GPU error follows every frame from their first draws; issue #17, the game's note)
 static void vtx_store_note(vka_shader *const sh[VKA_NSTAGE]) {
     static uint64_t seen[16]; static int nseen;
     for (int st = 0; st < VKA_NSTAGE; st++) {
@@ -1446,6 +1479,28 @@ static int bar_hazard(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
     }
     return BH_NONE;
 }
+// The draw samples the open pass's depth / stencil attachment, or what may share its memory ("Depth sampled after the pass wrote it"): vka_tex_id_in_pass asked with
+// the depth attachment alone as the pass's set, then the pass's whole set put back (view_of cuts views of the pass's own targets by it)
+static int dfeed_sampled(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d) {
+    if (!R.dimg) return 0;
+    vka_img *one = R.dimg; uint32_t lv = R.dlv; int hit = 0;
+    vka_tex_feedback(&one, &lv, 1);
+    for (int st = 0; st < VKA_NSTAGE && !hit; st++) {
+        if (!sh[st] || (st == 1 && d->rast_discard)) continue;
+        const vka_res *r = g_wk.r[st];
+        for (int i = 0; i < g_wk.n[st] && !hit; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_TBUF) && r[i].tid && vka_tex_id_in_pass(r[i].tid)) hit = 1;
+    }
+    vka_tex_feedback(R.fbim, R.fblv, R.nfb);
+    return hit;
+}
+static void dfeed_note(const vka_shader *fs) {   // a split counted, and logged once per fragment shader (the first 16)
+    g_dfeed_split++;
+    static uint64_t seen[16]; static int ns; uint64_t key = fs ? fs->key : 0; int k = 0;
+    while (k < ns && seen[k] != key) k++;
+    if (k == ns && ns < 16) { seen[ns++] = key; VLOG("depth feedback split: fragment %016llx samples the depth its pass wrote (%ux%u): the pass ends before it (%d shaders so far; DM_VK_DEPTH_FEEDBACK_SPLIT=0: as before)",
+                                                  (unsigned long long)key, R.area.extent.width, R.area.extent.height, ns); }
+}
+static int dfeed_writes(const vka_dstate *d) { return vka_ds_writes(d->rast_discard, R.df != VK_FORMAT_UNDEFINED, d->ds.dt, d->ds.dw, R.sf != VK_FORMAT_UNDEFINED, d->ds.st, d->st_wmask[0], d->st_wmask[1]); }
 
 // ---------- Draws ----------
 // A program's shaders by its serial (a program that gets new shaders gets a new serial, hle_nvn.c), remembered for the draws after: the shader table's lock and lookup
@@ -1994,6 +2049,9 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     if (make_images(d, sh, 1)) { vka_rp_end(); make_images(d, sh, 0); }
     int bh = R.on && R.bar_pending ? bar_hazard(sh, d) : BH_NONE;
     if (bh) { g_bar_late++; g_bar_late_why[bh]++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its barrier: the draws before it read, its attachment writes visible) first
+    // The pass wrote its depth / stencil and this draw, which stays in it, samples that attachment: the pass ends first ("Depth sampled after the pass wrote it")
+    int dfeed_on = VKA_ENV("DM_VK_DEPTH_FEEDBACK_SPLIT", 1);
+    if (R.on && R.dwrote && dfeed_on && rt_same(rt, has_rt, &R.rt, R.has_rt) && vka_dfeed_split(dfeed_sampled(sh, d), R.dwrote, dfeed_on)) { dfeed_note(sh[1]); vka_rp_end(); }
     if (vka_nan_on() >= 2 && sh[1] && !d->rast_discard && vka_nan_probe(sh[1]->key)) {   // DM_VK_NANSCAN_FS: this draw's sampled textures, scanned before it
         char why[8]; int n = vka_walk(&d->b, 1, sh[1]->e, sh[1]->b, sh[1]->lib->h->ssbo_align, 0, rd_cb, NULL, g_res, 512, NULL, why, sizeof why), m = 0;
         static vka_img *ims[64]; static int bs[64], ts[64];
@@ -2010,7 +2068,13 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         SKIP("indirect mesh draw: its record at %#llx is not aligned placed guest RAM (or no scratch memory): skipped", (unsigned long long)dw->ind);
     vka_span qi = {0};   // an indirect quad draw's VkDrawIndexedIndirectCommand, made outside the pass (qdx_args)
     if (quad_ind && !qdx_args(ind, &qi)) SKIP("indirect quad draw: its record at %#llx is not aligned placed guest RAM (or no conversion pipeline or scratch memory): skipped", (unsigned long long)ind);
+    uint64_t rp0 = vka_n_rp;
     if (!rp_begin(rt, has_rt, d)) SKIPQ();
+    if (vka_n_rp != rp0 && R.dwrote && dfeed_on && vka_dfeed_split(dfeed_sampled(sh, d), R.dwrote, dfeed_on)) {   // a pass just begun with a depth / stencil clear this draw samples:
+        dfeed_note(sh[1]); vka_rp_end();                                                                           // the clear ends it, and the draw's pass loads it
+        if (!rp_begin(rt, has_rt, d)) SKIPQ();
+    }
+    if (dfeed_writes(d)) R.dwrote = 1;   // ("Depth sampled after the pass wrote it")
     vka_pscan_draw(sh[1] ? sh[1]->key : 0);   // (diagnostic: DM_VK_PASSSCAN)
     if (!R.swrite && draw_writes(sh, d)) R.swrite = 1;   // (a game barrier in this pass from now on ends it: vka_rp_game_barrier)
     if (!V.vstores) vtx_store_note(sh);   // (Mali: vertex-pipeline stores the device has no feature for)
@@ -2192,6 +2256,9 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     int restart = di && d->restart.on && strip_or_fan;
     if (restart) { uint32_t all = di->itype == 0 ? 0xff : di->itype == 1 ? 0xffff : 0xffffffffu; if (d->restart.index != all) VRED_ONCE("primitive restart index %#x is not the all-ones index Vulkan restarts at", d->restart.index); }
     if (!mesh) DY_SET1(pr, (uint32_t)(restart), vk.vkCmdSetPrimitiveRestartEnable(g_cb, DY.pr));
+    // A direct triangle list with restart on: NVN discards the incomplete triangle before each marker, Vulkan (restart off on lists) would read the marker as a vertex
+    // index; the complete triangles are compacted into scratch indices below (Banana Native #835)
+    int list_restart = !mesh && di && !di->ind && !expand && d->restart.on && topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     DY.valid = 1;
     // Counting samples passed: the pass's first draw (or the first after a report or reset) begins an occlusion query. With DM_VK_OQ_REUSE (or its trace) the first draw
     // of each report's segment names the report by content: k1 its shaders, counts, index and first vertex buffer; k2 the bytes of its vertex stage's uniform buffers
@@ -2213,7 +2280,9 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
               if (nb && cpu_read(r->addr, w, nb)) for (size_t q = 0; q < nb / 8; q++) OQMIX(k2, w[q]); else OQMIX(k2, r->addr); }
           #undef OQMIX
       }
-      vka_oq_draw(k1, k2); }
+      int colour = 0;   // the draw writes a colour target (DM_VK_OQ_DEPTH_ONLY)
+      if (!d->rast_discard) for (uint32_t i = 0; i < R.ncolor && !colour; i++) colour = R.cf[i] && (d->chmask.mask >> (4 * i) & 0xf);
+      vka_oq_draw(k1, k2, colour); }
 
     PT(7);
     // The draw. binst (c0 + 0x644 for the stages, vka_bind.c) is the CPU record's base instance, 0 for an indirect draw; vertex shaders read the word from BaseInstance instead
@@ -2258,6 +2327,18 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         if (ind) { VkBuffer b; VkDeviceSize o; if (!addr_need(ind, mdi ? (uint64_t)(mdi_max - 1) * mdi_stride + 16 : 16, &b, &o, "indirect draw arguments") || (o & 3)) SKIP("indirect draw arguments at %#llx are not in placed guest RAM: skipped", (unsigned long long)ind);
                    if (mdi) vk.vkCmdDrawIndirectCount(g_cb, b, o, mdi_buffer, mdi_offset, mdi_max, mdi_stride); else vk.vkCmdDrawIndirect(g_cb, b, o, 1, 16); }
         else vk.vkCmdDraw(g_cb, (uint32_t)dw->count, inst, (uint32_t)dw->first, binst);
+    } else if (list_restart) {
+        if (di->count <= 0) return;
+        uint32_t count = (uint32_t)di->count, *src = read_indices(di->ibuf, di->itype, count);
+        if (!src) SKIP("triangle-list restart indices at %#llx are not readable: the draw is skipped", (unsigned long long)di->ibuf);
+        count = vka_tri_list_restart(src, count, d->restart.index);
+        vka_span s;
+        if (count && vka_scratch(4 * (VkDeviceSize)count, 4, &s)) {
+            memcpy(s.ptr, src, 4 * (size_t)count);
+            ib_bind(s.buf, s.off, VK_INDEX_TYPE_UINT32);
+            vk.vkCmdDrawIndexed(g_cb, count, inst, 0, di->base_vertex, binst);
+        }
+        free(src);
     } else {
         VkBuffer ib; VkDeviceSize io; VkIndexType it = di->itype == 0 ? VK_INDEX_TYPE_UINT8 : di->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
         size_t isz = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4;

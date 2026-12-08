@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The in-app updater (Updater.java): the update dialog, its download and install, Settings > About > Check for updates -->
+<resources>
+    <string name="s2_update_title">Update available</string>
+    <string name="s2_update_body">Swap2-Native %1$s is available (this app: %2$s). Download: %3$s.</string>
+    <string name="s2_update_now">Update</string>
+    <string name="s2_update_later">Later</string>
+    <string name="s2_update_downloading">Downloading %s</string>
+    <string name="s2_update_progress">%1$s of %2$s</string>
+    <string name="s2_update_failed">Update not installed</string>
+    <string name="s2_update_allow_title">Allow installs</string>
+    <string name="s2_update_allow_body">To install the update, allow installs from this app, then come back.</string>
+    <string name="s2_update_open_settings">Open settings</string>
+    <string name="s2_update_denied">Installs from this app are not allowed, so the update was not installed.</string>
+    <string name="s2_update_check">Check for updates</string>
+    <string name="s2_update_check_note">Version %s. New versions come from GitHub; the app also checks when it starts.</string>
+    <string name="s2_update_checking">Checking for updates…</string>
+    <string name="s2_update_none">You have the latest version (%s).</string>
+    <string name="s2_update_check_failed">Could not check for updates: %s</string>
+    <string name="s2_update_release_only">Only the release app checks for updates.</string>
+</resources>

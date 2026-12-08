@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The in-app updater (Updater.java): the update dialog, its download and install, Settings > About > Check for updates -->
+<resources>
+    <string name="s2_update_title">有可用更新</string>
+    <string name="s2_update_body">Swap2-Native %1$s 已推出（此應用程式：%2$s）。下載大小：%3$s。</string>
+    <string name="s2_update_now">更新</string>
+    <string name="s2_update_later">稍後</string>
+    <string name="s2_update_downloading">正在下載 %s</string>
+    <string name="s2_update_progress">%1$s / %2$s</string>
+    <string name="s2_update_failed">更新未安裝</string>
+    <string name="s2_update_allow_title">允許安裝</string>
+    <string name="s2_update_allow_body">若要安裝更新，請允許此應用程式安裝應用程式，然後返回。</string>
+    <string name="s2_update_open_settings">開啟設定</string>
+    <string name="s2_update_denied">此應用程式未獲准安裝應用程式，因此更新未安裝。</string>
+    <string name="s2_update_check">檢查更新</string>
+    <string name="s2_update_check_note">版本 %s。新版本來自 GitHub；應用程式啟動時也會檢查。</string>
+    <string name="s2_update_checking">正在檢查更新…</string>
+    <string name="s2_update_none">已是最新版本（%s）。</string>
+    <string name="s2_update_check_failed">無法檢查更新：%s</string>
+    <string name="s2_update_release_only">只有正式版應用程式會檢查更新。</string>
+</resources>

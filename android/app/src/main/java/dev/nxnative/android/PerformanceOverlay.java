@@ -29,9 +29,10 @@ final class PerformanceOverlay extends View {
     private float downX, downY, startX, startY;
     private Overlay.Sample data = new Overlay.Sample();
     private String gpu = "GPU", driver = "", brand = "GPU", custom = "";
-    // Turnip (Mesa's open driver, VK_DRIVER_ID_MESA_TURNIP = 18) in place of Qualcomm's own: marked on the overlay, as it changes what runs (native mesh on some builds,
-    // other compile times and frame rates), so a screenshot or video says which driver it came from
-    private boolean turnip;
+    // A driver other than the phone's own (a custom driver loaded, or Turnip, Mesa's open driver, VK_DRIVER_ID_MESA_TURNIP = 18, in place of Qualcomm's): marked on the
+    // overlay, as it changes what runs (native mesh on some builds, other compile times and frame rates), so a screenshot or video says which driver it came from.
+    // badgeLabel: the short name by its VkDriverId (TURNIP, PANVK, RADV...; null = the phone's own driver), driverFull the detailed view's name
+    private String badgeLabel, driverFull = "";
     // The compact line's fields, each as wide as its text or its template (digits as 0, so the panel does not change width with the numbers), a gap between them
     private static final String[] COMPACT_TEMPLATE = {"00.0 FPS", "00.0 ms", "RAM 0000 MB", "SoC 00.0°", "BAT 00.0°"};
     private static final float[] COMPACT_SIZE = {15, 13, 13, 13, 13};
@@ -59,7 +60,10 @@ final class PerformanceOverlay extends View {
 
     void gpu(String name, String driverName, String driverId, String customName) {
         gpu = name == null ? "GPU" : name; driver = driverName == null ? "" : driverName; custom = customName == null ? "" : customName;
-        turnip = driver.toLowerCase(Locale.ROOT).contains("turnip") || "18".equals(driverId) || custom.toLowerCase(Locale.ROOT).contains("turnip");
+        boolean turnip = driver.toLowerCase(Locale.ROOT).contains("turnip") || "18".equals(driverId) || custom.toLowerCase(Locale.ROOT).contains("turnip");
+        String[] names = turnip ? new String[] {"TURNIP", "Turnip (Mesa)"} : custom.isEmpty() ? null : driverNames(driverId, driver);
+        badgeLabel = names == null ? null : names[0];
+        driverFull = names == null ? "" : custom.isEmpty() ? names[1] : custom;
         compactW = layoutCompact(); requestLayout();
         String n = gpu.toLowerCase(Locale.ROOT);
         brand = n.contains("adreno") ? "QUALCOMM" : n.contains("mali") || n.contains("immortalis") ? "ARM" : n.contains("nvidia") ? "NVIDIA" : n.contains("xclipse") ? "SAMSUNG" : "GPU";
@@ -133,13 +137,32 @@ final class PerformanceOverlay extends View {
         return new String[] {fps()+" FPS", number(data.ms)+" ms", "RAM "+(data.rss<0?"--":String.format(Locale.ROOT,"%.0f MB",data.rss/1048576f)), "SoC "+number(data.soc)+"°", "BAT "+number(data.battery)+"°"};
     }
     private float measure(String s, float size) { paint.setTextSize(size); paint.setTypeface(FACE); return paint.measureText(s); }
-    private float badgeWidth() { return measure("TURNIP", BADGE_TEXT) + 12; }
-    /** The compact line's field positions into compactX (the TURNIP badge last) and its width */
+    /** The badge's short and long names by VkDriverId (Vulkan's numbering), else the driver name's first word in capitals (at most 10 letters) */
+    static String[] driverNames(String driverId, String driverName) {
+        int id; try { id = Integer.parseInt(driverId == null ? "" : driverId.trim()); } catch (NumberFormatException e) { id = -1; }
+        switch (id) {
+            case 3: return new String[] {"RADV", "RADV (Mesa)"};
+            case 8: return new String[] {"ADRENO", "Qualcomm (custom)"};
+            case 9: return new String[] {"MALI", "Arm (custom)"};
+            case 13: return new String[] {"LAVAPIPE", "Lavapipe (Mesa)"};
+            case 18: return new String[] {"TURNIP", "Turnip (Mesa)"};
+            case 19: return new String[] {"V3DV", "V3DV (Mesa)"};
+            case 20: return new String[] {"PANVK", "PanVK (Mesa)"};
+            case 22: return new String[] {"VENUS", "Venus (Mesa)"};
+            case 24: return new String[] {"NVK", "NVK (Mesa)"};
+            default:
+                String w = driverName == null ? "" : driverName.trim().split("[ (]+")[0].replaceAll("[^A-Za-z0-9]", "").toUpperCase(Locale.ROOT);
+                if (w.length() > 10) w = w.substring(0, 10);
+                return new String[] {w.isEmpty() ? "CUSTOM" : w, driverName == null || driverName.isEmpty() ? "Custom driver" : driverName};
+        }
+    }
+    private float badgeWidth() { return Math.max(66, measure(badgeLabel, BADGE_TEXT) + 12); }
+    /** The compact line's field positions into compactX (the driver badge last) and its width */
     private float layoutCompact() {
         String[] t = compactTexts(); float x = COMPACT_PAD;
         for (int i = 0; i < t.length; i++) { compactX[i] = x; x += Math.max(measure(COMPACT_TEMPLATE[i], COMPACT_SIZE[i]), measure(t[i], COMPACT_SIZE[i])) + COMPACT_GAP; }
         compactX[t.length] = x;
-        return turnip ? x + badgeWidth() + COMPACT_PAD : x - COMPACT_GAP + COMPACT_PAD;
+        return badgeLabel != null ? x + badgeWidth() + COMPACT_PAD : x - COMPACT_GAP + COMPACT_PAD;
     }
     private void badge(Canvas c,String label,float x,float y,float w,int fill,int color) { paint.setColor(fill);c.drawRoundRect(new RectF(x,y,x+w,y+20),5,5,paint);text(c,label,x+6,y+14,10,color); }
     private void text(Canvas c,String value,float x,float y,float size,int color) { paint.setColor(color);paint.setTextSize(size);paint.setTypeface(FACE);c.drawText(value,x,y,paint); }
@@ -154,10 +177,10 @@ final class PerformanceOverlay extends View {
             String[] t=compactTexts(); layoutCompact();
             int[] colors={0xFF6DE6EF,0xFFFFFFFF,0xFFE3EAF5,0xFFFFD477,0xFFFFD477};
             for (int i=0;i<t.length;i++) text(c,t[i],compactX[i],23,COMPACT_SIZE[i],colors[i]);
-            if (turnip) badge(c,"TURNIP",compactX[t.length],7,badgeWidth(),0xFF4A2A12,0xFFFF9F43);
+            if (badgeLabel != null) badge(c,badgeLabel,compactX[t.length],7,badgeWidth(),0xFF4A2A12,0xFFFF9F43);
         } else {
             // Manufacturer wordmark badge, not an unofficial recreation of a corporate logo.
-            if (turnip) badge(c,"TURNIP",178,9,82,0xFF4A2A12,0xFFFF9F43);
+            if (badgeLabel != null) { float bw = Math.max(82, measure(badgeLabel, BADGE_TEXT) + 12); badge(c,badgeLabel,260-bw,9,bw,0xFF4A2A12,0xFFFF9F43); }
             else { paint.setColor(0xFF203A50);c.drawRoundRect(new RectF(178,9,260,29),5,5,paint);text(c,brand,184,23,10,0xFF6DE6EF); }
             text(c,"SWAP2 / MONITOR",12,23,10,0xFF92A5BC);
             String title=gpu; paint.setTextSize(12);while(title.length()>1 && paint.measureText(title)>245) title=title.substring(0,title.length()-1);
@@ -165,7 +188,7 @@ final class PerformanceOverlay extends View {
             text(c,fps()+" FPS",12,72,19,0xFF6DE6EF);text(c,number(data.ms)+" ms",175,72,15,0xFFFFFFFF);
             chart(c,0,82,0xFF50DBEB,"FPS"); chart(c,1,123,0xFFFFCE78,"ms"); chart(c,2,164,0xFFA699FF,"RAM MB");
             text(c,"GPU "+number(data.gpuMs)+" ms"+(data.gpuLoad>=0?" "+data.gpuLoad+"%":"")+(data.gpuMHz>0?" "+data.gpuMHz+" MHz":"")+"  |  RAM "+(data.rss<0?"--":String.format(Locale.ROOT,"%.0f MB",data.rss/1048576f)),12,212,11,0xFFE3EAF5);
-            text(c,getContext().getString(R.string.s2g_pov_cpu_cap,data.cpu+(turnip ? "  |  "+(custom.isEmpty() ? "Turnip (Mesa)" : custom.length() > 26 ? custom.substring(0,25)+"…" : custom) : "")),12,229,10,turnip ? 0xFFFF9F43 : 0xFFE3EAF5);
+            text(c,getContext().getString(R.string.s2g_pov_cpu_cap,data.cpu+(badgeLabel != null ? "  |  "+(driverFull.length() > 26 ? driverFull.substring(0,25)+"…" : driverFull) : "")),12,229,10,badgeLabel != null ? 0xFFFF9F43 : 0xFFE3EAF5);
             text(c,"SoC "+number(data.soc)+"°  BAT "+number(data.battery)+"°  "+(data.batteryLevel<0?"--":data.batteryLevel+"%"),12,246,11,0xFFFFD477);
             text(c,getContext().getString(R.string.s2g_pov_free_ram,data.total<=0?"--":String.format(Locale.ROOT,"%.1f / %.1f GB",data.available/1073741824f,data.total/1073741824f))+"  T:"+(data.thermal<0?"--":data.thermal),12,263,10,0xFFE3EAF5);
             text(c,getContext().getString(R.string.s2_overlay_sample_note),12,279,9,0xFF92A5BC);

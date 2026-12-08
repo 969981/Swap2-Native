@@ -76,6 +76,13 @@ int main(void) {
     nn = vkdl_note_drop(N, nn, (vkdl_rec){A, 0});
     CHECK(nn == 1, "taking back an unknown note changes nothing");
     CHECK(vkdl_note_add(N, 0, 2, (vkdl_rec){0, 0}) == 0, "an empty record is no note");
+    // An abort on another thread (deadly_note's SIGABRT): noted the first time, listed once the build was noted (made again after a first kill or abort: issue #16)
+    vkdl_rec M[2]; int nm = 0;
+    CHECK(vkdl_abort_notes(M, nm, (vkdl_rec){A, 0}), "a first abort notes the build");
+    nm = vkdl_note_add(M, nm, 2, (vkdl_rec){A, 0});
+    CHECK(!vkdl_abort_notes(M, nm, (vkdl_rec){A, 0}), "an abort while a noted build was made again lists it");
+    CHECK(vkdl_abort_notes(M, nm, (vkdl_rec){B, 0}), "another build's note lists nothing else");
+    CHECK(vkdl_abort_notes(M, nm, (vkdl_rec){A, C}), "a note is its exact record here too");
 
     if (fails) { printf("t_android_deadly: %d failed\n", fails); return 1; }
     printf("t_android_deadly: ok\n");

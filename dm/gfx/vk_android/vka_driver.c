@@ -24,6 +24,7 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #if __has_include("game_profile.h")
 #include "game_profile.h"
 #endif
@@ -141,6 +142,19 @@ static void turnip_env(void) {
         if (o < sizeof note) o += (size_t)snprintf(note + o, sizeof note - o, "%s%s=%s%s", o ? ", " : "custom driver, the game profile's turnip_env: ", t, getenv(t), kept ? " (the environment's, kept)" : "");
     }
     if (o) DLOG("%s", note);
+    // An Adreno 740 on One UI 9 or later: Android composites the game with another layer (an overlay, the notification shade) in the newer UBWC flag layout, which
+    // Turnip reads wrong unless told (overlays drawn over the game came out corrupted in the BOTW recompilation on Android, BOTWRecomp 4ec94b52; our botwl abdba44d).
+    // A device rule, set only when neither the environment nor the profile sets FD_DEV_FEATURES
+    if (!getenv("FD_DEV_FEATURES")) {
+        char model[64] = "", oneui[PROP_VALUE_MAX] = "";
+        FILE *f = fopen("/sys/class/kgsl/kgsl-3d0/gpu_model", "r");
+        if (f) { if (!fgets(model, sizeof model, f)) model[0] = 0; fclose(f); }
+        const char *a = strstr(model, "Adreno");
+        if (a && atoi(a + 6) == 740 && __system_property_get("ro.build.version.oneui", oneui) > 0 && atoi(oneui) >= 90000) {
+            setenv("FD_DEV_FEATURES", "enable_tp_ubwc_flag_hint=1", 0);
+            DLOG("custom driver on an Adreno 740 with One UI %s: FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1 (the newer UBWC flag layout of composited layers)", oneui);
+        }
+    }
 }
 // Whether a driver offers a Vulkan 1.1+ GPU here at all: a Turnip built for another Adreno generation loads, but has no physical device on this phone (TOTKRecompAndroid,
 // MIT, Peiikai: android_driver.c driver_has_gpu; a Turnip for the A7xx on an Adreno 830 stopped every start at "no Vulkan device"). Such a driver is left loaded (a driver

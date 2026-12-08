@@ -286,6 +286,7 @@ static uint64_t g_oq_head, g_oq_seg0;      // the next query's sequence number; 
 static _Atomic uint64_t g_oq_ready, g_oq_freed;   // queries below ready are reset and may begin; (command reset) the completion thread has read every query below freed
 static uint64_t g_oq_acc; static pthread_mutex_t g_oq_mu = PTHREAD_MUTEX_INITIALIZER;   // the running count (the completion thread; vka_fence_cpu may run a submission's effects on another)
 static uint64_t g_oqs_reset, g_oqs_rep, g_oqs_nores, g_oqs_q, g_oqs_full, g_oqs_skip, g_oqs_fly;
+static uint64_t g_oqs_col, g_oqs_colq;   // draws writing colour while counting, and those counted 1 without a query (DM_VK_OQ_DEPTH_ONLY)
 static uint64_t g_oqp_cur, g_oqs_passes, g_oqs_pmax, g_oqs_din;   // the queries' pattern (oq_stats): queries in the open pass, passes that held any, the most in one, draws counted inside a query
 // Occlusion reuse (DM_VK_OQ_REUSE=<n>, read once at the first samples-passed reset; default 1 = every report counted). Off by default since 2026-11-15 19:00: with 3,
 // Ocarina of Time drew light effects over Link (bright white streaks on his back by Mido, 2 of 4 screenshots; none with 1, with the new or the old library): a light
@@ -372,7 +373,12 @@ void vka_oq_pass_end(void) {   // vka_rp_end: the pass's query ends before the p
     oq_close();
     if (g_oqp_cur) { g_oqs_passes++; if (g_oqp_cur > g_oqs_pmax) g_oqs_pmax = g_oqp_cur; g_oqp_cur = 0; }
 }
-void vka_oq_draw(uint64_t k1, uint64_t k2) {   // vka_draw: a draw about to be recorded in the open pass; while counting, the pass's first draw (or the first after a report) begins a query
+// Draws that write colour (an idea from Longshot's Ocarina of Time port, cd906265, reimplemented): a game's visibility tests are depth-only draws of bounding boxes, colour
+// writes off, while a samples-passed segment that also draws colour is mostly the object itself, which needs no count to be drawn. DM_VK_OQ_DEPTH_ONLY=1 (live, default 0)
+// counts such a draw 1 without a query (the report reads visible: never a hidden object drawn, at worst one drawn that was hidden), so a segment of colour draws only
+// begins no query; a query a depth-only draw began keeps counting the colour draws after it. Not on by default: an NVN game may count a colour draw on purpose (a lens
+// flare's visible fraction, the sun's); the statistics line counts the colour draws met while counting either way, for an A/B on the phone
+void vka_oq_draw(uint64_t k1, uint64_t k2, int colour) {   // vka_draw: a draw about to be recorded in the open pass; while counting, the pass's first draw (or the first after a report) begins a query
     if (g_oq_count && !g_oq_sk_set) {
         g_oq_sk1 = k1; g_oq_sk2 = k2; g_oq_sk_set = 1; g_oq_sent = 0; g_oq_skip = 0;
         if (g_oq_reuse > 1 && k1) {   // this report's object: repeated when it has a count, is not doubled lately and it is not its frame to be counted
@@ -389,7 +395,8 @@ void vka_oq_draw(uint64_t k1, uint64_t k2) {   // vka_draw: a draw about to be r
         }
     }
     if (g_oq_count && g_oq_open && g_cb) g_oqs_din++;
-    if (!g_oq_count || g_oq_open || !g_cb || (g_oq_skip && !g_oq_rcheck)) return;
+    if (!g_oq_count || g_oq_open || !g_cb || (g_oq_skip && !g_oq_rcheck)) { if (colour && g_oq_count && g_cb) g_oqs_col++; return; }
+    if (colour) { g_oqs_col++; if (VKA_ENV("DM_VK_OQ_DEPTH_ONLY", 0)) { g_oq_lost++; g_oqs_colq++; return; } }
     uint64_t ready = atomic_load_explicit(&g_oq_ready, memory_order_acquire);
     if (g_oq_head >= ready) { g_oq_lost++; g_oqs_full++; return; }   // the ring is full (or not reset yet): this draw counts 1
     uint64_t base = OQ.host ? ready - OQ_N : atomic_load_explicit(&g_oq_freed, memory_order_relaxed);
@@ -398,11 +405,16 @@ void vka_oq_draw(uint64_t k1, uint64_t k2) {   // vka_draw: a draw about to be r
 }
 static uint64_t oq_sk0(void) { uint64_t s = 0; if (g_oq_count) vka_draw_stats(NULL, &s, NULL, NULL); return s; }   // around a draw: one the replay skipped counts 1
 static void oq_sk1(uint64_t s0) { if (!g_oq_count) return; uint64_t s = 0; vka_draw_stats(NULL, &s, NULL, NULL); if (s > s0) { g_oq_lost++; g_oqs_skip++; } }
+static void oq_start(void);
 static void oq_reset(void) {   // OP_RESET_COUNTER(SAMPLES_PASSED)
     g_oqs_reset++;
     if (!oq_on()) return;
     oq_close();
     if (g_oq_head > g_oq_seg0) post((pop){5, 0, 0, 0, 0, g_oq_seg0, g_oq_head});   // the queries since the last report: no report reads them
+    oq_start();
+}
+// The running count starts from 0: at a samples-passed reset (oq_reset), or at the first report of a game that never resets (oq_report)
+static void oq_start(void) {
     g_oq_seg0 = g_oq_head; g_oq_count = 1; g_oq_fresh = 1; g_oq_lost = 0; g_oq_sk_set = 0; g_oq_sk1 = g_oq_sk2 = 0; g_oq_sent = 0; g_oq_skip = 0;
     if (g_oq_reuse < 0) { g_oq_reuse = VKA_ENV("DM_VK_OQ_REUSE", 1); if (g_oq_reuse < 1) g_oq_reuse = 1; if (g_oq_reuse > 1) { g_oq_rcheck = VKA_ENV("DM_VK_OQ_REUSE_CHECK", 0); g_oq_rzero = VKA_ENV("DM_VK_OQ_REUSE_ZERO", 0); VLOG("occlusion queries: an object seen before counted every %d frames, its last count repeated in between (DM_VK_OQ_REUSE)%s", g_oq_reuse, g_oq_rcheck ? "; the repeated counts checked against real ones (DM_VK_OQ_REUSE_CHECK)" : ""); } }
     uint64_t f = g_job_frame_set ? g_job_frame : g_frame; if (f != g_oq_kframe) { g_oq_kframe = f; g_oq_kres = 0; }   // (the frame being replayed: g_frame is the game's, ahead of it with the worker)
@@ -411,7 +423,14 @@ static void oq_reset(void) {   // OP_RESET_COUNTER(SAMPLES_PASSED)
 static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_PASSED): 1 = counted (its segment goes to the completion thread), 0 = the constant 1
     g_oqs_rep++;
     if (!oq_on()) return 0;
-    if (!g_oq_count) { g_oqs_nores++; return 0; }
+    // NVN's samples-passed counter runs from the queue's start, reset or not: a game may report it in pairs and take End - Start without ever resetting it (Unreal
+    // Engine 3, BioShock Infinite: peanuts-native 8fdd860c, MIT). Each report before any reset wrote the constant 1, so every pair gave 1 - 1 = 0, hidden. The first
+    // report starts the count here, at 1 (g_oq_lost: no draw was counted before it, and what is not known reads as visible), and the draws after it are counted
+    if (!g_oq_count) {
+        g_oqs_nores++;
+        if (!g_cb) return 0;
+        oq_start(); g_oq_lost = 1;
+    }
     // No command buffer (a GPU hang: vka_rp_sub_begin; its effects run at once on the CPU, vka_fence_cpu): the constant 1, not an empty segment's 0. Its segment stays open for
     // the next counted report, whose fence is later than those of the submissions that began its queries (the draws dropped meanwhile count 1: OP_DRAW)
     if (!g_cb) return 0;
@@ -538,11 +557,14 @@ static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames w
     if (frames > 0 && (g_oqs_reset != r0 || g_oqs_rep != p0)) {
         if (g_oq != 1) snprintf(b, n, "occlusion queries per frame (not counted: %s): %.1f samples-passed resets, %.1f reports, each written 1", g_oq < 0 ? "no reset or report reached the GPU path" : "DM_VK_OCCLUSION=0 or no query pool",
                                 (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames);
-        else snprintf(b, n, "occlusion queries per frame (counted, %s, %s): %.1f samples-passed resets, %.1f reports (%.1f before any reset, written 1; %.1f counted read 0 samples), %.1f queries "
+        else snprintf(b, n, "occlusion queries per frame (counted, %s, %s): %.1f samples-passed resets, %.1f reports (%.1f before any reset, the first starting the count; %.1f counted read 0 samples), %.1f queries "
                       "begun, %.1f draws counted 1 without a query (%.1f with the ring full, %.1f skipped by the replay), %.1f results not available after their fence (counted 1); queries in flight up to %llu of %d",
                       OQ.precise ? "precise" : "not precise", OQ.host ? "host reset" : "command reset", (g_oqs_reset - r0) / frames, (g_oqs_rep - p0) / frames, (g_oqs_nores - nr0) / frames, (ze - z0) / frames,
                       (g_oqs_q - q0) / frames, (g_oqs_full - f0 + g_oqs_skip - s0) / frames, (g_oqs_full - f0) / frames, (g_oqs_skip - s0) / frames, (un - u0) / frames, (unsigned long long)g_oqs_fly, OQ_N);
     }
+    { static uint64_t c0, cq0; size_t o = strlen(b);
+      if (g_oq == 1 && frames > 0 && g_oqs_col != c0 && o + 120 < n) snprintf(b + o, n - o, "; %.1f draws writing colour while counting, %.1f of them counted 1 without a query (DM_VK_OQ_DEPTH_ONLY)", (g_oqs_col - c0) / frames, (g_oqs_colq - cq0) / frames);
+      c0 = g_oqs_col; cq0 = g_oqs_colq; }
     { static uint64_t ps0, d0, ru0, rn0, rd0, rh0, ck0, lt0, ex0; size_t o = strlen(b);
       if (g_oq == 1 && frames > 0 && o + 120 < n) snprintf(b + o, n - o, "; %.1f passes held queries (at most %llu in one), %.1f draws inside queries, %.1f reports given their object's last count (DM_VK_OQ_REUSE; %.1f objects counted as new, %.1f as doubled, %.1f as hidden)", (g_oqs_passes - ps0) / frames, (unsigned long long)g_oqs_pmax, (g_oqs_din - d0) / frames, (g_oqs_reused - ru0) / frames, (g_oqs_rnew - rn0) / frames, (g_oqs_rdup - rd0) / frames, (g_oqs_rhid - rh0) / frames);
       ps0 = g_oqs_passes; d0 = g_oqs_din; ru0 = g_oqs_reused; rn0 = g_oqs_rnew; rd0 = g_oqs_rdup; rh0 = g_oqs_rhid; g_oqs_pmax = 0;
