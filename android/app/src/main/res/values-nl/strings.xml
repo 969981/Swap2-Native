@@ -452,13 +452,14 @@
     <string name="s2_shaders_exported_prewarm">Met de lijst van %1$,d pipelines van deze telefoon: de andere telefoon maakt ze op de achtergrond vanaf de eerste start, zodat het eerste bezoek aan elk gebied niet hapert.</string>
     <string name="s2_shaders_imported_prewarm">Met de lijst van %1$,d pipelines van de andere telefoon: de game maakt ze op de achtergrond vanaf de volgende start, zodat het eerste bezoek aan elk gebied niet hapert.</string>
     <string name="s2_shaders_imported_prewarm_failed">De pipelinelijst van de andere telefoon is niet opgeslagen (%1$s): de game werkt en compileert zijn pipelines zoals voorheen bij de eerste bezoeken.</string>
-    <string name="s2_shaders_exported_older">Deze shaders zijn van versie %1$s: alleen een app met die shaderversie kan ze importeren.</string>
     <string name="s2_shaders_import_from">Shaders van %1$s importeren uit…</string>
     <string name="s2_shaders_pick_file">Een .zip-bestand kiezen…</string>
     <string name="s2_shaders_none_found">Geen .zip met shaders van deze game in Switch2/Shaders of Download.</string>
     <string name="s2_shaders_imported_title">Shaders geïmporteerd</string>
     <string name="s2_shaders_imported_ready">%1$,d shaders (versie %2$s) staan in het pakket: klaar om te spelen. Er wordt niets vertaald op deze telefoon.</string>
     <string name="s2_shaders_imported_prepare">%1$,d shaders (versie %2$s) staan klaar. Nu voorbereiden herschrijft alleen de gamecode uit je dump (een paar minuten): er wordt geen shader vertaald.</string>
+    <string name="s2_shaders_imported_older">%1$,d shaders voor app %2$s staan klaar: de game speelt er nu al mee. Voorbereiden werkt ze bij naar de versie van deze app: %3$,d van %4$,d shaders te vertalen, de gewijzigde.</string>
+    <string name="s2_shaders_app_or_later">%1$s of nieuwer</string>
     <string name="s2_shaders_imported_resume">Ga verder met voorbereiden: de shaderstappen worden overgeslagen en het pakket wordt afgerond.</string>
     <string name="s2_shaders_prepare_now">Nu voorbereiden</string>
     <string name="s2_shaders_state_imported">Aanwezig (%1$s), geïmporteerd</string>

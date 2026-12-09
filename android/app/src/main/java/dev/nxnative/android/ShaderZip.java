@@ -47,9 +47,9 @@ import java.util.zip.ZipOutputStream;
  * <li><b>Import</b> reads the zip as a stream (a File or a content URI's stream, the same code): only the three names, nothing written before the manifest and
  *     the library's header agree with this app (the title, the version, the profile's inputs, the ABI, the tables inside the file, the free space), then the
  *     library is copied into &lt;pack&gt;/shaders/.import-&lt;V&gt;/ (hashed and synced: its size, SHA-256 and CRC must be the manifest's), then {@link #install}
- *     renames it to v-&lt;V&gt; (the one there before kept as .replaced-&lt;V&gt; until then; {@link #recover} puts a stopped swap back). A library of an older version
- *     is taken only when the profile's manifest has a "stamp" row for its exact bytes: it becomes this version's by its header (ShaderLibs.restamp). Nothing on
- *     the phone is translated. A prewarm list goes to the game's temp folder as vk_pipelines.import.keys ({@link #PREWARM_IMPORT}); the host merges it into the
+ *     renames it to v-&lt;V&gt; (the one there before kept as .replaced-&lt;V&gt; until then; {@link #recover} puts a stopped swap back). A library of another
+ *     version becomes this version's by its header (ShaderLibs.restamp) when the profile's manifest has a "stamp" row for its exact bytes; else one of this ABI
+ *     stays its version beside (Staged.older): the game plays on it, and Prepare's shader update translates only the shaders that changed. A prewarm list goes to the game's temp folder as vk_pipelines.import.keys ({@link #PREWARM_IMPORT}); the host merges it into the
  *     game's own list at its next start and removes it once the merged list is written, so this device's keys are kept and no record format is parsed here.</li>
  * </ul>
  * Prepare then skips its shader steps for a pack that holds the library ({@link #ready}: PackService, Job.shadersInPack).
@@ -210,8 +210,8 @@ final class ShaderZip {
 
     /**
      * The library Play loads from a pack: this APK's version when it is there (refused when it was built from other shader tables than the profile's), else the
-     * older one the host plays (ShaderLibs.playable, then legacy): its zip carries its own version, which only an app of that version (or with a stamp row for it)
-     * takes. → its dmsh_vk.lib
+     * older one the host plays (ShaderLibs.playable, then legacy): its zip carries its own version, which an app of another version of that ABI takes as the
+     * base of its shader update (Staged.older). → its dmsh_vk.lib
      */
     static File chooseExport(File packDir, String titleId) throws Failure {
         File cur = Pack.libraryOf(packDir);
@@ -506,6 +506,7 @@ final class ShaderZip {
         Target target;
         File dir;
         boolean locked;   // holds its pack against recover until install or unstage
+        boolean older;    // another version of this ABI, put in beside as the base of a shader update (no stamp row for it): Prepare translates only what changed
         String version, sha256, abi, inputs;
         long shaders, libSize;
         Map<String, List<String>> manifest;
@@ -516,6 +517,7 @@ final class ShaderZip {
     static final class Result {
         String version;   // the library's version in the pack now (this APK's, also after a restamp)
         String from;      // the zip's version
+        boolean older;    // it stays that version, beside: the game plays on it while Prepare updates it, translating only the shaders that changed (Staged.older)
         long shaders, libSize;
         File packDir;
         boolean hadPack;  // the folder has a pack.tsv of this game (Play uses it now); else Prepare only rewrites the code
@@ -631,10 +633,17 @@ final class ShaderZip {
             if (s.libSize < ShaderLibs.HEADER_SIZE) throw new Failure(Why.DAMAGED, "the library is " + s.libSize + " bytes", "lib_size " + s.libSize);
             s.manifest = m;
             if (t.verifyOnly) return;
-            if (!v.equals(t.current) && !restampable(v)) throw new Failure(Why.OTHER_VERSION, "the shaders are of version " + v + ", this app needs " + t.current, v, t.current);
+            if (!v.equals(t.current) && !restampable(v)) {
+                // Another version of this ABI (an older app's, or a newer one's) goes in beside as it is: the host plays it (ShaderLibs.playable) and Prepare's shader
+                // update reuses every entry the profile's manifest of this version still has (vk_android_build.py older_libraries; ShaderLibs.older counts them).
+                // Not when the pack has this version already (nothing to update) or the ABI differs (the host could not read it)
+                if (new File(t.pack, "shaders/v-" + t.current + "/" + LIB).isFile() || !ShaderLibs.compatibleAbi(t.abi, s.abi))
+                    throw new Failure(Why.OTHER_VERSION, "the shaders are of version " + v + ", this app needs " + t.current, v, t.current);
+                s.older = true;
+            }
             if (!"unknown".equals(t.inputs) && !t.inputs.equals(s.inputs))
                 throw new Failure(Why.OTHER_INPUTS, "the shaders were built from other shader tables (" + s.inputs + ") than the profile's (" + t.inputs + ")", s.inputs, t.inputs);
-            long need = (v.equals(t.current) ? s.libSize : 2 * s.libSize) + SPARE;   // an older version is copied once more by its restamp
+            long need = (v.equals(t.current) || s.older ? s.libSize : 2 * s.libSize) + SPARE;   // a restamped older version is copied once more
             long free = t.space.free(new File(t.pack, "shaders"));
             if (free < need) throw new Failure(Why.NO_SPACE, "the shaders need " + need + " bytes, " + free + " free", SaveStore.size(need), t.pack.getPath(), SaveStore.size(free));
         }
@@ -777,7 +786,7 @@ final class ShaderZip {
     /**
      * The same from a loose library folder (ShaderLibs.loose: dmsh_vk.lib with its inputs.tsv, as a pack's shaders/v-&lt;V&gt;/ or a library shared as a folder):
      * its manifest is made from the library's header (what scripts/shaders_zip.py writes into a zip's), after one pass that hashes the library, then the zip's
-     * checks and copy run on it unchanged. A library of another app or version is refused as from a zip (OTHER_VERSION, OTHER_GAME, OTHER_INPUTS, DAMAGED)
+     * checks and copy run on it unchanged. A library of another app or ABI is refused as from a zip (OTHER_VERSION, OTHER_GAME, OTHER_INPUTS, DAMAGED)
      */
     static Staged readFolder(File dir, Target t, Progress p) throws IOException {
         File lib = ShaderLibs.loose(dir);
@@ -925,7 +934,8 @@ final class ShaderZip {
             Result r = new Result();
             r.from = s.version;
             r.version = s.version;
-            if (!s.version.equals(t.current)) {
+            r.older = s.older;
+            if (!s.version.equals(t.current) && !s.older) {
                 String took = ShaderLibs.restamp(t.pack, t.titleId, t.current, t.abi, t.stamps);
                 if (!s.version.equals(took) || !new File(sh, "v-" + t.current + "/" + LIB).isFile()) {
                     deleteTree(dst);

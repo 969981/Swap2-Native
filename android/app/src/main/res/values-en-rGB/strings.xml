@@ -452,13 +452,14 @@
     <string name="s2_shaders_exported_prewarm">With this phone\'s list of %1$,d pipelines: the other phone makes them in the background from its first start, so the first visit of each area does not stall.</string>
     <string name="s2_shaders_imported_prewarm">With the other phone\'s list of %1$,d pipelines: the game makes them in the background from its next start, so the first visit of each area does not stall.</string>
     <string name="s2_shaders_imported_prewarm_failed">The other phone\'s pipeline list was not saved (%1$s): the game plays, and compiles its pipelines on first visits as before.</string>
-    <string name="s2_shaders_exported_older">These shaders are of version %1$s: only an app of that shader version can import them.</string>
     <string name="s2_shaders_import_from">Import %1$s\'s shaders from…</string>
     <string name="s2_shaders_pick_file">Pick a .zip file…</string>
     <string name="s2_shaders_none_found">No shaders .zip of this game in Switch2/Shaders or Download.</string>
     <string name="s2_shaders_imported_title">Shaders imported</string>
     <string name="s2_shaders_imported_ready">%1$,d shaders (version %2$s) are in the pack: ready to play. Nothing is translated on this phone.</string>
     <string name="s2_shaders_imported_prepare">%1$,d shaders (version %2$s) are in place. Prepare now only rewrites the game code from your dump (a few minutes): no shader is translated.</string>
+    <string name="s2_shaders_imported_older">%1$,d shaders for app %2$s are in place: the game plays with them now. Prepare updates them to this app\'s version: %3$,d of %4$,d shaders to translate, the ones that changed.</string>
+    <string name="s2_shaders_app_or_later">%1$s or later</string>
     <string name="s2_shaders_imported_resume">Resume preparing: it skips the shader steps and finishes the pack.</string>
     <string name="s2_shaders_prepare_now">Prepare now</string>
     <string name="s2_shaders_state_imported">Present (%1$s), imported</string>

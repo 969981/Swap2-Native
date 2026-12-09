@@ -327,7 +327,7 @@ final class GameSettings {
         box.addView(pack.view);
         String lp = Pack.libraryProblem(pd, g.titleId);
         Ui.Setting shaders = new Ui.Setting(a, R.drawable.s2_ic_image, a.getString(R.string.s2_shaders_state), null)
-                .value(lp == null ? a.getString(ShaderZip.imported(pd) ? R.string.s2_shaders_state_imported : R.string.s2_shaders_present, BuildConfig.NX_DMSH_VK_CHAIN) : lp);
+                .value(lp == null ? a.getString(ShaderZip.imported(pd) ? R.string.s2_shaders_state_imported : R.string.s2_shaders_present, ShaderVersions.current(a)) : lp);
         shaders.view.setClickable(false);
         box.addView(shaders.view);
         // Advanced, the same rows as the game's Options (Ondevice.advancedRows): Prepare again, the pack folder, the shaders' and the full pack's export and import

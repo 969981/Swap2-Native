@@ -61,11 +61,9 @@ final class ShaderUi {
             a.error(message(a, g, f, true));
             return;
         }
-        String v = lib.getParentFile().getName().substring(2);
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         Ui.add(box, Ui.small(a, a.getString(R.string.s2_shaders_export_note)), 0);
-        if (!v.equals(BuildConfig.NX_DMSH_VK_CHAIN)) Ui.add(box, Ui.body(a, a.getString(R.string.s2_shaders_exported_older, v)), 12);
         AlertDialog[] d = new AlertDialog[1];
         Ui.add(box, Ui.button(a, a.getString(R.string.s2_shaders_export_switch2), Ui.Kind.TONAL, x -> { d[0].dismiss(); exportRun(a, g, shadersDir()); }), 16);
         Ui.add(box, Ui.button(a, a.getString(R.string.s2_shaders_export_other), Ui.Kind.SOFT, x -> {
@@ -86,10 +84,9 @@ final class ShaderUi {
             if (gone) return;   // the activity was recreated meanwhile (a theme or language change): the zip is written, nothing to show on a window that is gone
             if (f != null) { a.error(message(a, g, f, true)); return; }
             ShaderZip.Exported e = (ShaderZip.Exported) r;
-            String text = a.getString(R.string.s2_shaders_exported_message, e.zip.getPath(), SaveStore.size(e.size), e.shaders, e.version);
+            String text = a.getString(R.string.s2_shaders_exported_message, e.zip.getPath(), SaveStore.size(e.size), e.shaders, ShaderVersions.label(a, e.version));
             if (e.reused) text += "\n\n" + a.getString(R.string.s2_shaders_exported_same);
             if (e.prewarmKeys > 0) text += "\n\n" + a.getString(R.string.s2_shaders_exported_prewarm, e.prewarmKeys);
-            if (!e.version.equals(BuildConfig.NX_DMSH_VK_CHAIN)) text += "\n\n" + a.getString(R.string.s2_shaders_exported_older, e.version);
             new AlertDialog.Builder(a).setTitle(R.string.s2_shaders_exported_title).setMessage(text).setPositiveButton(android.R.string.ok, null).show();
         });
     }
@@ -223,13 +220,22 @@ final class ShaderUi {
             AlertDialog.Builder b = new AlertDialog.Builder(a).setTitle(R.string.s2_shaders_imported_title);
             String keys = res.prewarmKeys > 0 ? "\n\n" + a.getString(R.string.s2_shaders_imported_prewarm, res.prewarmKeys)
                     : res.prewarmProblem != null ? "\n\n" + a.getString(R.string.s2_shaders_imported_prewarm_failed, res.prewarmProblem) : "";
+            if (res.older) {   // another version beside: the game plays on it, Prepare's update translates the shaders that changed (the profile's from rows)
+                Profile prof = Profile.of(g.titleId);
+                int total = prof != null ? prof.shaderTotal : (int) res.shaders, n = Pack.deltaShaders(res.packDir, g.titleId);
+                b.setMessage(a.getString(R.string.s2_shaders_imported_older, res.shaders, ShaderVersions.label(a, res.version), n >= 0 ? n : total, total) + keys);
+                if (Ondevice.isDump(gd)) b.setPositiveButton(R.string.s2_shaders_prepare_now, (x, w) -> Ondevice.prepare(a, gd, false)).setNegativeButton(android.R.string.cancel, null);
+                else b.setPositiveButton(android.R.string.ok, null);
+                b.show();
+                return;
+            }
             if (res.hadPack && ShaderZip.ready(res.packDir, g.titleId)) {
-                b.setMessage(a.getString(R.string.s2_shaders_imported_ready, res.shaders, res.version) + keys).setPositiveButton(android.R.string.ok, null).show();
+                b.setMessage(a.getString(R.string.s2_shaders_imported_ready, res.shaders, ShaderVersions.label(a, res.version)) + keys).setPositiveButton(android.R.string.ok, null).show();
                 return;
             }
             Job j = jobFor(a, g, res.packDir);
             String st = j == null ? "" : j.state();
-            String text = a.getString(R.string.s2_shaders_imported_prepare, res.shaders, res.version) + keys;
+            String text = a.getString(R.string.s2_shaders_imported_prepare, res.shaders, ShaderVersions.label(a, res.version)) + keys;
             if (st.equals("paused") || st.equals("failed") || st.equals("pending")) text += "\n\n" + a.getString(R.string.s2_shaders_imported_resume);
             b.setMessage(text);
             if (Ondevice.isDump(gd)) b.setPositiveButton(R.string.s2_shaders_prepare_now, (x, w) -> Ondevice.prepare(a, gd, false)).setNegativeButton(android.R.string.cancel, null);
@@ -268,7 +274,7 @@ final class ShaderUi {
             case UNSAFE_NAME: return a.getString(R.string.s2_shaders_err_unsafe, arg(f, 0));
             case ORDER: return a.getString(R.string.s2_shaders_err_order);
             case OTHER_GAME: return a.getString(R.string.s2_shaders_err_other_game, arg(f, 0), arg(f, 1));
-            case OTHER_VERSION: return a.getString(R.string.s2_shaders_err_other_version, arg(f, 0), arg(f, 1));
+            case OTHER_VERSION: return a.getString(R.string.s2_shaders_err_other_version, ShaderVersions.label(a, arg(f, 0)), ShaderVersions.label(a, arg(f, 1)));
             case OTHER_INPUTS: return a.getString(R.string.s2_shaders_err_other_inputs, arg(f, 0), arg(f, 1));
             case DAMAGED: return export ? a.getString(R.string.s2_shaders_err_export_damaged, arg(f, 0)) : a.getString(R.string.s2_shaders_err_damaged, arg(f, 0));
             case TOO_BIG: return a.getString(R.string.s2_shaders_err_too_big, arg(f, 0));

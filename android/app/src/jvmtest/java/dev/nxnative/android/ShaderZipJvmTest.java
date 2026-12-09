@@ -519,8 +519,16 @@ public final class ShaderZipJvmTest {
         File d2 = new File(t, "d2");
         ShaderZip.Target t2 = new ShaderZip.Target(d2, ID);
         t2.stamps = OLD + ":" + sha(new byte[] {1}) + ":" + sha(stamped(old, CUR, ABI));
-        ShaderZip.Failure f = failure(() -> importFile(e.zip, t2));
-        check(f != null && f.why == ShaderZip.Why.OTHER_VERSION && !new File(d2, "shaders/v-" + OLD).exists() && noStaging(d2), "a row for other bytes: refused, nothing kept");
+        // no row for its bytes: it stays its version beside, the base of Prepare's shader update (only what changed is translated), not this version's library
+        ShaderZip.Result r2 = importFile(e.zip, t2);
+        check(r2.older && r2.version.equals(OLD) && r2.from.equals(OLD) && Arrays.equals(bytes(new File(d2, "shaders/v-" + OLD + "/dmsh_vk.lib")), old)
+                && !new File(d2, "shaders/v-" + CUR).exists() && !ShaderZip.ready(d2, ID) && noStaging(d2), "a row for other bytes: kept as the older version");
+        check(ShaderLibs.older(d2, ID, CUR).equals(Arrays.asList(OLD)), "the update starts from it");
+        // of another ABI (the host could not read it): refused, nothing kept
+        File xabi = craft(new File(t, "xabi.zip"), lib(ID, OLD, INPUTS, "cccccccccccc", 4, 900, 17), stamp(ID, INPUTS).getBytes(StandardCharsets.UTF_8));
+        File d4 = new File(t, "d4");
+        ShaderZip.Failure f = failure(() -> importFile(xabi, new ShaderZip.Target(d4, ID)));
+        check(f != null && f.why == ShaderZip.Why.OTHER_VERSION && !new File(d4, "shaders/v-" + OLD).exists() && noStaging(d4), "another ABI: refused, nothing kept");
         File d3 = new File(t, "d3");
         ShaderZip.Target t3 = new ShaderZip.Target(d3, ID);
         t3.stamps = OLD + ":" + sha(old) + ":" + sha(new byte[] {2});   // the restamp's result is not the row's: undone

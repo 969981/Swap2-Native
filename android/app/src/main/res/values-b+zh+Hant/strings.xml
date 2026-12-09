@@ -448,13 +448,14 @@
     <string name="s2_shaders_exported_prewarm">內含這支手機的 %1$,d 條管線清單：另一支手機會從首次啟動起在背景建立它們，因此首次造訪各區域時不會卡頓。</string>
     <string name="s2_shaders_imported_prewarm">內含另一支手機的 %1$,d 條管線清單：遊戲會從下次啟動起在背景建立它們，因此首次造訪各區域時不會卡頓。</string>
     <string name="s2_shaders_imported_prewarm_failed">未儲存另一支手機的管線清單（%1$s）：遊戲仍可遊玩，並和以前一樣在首次造訪時編譯管線。</string>
-    <string name="s2_shaders_exported_older">這些著色器的版本為 %1$s：只有相同著色器版本的應用程式才能匯入。</string>
     <string name="s2_shaders_import_from">匯入 %1$s 的著色器，來源：</string>
     <string name="s2_shaders_pick_file">選擇 .zip 檔案…</string>
     <string name="s2_shaders_none_found">Switch2/Shaders 或 Download 中沒有此遊戲的著色器 .zip。</string>
     <string name="s2_shaders_imported_title">著色器已匯入</string>
     <string name="s2_shaders_imported_ready">%1$,d 個著色器（版本 %2$s）已在遊戲包中：可以開始遊戲。這支手機不需轉譯任何內容。</string>
     <string name="s2_shaders_imported_prepare">%1$,d 個著色器（版本 %2$s）已就位。現在「準備」只會從你的傾印檔重新改寫遊戲程式碼（數分鐘）：不會轉譯任何著色器。</string>
+    <string name="s2_shaders_imported_older">適用於應用程式 %2$s 的 %1$,d 個著色器已就位：遊戲現在就能使用它們執行。「準備」會將它們更新到此應用程式的版本：需轉譯 %4$,d 個中的 %3$,d 個，即有變更的著色器。</string>
+    <string name="s2_shaders_app_or_later">%1$s 或更新版本</string>
     <string name="s2_shaders_imported_resume">繼續準備：會略過著色器步驟並完成遊戲包。</string>
     <string name="s2_shaders_prepare_now">立即準備</string>
     <string name="s2_shaders_state_imported">已存在（%1$s），已匯入</string>
