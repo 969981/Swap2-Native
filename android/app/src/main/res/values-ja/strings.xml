@@ -448,13 +448,14 @@
     <string name="s2_shaders_exported_prewarm">このスマートフォンの %1$,d 個のパイプラインのリスト付き: 別のスマートフォンは最初の起動からバックグラウンドでそれらを作成するため、各エリアに初めて行ったときに止まりません。</string>
     <string name="s2_shaders_imported_prewarm">別のスマートフォンの %1$,d 個のパイプラインのリスト付き: 次回の起動からゲームがバックグラウンドでそれらを作成するため、各エリアに初めて行ったときに止まりません。</string>
     <string name="s2_shaders_imported_prewarm_failed">別のスマートフォンのパイプラインのリストは保存されませんでした(%1$s)。ゲームは遊べますが、これまでどおり初めて訪れたときにパイプラインをコンパイルします。</string>
-    <string name="s2_shaders_exported_older">これらのシェーダーはバージョン %1$s です。同じシェーダーバージョンのアプリでのみインポートできます。</string>
     <string name="s2_shaders_import_from">%1$s のシェーダーのインポート元…</string>
     <string name="s2_shaders_pick_file">.zip ファイルを選ぶ…</string>
     <string name="s2_shaders_none_found">Switch2/Shaders にも Download にも、このゲームのシェーダーの .zip がありません。</string>
     <string name="s2_shaders_imported_title">シェーダーをインポートしました</string>
     <string name="s2_shaders_imported_ready">%1$,d 個のシェーダー(バージョン %2$s)がパックに入りました。プレイの準備完了です。このスマートフォンでは何も変換しません。</string>
     <string name="s2_shaders_imported_prepare">%1$,d 個のシェーダー(バージョン %2$s)を配置しました。「今すぐ準備」はダンプからゲームのコードを書き換えるだけです(数分)。シェーダーは変換しません。</string>
+    <string name="s2_shaders_imported_older">アプリ %2$s 用のシェーダー %1$,d 個を配置しました。ゲームはすでにこれで動きます。「準備」はこのアプリのバージョンに更新します。変換するのは %4$,d 個のうち変更された %3$,d 個です。</string>
+    <string name="s2_shaders_app_or_later">%1$s 以降</string>
     <string name="s2_shaders_imported_resume">準備を再開してください。シェーダーの手順を飛ばしてパックを仕上げます。</string>
     <string name="s2_shaders_prepare_now">今すぐ準備</string>
     <string name="s2_shaders_state_imported">あり(%1$s)、インポート済み</string>

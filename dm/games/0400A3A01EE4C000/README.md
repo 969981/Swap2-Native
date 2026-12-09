@@ -71,6 +71,7 @@ The first boot shows the language list: `A`, `LUp`, `A` picks English. The chara
 
 ## Found on this game
 
+- [MUFU.F16 with its half select read as a half pair's swizzle](../../../docs/reference/shaders.md#mufuf16-with-its-half-select-read-as-a-half-pairs-swizzle): on 0.2.4-beta, the scenery drew dark blue (resolved in 0.2.4.1-beta).
 - [CPU texel reads on the Vulkan replay](../../../docs/reference/rendering.md#cpu-texel-reads-on-the-vulkan-replay-android): the black sky.
 - [A cap for a game with no limiter: presents paced to it](../../../docs/reference/frame-rate.md#a-cap-for-a-game-with-no-limiter-presents-paced-to-it): no frame rate cap offered before (open: its speed at the cap).
 - [An imported preparation remains interrupted at 100 percent](../../../docs/reference/packing.md#an-imported-preparation-remains-interrupted-at-100-percent): stale idle-service snapshots overrode newer completion on disk. Pokopia reached character selection using the imported library on 2026-11-10; the UI reconciliation and pinned preparation identity still need verification in the corrective APK.

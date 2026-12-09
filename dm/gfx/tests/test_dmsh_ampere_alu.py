@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Ampere ALU and tensor instructions through the offline translator (dmsh_xlate, arch sm86), on registers the translator cannot fold, their result stored to shared memory so
-that it is kept: PLOP3 on register signs, HMNMX2 .NAN / .BF16_V2, IMMA and I2I.SAT (from Banana Native #839, MIT: its five Ampere fixes; this file holds the classes for those).
+that it is kept: PLOP3 on register signs, HMNMX2 .NAN / .BF16_V2, IMMA and I2I.SAT (from Banana Native #839, MIT: its five Ampere fixes; this file holds the classes for those),
+and MUFU.F16's half select.
 Needs DMSH_TEST_XLATE (the translator) like the other translator tests."""
 import re, sys, unittest
 from pathlib import Path
@@ -181,3 +182,23 @@ class I2iSat(Alu):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MufuF16Half(Alu):
+    """MUFU.F16's bits 60..61 pick one half of the source (nvdisasm: 0 .H0, 1 .H1), not a half pair's swizzle, where 1 is .F32: the odd values read the high half and the even
+    ones the low half. Read as .F32 (the high half's raw 32 bits taken as a float), Pokemon Pokopia's scenery drew dark blue (library e6fc460985c3, docs/reference/shaders.md)."""
+    # MUFU.F16.EX2 R6, R19 (opcode 0x308; .F16 = bit 73, the function EX2 = 2 at 74..79)
+    HI = 0x000fe20000000a00
+    LO = 0x0000001300067308
+
+    def select(self, sel):
+        return self.kept((self.HI, self.LO | sel << 60), srcs=(19,))
+
+    def test_odd_selects_read_the_high_half(self):
+        self.assertEqual(self.select(1), self.select(3))
+
+    def test_even_selects_read_the_low_half(self):
+        self.assertEqual(self.select(0), self.select(2))
+
+    def test_the_halves_differ(self):
+        self.assertNotEqual(self.select(0), self.select(1))

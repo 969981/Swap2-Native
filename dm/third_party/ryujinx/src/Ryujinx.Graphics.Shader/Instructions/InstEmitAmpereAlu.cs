@@ -219,7 +219,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
             // Splatoon Raiders' upscaler network (agl_ndsr.pck) takes powers of its packed halves with LOG2 and EXP2, then joins the results with PRMT 0x5410
             bool half = x.Bit(73);
             ASrc s = AOne(context, x);
-            Operand res = half ? AHalfLanes(context, s, x.Bits(60, 62))[0] : AFloat(context, s);
+            // MUFU.F16's bits 60..61 pick one half (nvdisasm: 0 .H0, 1 .H1), not a pair's swizzle (where 1 is .F32): the odd values read the high half (Banana Native 4ce3f726, MIT).
+            // Read as .F32 since the #839 port (d0402127), the high half's raw 32 bits went in as a float: Pokemon Pokopia's scenery drew dark blue (library e6fc460985c3)
+            Operand res = half ? AHalfLanes(context, s, (x.Bits(60, 62) & 1) != 0 ? 3 : 2)[0] : AFloat(context, s);
 
             if (half && x.Bits(74, 80) is 6 or 7)
             {

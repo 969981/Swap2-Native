@@ -460,13 +460,14 @@
     <string name="s2_shaders_exported_prewarm">Со списком конвейеров этого телефона (%1$,d): другой телефон создаёт их в фоне с первого запуска, поэтому первое посещение каждой области не вызывает подтормаживаний.</string>
     <string name="s2_shaders_imported_prewarm">Со списком конвейеров другого телефона (%1$,d): игра создаёт их в фоне со следующего запуска, поэтому первое посещение каждой области не вызывает подтормаживаний.</string>
     <string name="s2_shaders_imported_prewarm_failed">Список конвейеров другого телефона не сохранён (%1$s): игра работает и, как раньше, компилирует конвейеры при первом посещении.</string>
-    <string name="s2_shaders_exported_older">Эти шейдеры версии %1$s: импортировать их может только приложение с этой версией шейдеров.</string>
     <string name="s2_shaders_import_from">Импортировать шейдеры %1$s из…</string>
     <string name="s2_shaders_pick_file">Выбрать файл .zip…</string>
     <string name="s2_shaders_none_found">В Switch2/Shaders или Download нет .zip шейдеров этой игры.</string>
     <string name="s2_shaders_imported_title">Шейдеры импортированы</string>
     <string name="s2_shaders_imported_ready">Шейдеры (%1$,d, версия %2$s) в пакете: можно играть. На этом телефоне ничего не переводится.</string>
     <string name="s2_shaders_imported_prepare">Шейдеры (%1$,d, версия %2$s) на месте. «Подготовить сейчас» только перепишет код игры из вашего дампа (несколько минут): ни один шейдер не переводится.</string>
+    <string name="s2_shaders_imported_older">Шейдеры для приложения %2$s (%1$,d) на месте: игра уже работает с ними. «Подготовить» обновит их до версии этого приложения: перевести нужно %3$,d из %4$,d шейдеров, те, что изменились.</string>
+    <string name="s2_shaders_app_or_later">%1$s или новее</string>
     <string name="s2_shaders_imported_resume">Продолжите подготовку: она пропустит шаги шейдеров и завершит пакет.</string>
     <string name="s2_shaders_prepare_now">Подготовить сейчас</string>
     <string name="s2_shaders_state_imported">Есть (%1$s), импортированы</string>
