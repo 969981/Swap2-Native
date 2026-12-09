@@ -374,9 +374,16 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // Without placed memory maps the GPU sees none of the game's memory: draws are off (vka_draw.c), so the result is certain, not "may"
             boolean placed = false;
             for (Readiness.Check c : fails) placed |= "ext.VK_KHR_map_memory2".equals(c.fact) || "ext.VK_EXT_map_memory_placed".equals(c.fact) || "feature.memoryMapPlaced".equals(c.fact);
-            GpuDriver.Info drv = GpuDriver.selected(this, id);
+            // The driver named is the one the check ran with (its facts' driver.custom, the folder name; empty = the phone's own): a DM_VK_DRIVER line in env.txt
+            // overrides the setting, and naming the setting's driver then blamed the wrong one (2026-12-08, malisx2 tested over a PanVK setting)
+            String probed = f.get("driver.custom");
+            String drvName = null;
+            if (probed != null && !probed.isEmpty()) {
+                drvName = probed;
+                for (GpuDriver.Info i : GpuDriver.installed(this)) if (i.dir.getName().equals(probed)) drvName = i.label();
+            } else if (probed == null) { GpuDriver.Info drv = GpuDriver.selected(this, id); if (drv != null) drvName = drv.label(); }   // (an older check without the fact)
             String msg = !placed ? getString(R.string.s2g_ga_ready_missing, m)
-                    : drv == null ? getString(R.string.s2g_ga_ready_black_system, m) : getString(R.string.s2g_ga_ready_black_custom, m, drv.label());
+                    : drvName == null ? getString(R.string.s2g_ga_ready_black_system, m) : getString(R.string.s2g_ga_ready_black_custom, m, drvName);
             readinessDialog(getString(R.string.s2g_ga_not_ready), msg, details(shownFails, shownWarns, gpu), report,
                     getString(placed ? R.string.s2g_ga_start_black : R.string.s2g_ga_try_anyway), true);
         } else if (!warns.isEmpty() && !Prefs.of(this).getString(Prefs.gameKey("readiness_seen", id), "").equals(warnKey(f, warns))) {

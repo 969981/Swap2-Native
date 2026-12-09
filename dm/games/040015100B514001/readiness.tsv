@@ -1,0 +1,13 @@
+# What this game needs of an Android phone, for the launcher's readiness check (android/README.md "Readiness check"; the format in dm/games/README.md "Readiness rows").
+# A status row also marks the game as supported on Android: gradle.properties' nxGames builds every such profile into the APK (dm/tools/tests/test_android_games.py).
+
+# In bring-up on Android: reached a first course at 30 fps on one phone (Turnip) from a dump folder with program 1; the system driver is not tested (the note, Open)
+# Swap2-Native (2026-12-06): ported from Banana Native and never run here (no game files on the test phones): bring-up, untested on Swap2-Native (README.md, "Port from Banana Native")
+status	bring-up
+
+# No rows for the phone's needs yet: no shader library of this game has been built here (its Prepare needs a dump with program 1), so the features its shaders use are not counted.
+# After a Prepare, run dm/tools/library_caps.py on its library folder and add the geometry / draw parameters / storage image rows; the memory rows come from a measured run (the
+# note's Open section). The author's phone is the only one that has run it
+
+# Swap2-Native: memory from the profile alone (as Splatoon Raiders' port): app_pool 0x240000000 gives the game the Switch 2's 9 GiB, which a phone of less than about 12 GB cannot back. Not measured for this game here
+required	ram_gib	10	Memory: the game is given the Switch 2's 9 GB, which a phone with less than about 12 GB cannot give it

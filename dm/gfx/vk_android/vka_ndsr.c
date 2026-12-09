@@ -625,6 +625,16 @@ static void log_sizes(const vka_dstate *d, uint64_t key, const vka_res *t, const
     }
 }
 
+int vka_ndsr_replaced(vka_shader *cs) {
+    if (!cs || !cs->e || !(cs->e->flags & DMSH_VK_F_HMMA)) return 0;
+    pthread_mutex_lock(&g_mu);
+    switches();
+    int mode = g_sw.mode;
+    pthread_mutex_unlock(&g_mu);
+    uint16_t tb, ib, bb;
+    return mode && vka_ndsr_match(cs->e, cs->b, &tb, &ib, &bb);
+}
+
 VkPipeline vka_ndsr_pipeline(const vka_dstate *d, vka_shader *cs, const vka_layout *lay, const vka_res *r, int n, vka_imgrt *rt, VkCommandBuffer cb) {
     if (!cs || !cs->e || !(cs->e->flags & DMSH_VK_F_HMMA)) return VK_NULL_HANDLE;   // (every other dispatch: one test)
     pthread_mutex_lock(&g_mu);

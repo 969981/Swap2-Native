@@ -90,6 +90,12 @@ class Pairing(unittest.TestCase):
         self.assertEqual(src.count('float4 v0 [[user(locn0)]];'), 1)
         self.assertEqual(self.ns['vs_pad']('v', src), (src, []))
 
+    def test_padding_only_pair_is_omitted_from_pipeline_prebuild(self):   # Banana Native #833 (MIT)
+        table = self.g.table('shader_pairs.tsv')
+        table.write_bytes(b'v\tf0\n# cover: v\tf2\n')
+        self.assertIn('f2', self.ns['load_pairs'](self.g, self.package)['v'])
+        self.assertEqual(pso_offline.read_pairs(table.read_bytes()), [('v', 'f0')])
+
     def test_profile_table_wins_and_optional_table(self):
         self.g.table('pso_pairs.tsv').write_text('v\tf6\n')
         self.assertEqual(self.ns['load_pairs'](self.g, self.package), {'v': {'f0', 'f6'}})
@@ -144,6 +150,23 @@ class Pairing(unittest.TestCase):
                            env=dict(os.environ, TMPDIR=str(self.root)), capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(archive.is_file())
+
+
+class VariationPairs(unittest.TestCase):
+    def test_bnsh_cover_keeps_real_and_depth_only_variations_separate(self):   # Banana Native #833 (MIT)
+        from unittest.mock import patch
+        os.environ.setdefault('DM_GAME', '010015100B514000')   # shader_split loads a profile at import
+        import shader_split as split
+        keys = {'v1': ('m#BNSH@0#var0', 'vs', b'', b'v1'),
+                'v2': ('m#BNSH@0#var1', 'vs', b'', b'v2'),
+                'p1': ('m#BNSH@0#var0', 'ps', b'', b'p1')}
+        p2 = ('solo#BNSH@0#var0', 'ps', b'', b'p2')
+        with patch.object(split, 'ps_inputs', side_effect=lambda code: {int(chr(code[-1]))}):
+            self.assertEqual(split.bnsh_cover_pairs(keys, {('v1', 'p1')}, set()), set())
+            keys['p2'] = p2
+            self.assertEqual(split.bnsh_cover_pairs(keys, {('v1', 'p1')}, set()), {('v2', 'p2')})
+            self.assertEqual(split.bnsh_cover_pairs(keys, {('v1', 'p1')}, {('m1', 'p2', 'mesh')}), set())
+            self.assertEqual(split.bnsh_cover_pairs({'v2': keys['v2'], 'p2': p2}, set(), set()), {('v2', 'p2')})
 
 
 if __name__ == '__main__': unittest.main()

@@ -631,13 +631,23 @@ HLE_FORCE("_ZN2nn5audio20AppendAudioOutBufferEPNS0_8AudioOutEPNS0_14AudioOutBuff
     pthread_mutex_unlock(&a->m);
     return ok;      // bool: false when the queue is full (the real device has a limit too)
 }
-HLE_FORCE("_ZN2nn5audio25GetReleasedAudioOutBufferEPNS0_8AudioOutE", "get a played buffer; NULL if none", gbuf *, h_au_Released, void *g) {
-    aout *a = ao(g); gbuf *b = NULL;
+static gbuf *au_pop_released(aout *a, int *more) {   // the oldest played buffer (NULL if none); *more: whether others are still released after it
+    gbuf *b = NULL; int rem = 0;
     pthread_mutex_lock(&a->m);
     uint32_t rr = atomic_load_explicit(&a->rel_head, memory_order_relaxed);
     uint32_t rw = atomic_load_explicit(&a->rel_tail, memory_order_acquire);
-    if (rr != rw) { b = a->rel[rr & (RELMAX - 1)]; atomic_store_explicit(&a->rel_head, rr + 1, memory_order_release); }
+    if (rr != rw) { b = a->rel[rr & (RELMAX - 1)]; atomic_store_explicit(&a->rel_head, rr + 1, memory_order_release); rem = rr + 1 != rw; }
     pthread_mutex_unlock(&a->m);
+    if (more) *more = rem;
+    return b;
+}
+// The release event is auto-clear (au_open_at): two or more buffers played before the game's audio thread woke give it one wake. A loop that takes one buffer a wait
+// (Unreal Engine 4's Switch AudioOut backend) then leaves the others released and stays a block short, underrunning at every block. So while released buffers remain,
+// the event is signalled again before this returns (nxnative 32f246a63d, MIT); the host's own readers (os_reclaim, dm_pcmout_released) drain without signalling
+HLE_FORCE("_ZN2nn5audio25GetReleasedAudioOutBufferEPNS0_8AudioOutE", "get a played buffer; NULL if none", gbuf *, h_au_Released, void *g) {
+    aout *a = ao(g); int more = 0;
+    gbuf *b = au_pop_released(a, &more);
+    if (more && a->event) hle_signal_bound_system_event(a->event);
     return b;
 }
 
@@ -672,7 +682,8 @@ typedef struct { uint8_t key[64]; pthread_mutex_t m; int ch, fmt, cap, queued, n
 typedef struct { gbuf b; int frames; int16_t pcm[]; } oblock;
 static ostream *os_of(const void *g) { ostream *o = objmap_get(g); if (!o) die("OutputStream %p was not opened by the host", g); return o; }
 static void os_reclaim(ostream *o) {   // under o->m: the blocks the output played
-    gbuf *b; while ((b = h_au_Released(o->key))) { oblock *k = (oblock *)b; o->queued -= k->frames; o->nblk--; free(k); }
+    aout *a = ao(o->key);
+    gbuf *b; while ((b = au_pop_released(a, NULL))) { oblock *k = (oblock *)b; o->queued -= k->frames; o->nblk--; free(k); }
 }
 // One line about a stream's writes every 5 s while the game uses it (under o->m): what the game wrote, what the stream refused, how often it had no room, what a purge dropped. A voice that
 // stops early shows as writes that stop (the game's side) or as refusals and a full queue (the host's); nothing here changes a call's answer
@@ -929,7 +940,7 @@ void dm_pcmout_wait(void *k, int ms) { plat_sem_wait_ns(ao(k)->rel_sem, (int64_t
 void dm_pcmout_start(void *k) { au_start_at(k, NULL); }
 void dm_pcmout_close(void *k) { au_close(k, NULL); free(k); }   // stop, take it out of the registry (frees its AOMAX slot), free it and its key
 int dm_pcmout_append(void *k, void *b) { return (int)h_au_Append(k, b); }
-void *dm_pcmout_released(void *k) { return h_au_Released(k); }
+void *dm_pcmout_released(void *k) { return au_pop_released(ao(k), NULL); }
 
 // Front-end lifecycle / audio session interruption: suspend real audio output, with the silent sink taking over real-time consumption meanwhile (pacing unbroken); switch back to the AudioUnit on resume.
 // The front end calls with 1 on going to background / interruption began, and with 0 on returning to foreground / interruption ended (shouldResume).

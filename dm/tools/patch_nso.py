@@ -7,6 +7,7 @@
 #   svc #n, mrs cntpct_el0 / cntvct_el0 / cntfrq_el0 → host gate (gate address taken from thread slot KGATE; once in C, gates.tsv is looked up by return point)
 #   sub sp, sp, xN      → xN rounded up to 16 first (Apple's kernel faults on a misaligned sp, Horizon does not; site_sp_align)
 #   ldxr rt,[rn]; cbnz rt,<it>; stxr ws,rk,[rn]; cbnz ws,<it> with no dmb after it (a test-and-set lock acquire with no acquire ordering) → ldaxr (acquire_lock_sites; the games ran on the Switch's Cortex-A57 without the ordering, Apple cores need it)
+#   ld[a]xr*; str/stur [sp|x29,#imm]; st[l]xr*; cbnz -> swpal*; str/stur; mov Ws,wzr; nop: removes compiler stack spills from atomic-exchange loops (exclusive_swap_spill_sites; a spill in the same 64-byte reservation granule clears the monitor and the loop never ends)
 #   spin wait loops     → a copy whose back-edges pass a spin gate (the host yields there; a busy poll costs nothing on the Switch, see "Spin waits")
 #   Registered cuts (CUTS of the patch files, restricted by NSO build ID, see "Registered patches"): before rewriting, the original bytes are asserted one by one and any mismatch aborts; results are listed in <name>.cuts.tsv
 #   Function-matched cuts (MATCH_CUTS of the selected game's patches.py): unknown builds only, unique complete-function and direct-callee fingerprints, then original-byte assertions
@@ -633,6 +634,51 @@ def acquire_lock_sites(img, ranges):
 for o in acquire_lock_sites(IMG, CODE_RANGES):
     struct.pack_into('<I', IMG, o, struct.unpack_from('<I', IMG, o)[0] | 0x8000)   # ldxr → ldaxr
     stat('acquire_lock')
+def exclusive_swap_spill_sites(img, ranges):
+    """(offset, swpal, store, mov_zero) of 4-instruction atomic-exchange loops with a frame-local stack spill between the exclusive load and store:
+      L: ld[a]xr[b|h] Rt, [Rn]
+         str/stur     Rt, [sp|x29, #imm]   (non-writeback spill of Rt)
+         st[l]xr[b|h] Ws, Rv, [Rn]         (same width and Rn)
+         cbnz         Ws/Xs, L
+    Armv8 forbids stores between Load-Exclusive and Store-Exclusive (B2.9.5): with a 64-byte exclusive reservation granule (Apple's cores; the Cortex cores' CTR_EL0.ERG),
+    a stack-local atomic and a spill slot in the same 64-byte line, the spill clears the local monitor and the store-exclusive fails forever (Pokemon Legends: Arceus 1.1.1
+    main+0x1e916b8, sp+0xa0 vs sp+0xc8: a permanent stall after the Arceus dialogue). Lowered in place to ARMv8.1-A LSE (swpal[b|h]; <spill>; mov Ws, wzr; nop), which the
+    loader then requires (fixups REQUIRES_LSE). Banana Native #832 matches the ordered forms only, its rewriter having ordered every exclusive access first; this one
+    takes the unordered forms too (swpal orders both ways, more than they did). Candidates whose interior words (+4, +8, +12) a direct branch in ranges targets are left alone."""
+    cands = []
+    for s, e in ranges:
+        for m in re.finditer(rb'[\x08\x48\x88\xC8]', img[s:e]):
+            o = s + m.start() - 3
+            if o & 3 or o < s or o + 16 > e: continue
+            w0, w1, w2, w3 = struct.unpack_from('<4I', img, o)
+            if w0 & 0x3FFF7C00 != 0x085F7C00: continue                                     # ld[a]xr[b|h] Rt, [Rn]
+            sz, rn, rt = w0 >> 30 & 3, w0 >> 5 & 31, w0 & 31
+            if rt == 31 or rt == rn: continue
+            if w1 & 0x3FC00000 != 0x39000000 and w1 & 0x3FE00C00 != 0x38000000: continue   # str[b|h] unsigned imm or stur[b|h] unscaled (no writeback)
+            rb = w1 >> 5 & 31
+            if rb not in (29, 31) or rb == rt or (w1 & 31) != rt: continue                 # frame-local spill of Rt through x29 or sp
+            if w2 & 0x3FE07C00 != 0x08007C00 or (w2 >> 30 & 3) != sz: continue             # st[l]xr[b|h] Ws, Rv, [Rn] of the same width
+            ws, rn2, rv = w2 >> 16 & 31, w2 >> 5 & 31, w2 & 31
+            if rn2 != rn or ws == 31 or ws == rn or ws == rv or ws == rb or rv == rt: continue
+            if 18 in (rn, rt, rv, ws): continue                                            # Capstone 5 regs_access omits Rs/Rt on swpal (the x18 pass reads them)
+            if w3 & 0x7FFFFFFF != (0x35FFFFA0 | ws): continue                              # cbnz Ws/Xs, #-12 (back to L)
+            swpal = sz << 30 | 0x38E08000 | rv << 16 | rn << 5 | rt                        # swpal[b|h] Rv, Rt, [Rn]
+            cands.append((o, swpal, w1, 0x2A1F03E0 | ws))                                  # mov Ws, wzr
+    if not cands: return []
+    mids = {o + k for o, _, _, _ in cands for k in (4, 8, 12)}
+    hit = set()
+    for s, e in ranges:
+        for at in range(s, e, 4):
+            w = struct.unpack_from('<I', img, at)[0]; t = w >> 24
+            if t == 0x54 and not w & 0x10 or t & 0x7E == 0x34: d = (w >> 5) & 0x7FFFF; d -= (d & 0x40000) << 1
+            elif t & 0x7E == 0x36: d = (w >> 5) & 0x3FFF; d -= (d & 0x2000) << 1
+            elif t & 0x7C == 0x14: d = w & 0x3FFFFFF; d -= (d & 0x2000000) << 1
+            else: continue
+            if at + 4 * d in mids: hit.add(at + 4 * d)
+    return [c for c in cands if not any(c[0] + k in hit for k in (4, 8, 12))]
+for o, swpal, st, clr in exclusive_swap_spill_sites(IMG, CODE_RANGES):
+    struct.pack_into('<4I', IMG, o, swpal, st, clr, 0xD503201F)   # swpal[b|h]; <spill>; mov Ws, wzr; nop
+    stat('exclusive_swap_spill')
 md_lite = Cs(CS_ARCH_ARM64, CS_MODE_ARM)   # no details: the x18 scan reads only the operand text
 R18 = re.compile(r'\b[xw]18\b')
 def x18_words(lo, hi):
@@ -652,8 +698,21 @@ def in_parallel(fn, jobs):
     The workers are forked on each call, so they see the module's state as it is at that point."""
     if WORKERS < 2 or len(jobs) < 2:
         return [fn(*job) for job in jobs]
-    with multiprocessing.get_context('fork').Pool(min(WORKERS, len(jobs))) as pool:
+    with fork_pool(min(WORKERS, len(jobs))) as pool:
         return pool.starmap(fn, jobs)
+
+def fork_pool(n):
+    """in_parallel's pool of n forked workers. A SIGTERM while the workers start waits until each has its own (pool_worker; Peanuts Native 911318a3, MIT)"""
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try: return multiprocessing.get_context('fork').Pool(n, pool_worker)
+    finally: signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+def pool_worker():
+    """A pool worker takes the system's SIGTERM, which ends it, instead of the script's handler. The pool's terminate() at the end of every `with`
+    sends each worker SIGTERM while it waits for its next task: with the handler, a worker raised SystemExit at that point, could wait for ever on a
+    lock it held, and the rewrite never ended."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
 def find_x18_words():
     """x18_words over all the code, in 1 MB pieces"""
@@ -1784,6 +1843,7 @@ with open(P('fixups.tsv'), 'w') as f:
     if TWO: f.write(f'# BACK_OFF\t{BACK_OFF:#x}\n# BACK_LEN\t{BACK_LEN:#x}\n')   # the back patch area (TWO): its offset in the image, and its length, the last bytes of the file
     for k in KEY_INDEX: f.write(f'# KEY_{k}_IDX\t{KEY_INDEX[k]}\n')
     if TARGET == 'android': f.write('# TARGET_ANDROID\t1\n')   # the slot base of Targets above: an Apple host refuses this module, an Android host every other
+    if TARGET == 'android' and stats.get('exclusive_swap_spill'): f.write('# REQUIRES_LSE\t1\n')   # (exclusive_swap_spill_sites: swpal is ARMv8.1 LSE; the loader checks the CPU)
     if FS_STATE_OFF: f.write(f'# FPS_STATE_OFF\t{FS_STATE_OFF:#x}\n')   # frame step state page (FRAME_STEP): the loader writes the target fps there
     if UE_CALL is not None: f.write(f'# UE_MALLOC_VT\t{UE_VT:#x}\n# UE_MALLOC_SLOT\t{UE_SLOT:#x}\n')   # Unreal's FMallocBinned3 (ue_malloc.py): its vtable and the slot of its name getter, which names the slot layout
     for n, o in UE_CVARS.items(): f.write(f'# UE_CVAR:{n}\t{o:#x}\n')   # Unreal console variables (ue_cvar.py): the TAutoConsoleVariable registered under each name

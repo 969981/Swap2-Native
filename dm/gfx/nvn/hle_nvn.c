@@ -539,6 +539,17 @@ static void shp_report(uint64_t presents) {
         (unsigned long long)presents, n, all / M, over ? " (more not in the table: placed as before)" : "", naddr, nobj, ngpu, gpu / M,
         g_shp_place ? "" : ": their ranges placed (DM_VK_PLACE_SHADER_POOLS=0; the rest stays guest memory)", o ? b : "none");
 }
+// Pools whose GPU address is not on a 64 KB boundary: on hardware NVN maps every pool at a GPU address aligned to the GPU's big page, here the GPU address is the storage's
+// CPU address. StandardAllocator blocks of 64 KB and more are 64 KB aligned for that (dm/host/sa_align.h); a pool counted here took its storage from elsewhere (another
+// allocator, a static buffer, a part of a larger block), and an engine that cuts it at 64 KB relative to its GPU address loses the front (Vanillaware's ring heaps).
+// Counted, the first 8 logged, then at powers of two (Peanuts Native f15ea20a, MIT)
+static _Atomic uint32_t g_pool_unaligned;
+static void pool_check_big_align(const pool_t *o) {
+    if (o->size < 0x10000 || !((uintptr_t)o->mem & 0xffff)) return;
+    uint32_t k = atomic_fetch_add_explicit(&g_pool_unaligned, 1, memory_order_relaxed) + 1;
+    if (k <= 8 || !(k & (k - 1))) LOG("[nvn] memory pool %p size %#llx flags %#x: GPU address %#llx is %#llx past a 64 KB boundary (hardware: big-page aligned); %u such pools so far",
+        (const void *)o, (unsigned long long)o->size, o->flags, (unsigned long long)(uintptr_t)o->mem, (unsigned long long)((uintptr_t)o->mem & 0xffff), k);
+}
 NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBuilder *b) {
     const pool_builder_t *s = (const pool_builder_t *)b; pool_t *o = (pool_t *)p;
     pthread_mutex_lock(&g_pl_mu);   // (a pool initialized again without a Finalize: readers see its new fields only with its new serial)
@@ -547,7 +558,7 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
     if (o->mem && !(o->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) && (o->flags & NVN_MEMORY_POOL_FLAGS_SHADER_CODE) && shp_on()) shp_add(o, gen);   // (Shader-code pools)
     if (!o->mem && (o->flags & 0x200)) { uint8_t *vr = vpool_reserve(o); if (vr) o->mem = vr; }   // a virtual pool's own address range until its first mapping decides (see MapVirtual)
     else if (o->mem) {
-        mtl_pool_add(o->mem, o->size);
+        mtl_pool_add(o->mem, o->size); pool_check_big_align(o);
         // File-backed pools (vka_mem.c, DM_MEM_FILEBACK; shader code by default on Android): kind 1 shader code, 2 a pool that may hold texture storage (not physical, virtual or compressible)
         int fbk = (o->flags & NVN_MEMORY_POOL_FLAGS_SHADER_CODE) ? 1 : !(o->flags & (NVN_MEMORY_POOL_FLAGS_PHYSICAL | NVN_MEMORY_POOL_FLAGS_VIRTUAL | NVN_MEMORY_POOL_FLAGS_COMPRESSIBLE)) ? 2 : 0;
         if (fbk) dm_gfx_pool_fileback(o->mem, o->size, fbk);
@@ -688,13 +699,24 @@ NVN(nvnTextureBuilderGetSparseTileLayout, void, const NVNtextureBuilder *b, NVNt
 // textures with content 0, and the G-buffer's base colour came out black. Textures that can hold such data (not render targets, not linear, no packaged layout, in a pool
 // the CPU can write) are registered by address range; a flush that covers part of one marks it CPU-written (mtl_tex_cpu_written: uploaded from guest memory, re-uploaded
 // when its pages change). Off by default: in another game a flushed range could cover an image a shader writes, whose GPU content the upload would replace
+// Texture follow (Android vka_texfollow.h, DM_VK_TEX_FOLLOW, on by default there; Peanuts Native 513d1579 / e9988bbb, MIT): the registration below runs for every game while
+// the rule is on, and a flush marks a texture through mtl_tex_flushed (the rule's checks against GPU-written storage) unless the profile's tex_flush_upload is in force
+// (tfu_key: mode 2 ignores it). Other hosts: mode 0
+__attribute__((weak)) int nvn_tex_follow(void) { return 0; }
+__attribute__((weak)) void mtl_tex_flushed(const tex_t *t) { mtl_tex_cpu_written(t); }
+__attribute__((weak)) void vka_tex_follow_line(unsigned long long frame) { (void)frame; }   // the rule's per-window line (Android vka_tex.c)
+__attribute__((weak)) void nvn_tex_follow_counts(uint64_t *c) { memset(c, 0, NVN_TF_N * sizeof *c); }   // its cumulative decisions (vka_texfollow.h VKA_TF_*)
+static int tfu_key(void) { return DM_GAME_TEX_FLUSH_UPLOAD && nvn_tex_follow() < 2; }
+static int ft_on(void) { return tfu_key() || nvn_tex_follow(); }
+static _Atomic uint64_t g_ft_marks;   // flushes that marked a registered texture (either path): nvn_ft_stats
 typedef struct { const uint8_t *mem; uint64_t size; tex_t t; uint64_t stamp; const void *span; } flush_tex;   // stamp: dirty-page generation at registration (tex_dirty_upload); span: its tracked range (nvn_dirty_span), so a check needs no search over every pool
 static flush_tex *g_ft; static size_t g_nft, g_cft; static pthread_mutex_t g_ft_mu = PTHREAD_MUTEX_INITIALIZER;
 // Serializes nvn_ft_poll's pass outside g_ft_mu with nvnMemoryPoolFinalize (ft_drop_pool), so a poll never reads a finalized pool's memory or object. Lock order: g_ft_poll_mu → g_ft_mu
 static pthread_mutex_t g_ft_poll_mu = PTHREAD_MUTEX_INITIALIZER;
 static void ft_add(const tex_t *t) {
     // Buffer textures are views onto the pool buffer the GPU reads directly (tex_mtl in nvn_mtl.m); an upload would push Age of Calamity's 1,048,576-texel R32F one through tex_desc, past Metal's 2D limit
-    if (!DM_GAME_TEX_FLUSH_UPLOAD || !t->mem || !t->pool || t->has_layout || t->d.target == NVN_TEXTURE_TARGET_BUFFER || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) ||
+    // A virtual pool's addresses are no memory the CPU writes or flushes (Peanuts Native: what the CPU wrote into the physical pages behind one is seen through the page table)
+    if (!ft_on() || !t->mem || !t->pool || t->pool->vp || t->has_layout || t->d.target == NVN_TEXTURE_TARGET_BUFFER || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) ||
         (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_COMPRESSIBLE))) return;
     pthread_mutex_lock(&g_ft_mu);
     if (g_nft == g_cft && !(g_ft = realloc(g_ft, (g_cft = g_cft ? 2 * g_cft : 1024) * sizeof *g_ft))) die("flush_tex allocation failed");
@@ -706,7 +728,7 @@ static void ft_add(const tex_t *t) {
     pthread_mutex_unlock(&g_ft_mu);
 }
 static void ft_del(uint64_t serial) {
-    if (!DM_GAME_TEX_FLUSH_UPLOAD || !serial) return;
+    if (!serial) return;   // (any mode: an entry registered before a live change of DM_VK_TEX_FOLLOW goes too)
     pthread_mutex_lock(&g_ft_mu);
     for (size_t i = 0; i < g_nft; i++) if (g_ft[i].t.serial == serial) { g_ft[i] = g_ft[--g_nft]; break; }
     pthread_mutex_unlock(&g_ft_mu);
@@ -714,7 +736,7 @@ static void ft_del(uint64_t serial) {
 // A memory pool's Finalize ends every texture made on its storage, whether or not its texture objects have been finalized yet: they leave g_ft before the pool's dirty range and
 // storage go, so nvn_ft_written / nvn_ft_poll never read unmapped storage or a dangling t->pool, and ft_flush never matches an address a later pool reuses (nxnative 1c83bb5dd9)
 static void ft_drop_pool(const void *pool) {
-    if (!DM_GAME_TEX_FLUSH_UPLOAD || !pool) return;
+    if (!pool) return;   // (any mode: texture follow registers textures for every game, and DM_VK_TEX_FOLLOW changes live)
     pthread_mutex_lock(&g_ft_poll_mu);
     pthread_mutex_lock(&g_ft_mu);
     for (size_t i = 0; i < g_nft;)
@@ -736,7 +758,7 @@ int nvn_ft_written(const tex_t *t) {
     return r;
 }
 int nvn_ft_tracked(uint64_t serial) {   // registered and not resolved yet: its storage holds whatever the CPU has written (nvn_tex_mirror_b2t / nvn_tex_mirror_t2t)
-    if (!DM_GAME_TEX_FLUSH_UPLOAD || !serial) return 0;
+    if (!ft_on() || !serial) return 0;
     int r = 0; pthread_mutex_lock(&g_ft_mu);
     for (size_t i = 0; i < g_nft; i++) if (g_ft[i].t.serial == serial) { r = 1; break; }
     pthread_mutex_unlock(&g_ft_mu);
@@ -776,11 +798,20 @@ void nvn_ft_poll(void) {
 #endif
 }
 static void ft_flush(const uint8_t *a, uint64_t n) {
-    if (!DM_GAME_TEX_FLUSH_UPLOAD || !a || !n) return;
+    if (!a || !n || !ft_on()) return;
+    int key = tfu_key();   // (tex_flush_upload in force: its old path; else the follow rule's, mtl_tex_flushed)
     pthread_mutex_lock(&g_ft_mu);
     for (size_t i = 0; i < g_nft;)
-        if (g_ft[i].mem < a + n && a < g_ft[i].mem + g_ft[i].size) { mtl_tex_cpu_written(&g_ft[i].t); g_ft[i] = g_ft[--g_nft]; } else i++;
+        if (g_ft[i].mem < a + n && a < g_ft[i].mem + g_ft[i].size) {
+            if (key) mtl_tex_cpu_written(&g_ft[i].t); else mtl_tex_flushed(&g_ft[i].t);
+            atomic_fetch_add_explicit(&g_ft_marks, 1, memory_order_relaxed);
+            g_ft[i] = g_ft[--g_nft];
+        } else i++;
     pthread_mutex_unlock(&g_ft_mu);
+}
+void nvn_ft_stats(uint64_t *registered, uint64_t *marks) {   // textures registered now, and flushes that marked one so far (texture follow's line, vka_tex.c)
+    pthread_mutex_lock(&g_ft_mu); *registered = g_nft; pthread_mutex_unlock(&g_ft_mu);
+    *marks = atomic_load_explicit(&g_ft_marks, memory_order_relaxed);
 }
 // Flushed ranges (every game): what the CPU published with nvnMemoryPoolFlushMappedRange, as disjoint [lo, hi) spans sorted by start (touching spans merge), dropped with their pool.
 // Until the GPU first uses a texture it has not written it, so storage the game flushed before that first use is the texture's content: tex_init_fill (nvn_mtl.m) fills the new GPU
@@ -2106,6 +2137,7 @@ static void tsummary(uint64_t frame) {
     char mpx[160] = ""; if (mpf) snprintf(mpx, sizeof mpx, " (the last: errno %d, %#lx+%#zx to prot %d)", mpe, (unsigned long)mpa, mpn, mpp);
     LOG("[nvn] packaged textures: first uploads %llu, re-uploads on pool content change %llu, writes beside a texture only (not re-uploaded) %llu; write-protection faults %llu, pages unprotected before host writes %llu; missed %llu (cumulative); CPU-written textures alive %u; mprotect failures %llu%s",
         up, re, es, fa, pr, miss, cpu_tex, (unsigned long long)mpf, mpx);
+    vka_tex_follow_line(frame);   // (texture follow, while on or a profile key is)
     memset(g_tn, 0, sizeof g_tn);
 }
 // DM_SLOWFRAME=1 (test switch, read over the log port on a real device): per-frame timings are first stored in a ring of the last 16 frames; dropped frames are judged 8 frames late (GPU / on-screen present times are back by then),
@@ -2507,8 +2539,12 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (idx >= 0 && idx < o->ntex && idx < 4) {   // enqueue only, return immediately
         const tex_t *t = CTX(o->tex[idx]); int lc[4]; const int *crop = present_crop(o->crop, (int)t->d.width, (int)t->d.height, lc);
         nvn_cap_present(t, crop);   // DM_NVN_CAPTURE (nvn_capture.inc)
+#ifdef __ANDROID__
+        o->ticket[idx] = mtl_present_fenced(t, present_period(o) / 1e9, crop, &o->pfence[idx]);   // (the fence read with the present: another thread may reserve one right after)
+#else
         o->ticket[idx] = mtl_present(t, present_period(o) / 1e9, crop);
         o->pfence[idx] = mtl_last_fence();
+#endif
     }
     gfx_leave();
     atomic_fetch_add(&g_nvn_ns, now_ns() - t0);
@@ -2574,6 +2610,9 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         static uint64_t pfa, pre_; uint64_t fa_, pr_, up_, re_; nvn_dirty_stats(&fa_, &pr_); mtl_pkg_stats(&up_, &re_);
         trow(f, "@faults", (double)(fa_ - pfa)); trow(f, "@reuploads", (double)(re_ - pre_)); pfa = fa_; pre_ = re_;
         static uint64_t pmc, pmp, pmn; uint64_t mc_, mpg_, mn_; nvn_dirty_mp_stats(&mc_, &mpg_, &mn_);
+        { static uint64_t ptf[NVN_TF_N]; uint64_t tf[NVN_TF_N]; nvn_tex_follow_counts(tf);   // texture follow: first uses tracked by the rule, flush marks, re-uploads, re-uploads declined after a GPU write
+          trow(f, "@tf_first", (double)(tf[1] - ptf[1])); trow(f, "@tf_flush", (double)(tf[4] + tf[5] - ptf[4] - ptf[5])); trow(f, "@tf_reup", (double)(tf[7] - ptf[7])); trow(f, "@tf_skip", (double)(tf[8] - ptf[8]));
+          memcpy(ptf, tf, sizeof ptf); }
         trow(f, "@mprotect_calls", (double)(mc_ - pmc)); trow(f, "@mprotect_pages", (double)(mpg_ - pmp)); trow(f, "@mprotect_ms", (mn_ - pmn) / 1e6); pmc = mc_; pmp = mpg_; pmn = mn_;
         double up_ms = mtl_upload_ns_take() / 1e6; trow(f, "@upload_ms", up_ms);
         trow(f, "@upload_gpu_ms", mtl_upload_gpu_ns_take() / 1e6);

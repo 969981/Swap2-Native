@@ -1,0 +1,6 @@
+# Android bring-up. On-device Prepare supplies the local online configuration and calibration. See README.md.
+# Swap2-Native (2026-12-06): ported from Banana Native and never run here (no game files on the test phones): bring-up, untested on Swap2-Native (README.md, "Port from Banana Native")
+status	bring-up
+
+# Swap2-Native: memory from the profile alone: app_pool 0x300000000 gives the game a 12 GiB pool (provisional, from the survey), more than the Switch 2's 9 GiB, which a phone of less than about 16 GB cannot back. Not measured for this game here
+required	ram_gib	14	Memory: the game is given a 12 GB pool, which a phone with less than about 16 GB cannot give it

@@ -5,6 +5,7 @@
 #endif
 #include "../dm.h"
 #include "plat_guestmap.h"
+#include "thread_name.h"
 #include <dirent.h>
 #include <ftw.h>
 #include <fcntl.h>
@@ -230,7 +231,7 @@ void plat_slot_check(uint64_t off) {   // the load the rewritten code makes: [[t
 plat_thread_t plat_thread_of(pthread_t t) { return (plat_thread_t)pthread_gettid_np(t); }
 plat_thread_t plat_thread_self(void) { return (plat_thread_t)gettid(); }
 void plat_thread_self_release(plat_thread_t t) { (void)t; }
-void plat_thread_set_name(const char *name) { char b[16]; snprintf(b, sizeof b, "%s", name); pthread_setname_np(pthread_self(), b); }
+void plat_thread_set_name(const char *name) { char b[16]; thread_name_cut(b, sizeof b, name); pthread_setname_np(pthread_self(), b); }   // (cut at a UTF-8 character: thread_name.h)
 void plat_thread_stack(uint64_t *top, uint64_t *size) {
     pthread_attr_t a; void *lo = NULL; size_t n = 0;
     if (!pthread_getattr_np(pthread_self(), &a)) { pthread_attr_getstack(&a, &lo, &n); pthread_attr_destroy(&a); }

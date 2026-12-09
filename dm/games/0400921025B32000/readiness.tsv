@@ -1,0 +1,9 @@
+# What this game needs of an Android phone, for the launcher's readiness check (android/README.md "Readiness check"; the format in dm/games/README.md "Readiness rows").
+# <required|degraded> <TAB> <fact> <TAB> <at least> <TAB> <title>: <why>. Facts: what vka_readiness.c reports, ram_gib (ActivityManager totalMem in GiB) and android.sdk.
+# A table of its own, not game.tsv rows: game.tsv is part of a pack's rewrite key (pack_android.py rewrite_key), and a change here must not make packs stale.
+
+# Swap2-Native (2026-12-06): ported from Banana Native and never run here (no game files on the test phones): bring-up, untested on Swap2-Native (README.md, "Port from Banana Native"). Upstream's profile has no readiness.tsv (no Android status there); no rows for the phone's needs until a run here shows them
+status	bring-up
+
+# Swap2-Native: memory from the profile alone (as Splatoon Raiders' port): app_pool 0x240000000 gives the game the Switch 2's 9 GiB, which a phone of less than about 12 GB cannot back. Not measured for this game here
+required	ram_gib	10	Memory: the game is given the Switch 2's 9 GB, which a phone with less than about 12 GB cannot give it

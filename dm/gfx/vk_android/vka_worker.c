@@ -4,8 +4,8 @@
 //
 // What the game sees stays what NVN promises, as the inline replay gave it:
 // - Order: submissions, presents and queue finalizations are replayed in the order the game made them (one FIFO, one thread).
-// - Fences: a submission's fence is reserved when the game submits (vka_fence_next, in order), so mtl_last_fence, QueueFenceSync and the window's acquire syncs name
-//   it at once; a sync fenced inside a command buffer (OP_FENCE_SYNC) is given it before the submission is queued (fence_syncs), as the game may wait on it right
+// - Fences: a submission's fence is reserved when the game submits (vka_fence_next, in order), so mtl_last_fence and QueueFenceSync name it at once, and a
+//   present names the last submission queued before it (push; the window's acquire syncs: mtl_present_fenced); a sync fenced inside a command buffer (OP_FENCE_SYNC) is given it before the submission is queued (fence_syncs), as the game may wait on it right
 //   after. A wait for a fence the worker has not submitted yet waits for it (vka_wait_done waits for completion, not for submission); the hang detection only
 //   counts fences handed to the GPU.
 // - Presents: the ticket is reserved when the game presents (vka_present_reserve: its order and the bound of the present queue), the frame is filled when the
@@ -45,6 +45,7 @@ typedef struct {
 } job_t;
 enum { NJOB = 256 };
 static job_t g_q[NJOB]; static uint64_t g_qin, g_qout, g_pres_in, g_pres_out;   // jobs queued / done; presents queued / done
+static uint64_t g_submitted_fence;   // the fence of the latest submission in the FIFO (under g_mu)
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static int g_on = -1, g_frames = 1, g_up;
 // The submission being gathered on the game's thread (the host submits under its own lock: one at a time)
@@ -381,14 +382,19 @@ static int up(void) {
     VLOG("replay worker: submissions and presents are replayed on their own thread, at most %d frame%s behind the game (DM_VK_WORKER=0: inline)", g_frames, g_frames == 1 ? "" : "s");
     return 1;
 }
-static void push(const job_t *j) {
+// Returns the fence of the latest submission queued so far, this one included: for a present, the submissions it follows, read under the lock that also orders a
+// submission another thread queues after it
+static uint64_t push(const job_t *j) {
     uint64_t t0 = wns();
     pthread_mutex_lock(&g_mu);
     while (g_qin - g_qout >= NJOB || (j->kind == J_PRESENT && g_pres_in - g_pres_out >= (uint64_t)g_frames)) pthread_cond_wait(&g_cv, &g_mu);
     { uint64_t w = wns() - t0; g_room_ns += w; atomic_fetch_add_explicit(&g_room_all, w, memory_order_relaxed); }
     g_q[g_qin % NJOB] = *j; __atomic_store_n(&g_qin, g_qin + 1, __ATOMIC_RELEASE); if (j->kind == J_PRESENT) g_pres_in++;
+    if (j->kind == J_SUB) g_submitted_fence = j->fence;
+    uint64_t fence = g_submitted_fence;
     pthread_cond_broadcast(&g_cv);
     pthread_mutex_unlock(&g_mu);
+    return fence;
 }
 
 // Syncs fenced inside the submission's command lists (OP_FENCE_SYNC), given the submission's fence now: the lists are walked as exec walks them (jumps, calls). On the
@@ -534,10 +540,19 @@ void mtl_queue_wait_fence(uint64_t serial, uint64_t fence) {
 }
 // nvnEventSignal wrote an event word on the CPU: a queue parked on it looks again
 void mtl_event_cpu_signal(void) { if (g_up <= 0) return; vka_gate_poll(); pthread_mutex_lock(&g_mu); g_kick = 1; pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_mu); }
-uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) {
-    if (!up()) { uint64_t fp = vka_host_fp(NULL), r = vka_present_inline(t, period_s, crop); vka_fp_restore(fp); return r; }
+// A present: its ticket, and in *render_fence the fence of the submissions it shows (the window's acquire sync of that image waits for it, hle_nvn.c). Read with the
+// present, not after it: mtl_last_fence() read after the present could already name a submission another thread reserved meanwhile, which the acquire then waited for
+// (Banana Native 62691c0d, MIT, from a code review there)
+uint64_t mtl_present_fenced(const tex_t *t, double period_s, const int crop[4], uint64_t *render_fence) {
+    if (!up()) {   // inline: the fence the present itself records (vka_present_fill: the last submission handed to the queue)
+        uint64_t fp = vka_host_fp(NULL), tk = vka_present_reserve();
+        *render_fence = vka_present_fill(tk, t, period_s, crop);
+        vka_fp_restore(fp);
+        return tk;
+    }
     job_t j = {J_PRESENT}; j.ticket = vka_present_reserve(); j.t = *t; j.period = period_s; j.has_crop = crop != NULL; if (crop) memcpy(j.crop, crop, sizeof j.crop);
-    push(&j);
+    *render_fence = push(&j);
     return j.ticket;
 }
+uint64_t mtl_present(const tex_t *t, double period_s, const int crop[4]) { uint64_t f; return mtl_present_fenced(t, period_s, crop, &f); }
 #endif

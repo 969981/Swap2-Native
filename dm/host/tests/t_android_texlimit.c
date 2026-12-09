@@ -176,8 +176,28 @@ int main(void) {
     sim_out a3 = run_idle(900, 10, 2 * MIB, 1280 * MIB, 600, 200, vktl_min_idle(VKTL_PSI_SHRINK, VKTL_IDLE_FRAMES), 1, VKTL_PSI_SHRINK);
     CHECK(a3.evicted > 0, "pressure past the shrink mark: images 2 frames unused go again (%llu evicted)", (unsigned long long)a3.evicted);
     // Futile eviction: three quarters of two windows' evictions made again raise the idle age past any pressure; a scene change's does not, and it ends
-    CHECK(vktl_min_idle_futile(VKTL_PSI_SHRINK, VKTL_IDLE_FRAMES, 0) == VKTL_KEEP_FRAMES && vktl_min_idle_futile(VKTL_PSI_SHRINK, VKTL_IDLE_FRAMES, 1) == VKTL_FUTILE_IDLE &&
-          vktl_min_idle_futile(-1, 900, 1) == 900, "futile: at least VKTL_FUTILE_IDLE, whatever the pressure");
+    CHECK(vktl_min_idle_futile(VKTL_PSI_SHRINK, VKTL_IDLE_FRAMES, 0, 0) == VKTL_KEEP_FRAMES && vktl_min_idle_futile(VKTL_PSI_SHRINK, VKTL_IDLE_FRAMES, 1, 0) == VKTL_FUTILE_IDLE &&
+          vktl_min_idle_futile(-1, 900, 1, 0) == 900, "futile: at least VKTL_FUTILE_IDLE, whatever the pressure");
+    // RAM short lowers the age as pressure past the shrink mark does (issues #15 / #17: a Mali-G720 with 11 GiB, 433 MiB available, the fault stand-in at 4.5-7.2 %);
+    // futile eviction still raises it
+    { vktl_in m = {.mem_total = 11326 * MIB, .mem_avail = 433 * MIB};
+      CHECK(vktl_ram_short(&m) && vktl_min_idle_futile(7.2, VKTL_IDLE_FRAMES, 0, vktl_ram_short(&m)) == VKTL_KEEP_FRAMES, "433 MiB of 11 GiB: RAM short, the 2-frame age");
+      CHECK(vktl_min_idle_futile(7.2, VKTL_IDLE_FRAMES, 0, 0) == VKTL_IDLE_FRAMES && vktl_min_idle_futile(7.2, VKTL_IDLE_FRAMES, 1, 1) == VKTL_FUTILE_IDLE,
+            "RAM not short: 60 frames; futile: VKTL_FUTILE_IDLE even with RAM short"); }
+    // The idle age in time: at a load's 0.1 fps an image unused for 10 s may go after 2 frames; at 1 fps after 11; at 60 fps the ring spans about 4 s and the 60 frames hold
+    { static vktl_clock c; const uint64_t S = 1000000000ull;
+      for (uint64_t f = 1; f <= 20; f++) vktl_clock_put(&c, f, f * 10 * S);
+      vktl_clock_put(&c, 20, 205 * S);   // (a second prune in frame 20: ignored)
+      uint64_t then = vktl_clock_frame_at(&c, 200 * S - VKTL_IDLE_MS * 1000000ull), a = vktl_min_idle_time(VKTL_IDLE_FRAMES, 20, then, 0);
+      CHECK(then == 19 && a == VKTL_KEEP_FRAMES && vktl_evictable_age(20, 18, 0, 0, 0, 0, a) && !vktl_evictable_age(20, 19, 0, 0, 0, 0, a),
+            "0.1 fps: the frame 10 s ago is %llu, the age %llu frames: used 2 frames ago goes, 1 frame ago stays", (unsigned long long)then, (unsigned long long)a);
+      CHECK(vktl_min_idle_time(VKTL_IDLE_FRAMES, 20, then, 1) == VKTL_IDLE_FRAMES && vktl_min_idle_time(VKTL_IDLE_FRAMES, 20, 0, 0) == VKTL_IDLE_FRAMES,
+            "futile, or no frame that old: the frame age alone");
+      static vktl_clock d; for (uint64_t f = 1; f <= 100; f++) vktl_clock_put(&d, f, f * S);
+      CHECK(vktl_min_idle_time(VKTL_IDLE_FRAMES, 100, vktl_clock_frame_at(&d, 100 * S - VKTL_IDLE_MS * 1000000ull), 0) == 11, "1 fps: 11 frames");
+      static vktl_clock e; for (uint64_t f = 1; f <= 1200; f++) vktl_clock_put(&e, f, f * S / 60);
+      CHECK(vktl_clock_frame_at(&e, 20 * S - VKTL_IDLE_MS * 1000000ull) == 0 && vktl_clock_frame_at(&e, 20 * S - 2 * S) == 1080,
+            "60 fps: no frame 10 s back in the ring, 60 frames"); }
     { vktl_churn f = {0};   // a steady thrash: 200 evicted and 190 made again a window
       uint64_t fr = 10; for (int w = 0; w < 4; w++, fr += VKTL_CHURN_WINDOW) { vktl_churn_evicted(&f, fr, 200); for (int i = 0; i < 190; i++) vktl_churn_remade(&f, fr + 60); }
       CHECK(vktl_churn_futile(&f, fr) && f.n_futile == 1, "a steady thrash is futile (%llu times)", (unsigned long long)f.n_futile);

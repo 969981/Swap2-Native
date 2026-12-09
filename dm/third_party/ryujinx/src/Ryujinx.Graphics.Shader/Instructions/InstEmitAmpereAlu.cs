@@ -60,6 +60,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             alu(0x017, InstName.Imnmx, AImnmx);
             alu(0x085, InstName.Imnmx, AImnmx, uniform: true);
             alu(0x013, InstName.I2i, AIabs);
+            alu(0x038, InstName.I2i, AI2i);
             alu(0x016, InstName.Prmt, APrmt);
             alu(0x096, InstName.Prmt, APrmt, uniform: true);
             alu(0x109, InstName.Popc, APopc);
@@ -91,6 +92,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             x(0x203, InstName.P2r, AP2r, N);
             x(0x81c, InstName.Psetp, APlop3, N, writesRd: false);
             x(0x89c, InstName.Psetp, APlop3, N, uniform: true, writesRd: false);
+            x(0x21f, InstName.Psetp, APlop3Sign, N, writesRd: false);
             x(0x806, InstName.Vote, AVote, N);
             x(0x886, InstName.Vote, AVote, N);
             x(0x389, InstName.Shfl, AShfl, N);
@@ -485,24 +487,64 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
         // ---- packed halves ----
 
-        // A half-pair operand's two lanes after its swizzle (0 as is, 2 low twice, 3 high twice; 1 the high half of a scalar), abs / neg applied.
-        private static Operand[] AHalfLanes(EmitterContext context, ASrc s, int swizzle)
+        // A half-pair operand's two lanes after its swizzle (0 as is, 1 .F32: the 32-bit float itself in both lanes, 2 low twice, 3 high twice), abs / neg applied.
+        // A constant has its swizzle too (bits 60..61 in the 32 slot, nvdisasm: c[0x0] [0x168].H0_H0); only an immediate has none (those bits are its own).
+        // A bf16 lane (.BF16_V2) is the high half of an f32, so it unpacks with a shift (low) or a mask (high), and applies abs / neg on integer bits so the GPU cannot flush subnormals
+        // (Banana Native #839, MIT).
+        private static Operand[] AHalfLanes(EmitterContext context, ASrc s, int swizzle, bool bf16 = false)
         {
             Operand v = AGet(context, s);
             Operand lo, hi;
 
-            if (s.Kind == AKind.Imm || s.Kind == AKind.Cbuf || swizzle == 0)
+            Operand Low() => bf16 ? context.ShiftLeft(v, Const(16)) : context.UnpackHalf2x16Low(v);
+            Operand High() => bf16 ? context.BitwiseAnd(v, Const(unchecked((int)0xffff0000))) : context.UnpackHalf2x16High(v);
+
+            if (s.Kind == AKind.Imm || swizzle == 0)
             {
-                lo = context.UnpackHalf2x16Low(v);
-                hi = context.UnpackHalf2x16High(v);
+                lo = Low();
+                hi = High();
             }
-            else if (swizzle is 1 or 3)
+            else if (swizzle == 1)
             {
-                lo = hi = context.UnpackHalf2x16High(v);
+                if (bf16)
+                {
+                    throw AFail(context, "BF16 .F32 source swizzle");
+                }
+
+                lo = hi = v;
+            }
+            else if (swizzle == 3)
+            {
+                lo = hi = High();
             }
             else
             {
-                lo = hi = context.UnpackHalf2x16Low(v);
+                lo = hi = Low();
+            }
+
+            if (bf16)
+            {
+                Operand AbsNeg(Operand lane)
+                {
+                    if (s.Abs && s.Neg)
+                    {
+                        return context.BitwiseOr(lane, Const(unchecked((int)0x80000000)));
+                    }
+
+                    if (s.Abs)
+                    {
+                        return context.BitwiseAnd(lane, Const(0x7fffffff));
+                    }
+
+                    if (s.Neg)
+                    {
+                        return context.BitwiseExclusiveOr(lane, Const(unchecked((int)0x80000000)));
+                    }
+
+                    return lane;
+                }
+
+                return [AbsNeg(lo), AbsNeg(hi)];
             }
 
             return [context.FPAbsNeg(lo, s.Abs, s.Neg), context.FPAbsNeg(hi, s.Abs, s.Neg)];
@@ -529,12 +571,18 @@ namespace Ryujinx.Graphics.Shader.Instructions
         }
 
         // The sources of a two-source half-pair operation, as ASecond: the second is B in forms 1, 4, 5, 6 and C in forms 2, 3, 7, where B would be the unused register field at 64.
+        // Decode only A and the 32-bit slot so unused bits 81..83 (which HMNMX2 uses for .NAN / .XORSIGN) are not read as a third-operand swizzle (Banana Native #839, MIT).
         // Pokemon Pokopia's bilateral blur steps its loop with HADD2 Rd, Rd, imm: reading that field instead stepped by the bits of whatever R0 held, and hung the GPU
-        private static (Operand[] A, Operand[] B) AHalfSecond(EmitterContext context, AmpereOp x)
+        private static (Operand[] A, Operand[] B) AHalfSecond(EmitterContext context, AmpereOp x, bool bf16 = false)
         {
-            (Operand[] a, Operand[] b, Operand[] c) = AHalfSrcs(context, x);
+            (ASrc a, ASrc b, ASrc c) = AAluSrcs(context, x, abs: false, neg: false);
 
-            return (a, x.Form is 1 or 4 or 5 or 6 ? b : c);
+            a = a.WithMods(x.Bit(72), x.Bit(73));
+            ASrc slot32 = x.Form is 1 or 4 or 5 or 6 ? b : c;
+            // An immediate has no modifiers: bits 62 and 63 are its own
+            slot32 = slot32.Kind == AKind.Imm ? slot32 : slot32.WithMods(x.Bit(63), x.Bit(62));
+
+            return (AHalfLanes(context, a, x.Bits(74, 76), bf16), AHalfLanes(context, slot32, x.Bits(60, 62), bf16));
         }
 
         // The result: two halves packed, or with .F32 (78) the low lane as one float. HFMA2 / HMUL2 (sm_86): .RELU (79) clamps at zero; .BF16_V2 (85)
@@ -1233,6 +1281,34 @@ namespace Ryujinx.Graphics.Shader.Instructions
             ASet(context, x, context.IAbsolute(AGet(context, AOne(context, x, neg: false, abs: false))));
         }
 
+        // I2I.<dst>.S32.SAT: signed 32-bit source clamped to the destination's range, destination type in bits 76..77 (0 U8, 1 S8, 2 U16, 3 S16);
+        // signed results come out sign-extended in the 32-bit register and unsigned results zero-extended. NVIDIA's compiler emits it only with an
+        // S32 source and .SAT, with all other modifier bits zero; reject non-B-slot forms and any nonzero modifier field rather than guessing (Banana Native #839, MIT).
+        public static void AI2i(EmitterContext context)
+        {
+            AmpereOp x = new(context.CurrOp);
+
+            if (x.Form is not (1 or 4 or 5 or 6))
+            {
+                throw AFail(context, $"I2I form {x.Form}");
+            }
+
+            if (x.Bits(72, 76) != 0 || x.Bits(78, 91) != 0 || (x.Form != 4 && x.Bits(60, 64) != 0))
+            {
+                throw AFail(context, $"I2I with fields 60..63 = {(x.Form != 4 ? x.Bits(60, 64) : 0)}, 72..75 = {x.Bits(72, 76)}, 78..90 = {x.Bits(78, 91)}");
+            }
+
+            Operand src = AGet(context, AOne(context, x, neg: false, abs: false));
+
+            ASet(context, x, x.Bits(76, 78) switch
+            {
+                0 => context.IClampS32(src, Const(0), Const(byte.MaxValue)),
+                1 => context.IClampS32(src, Const(sbyte.MinValue), Const(sbyte.MaxValue)),
+                2 => context.IClampS32(src, Const(0), Const(ushort.MaxValue)),
+                _ => context.IClampS32(src, Const(short.MinValue), Const(short.MaxValue)),
+            });
+        }
+
         // PRMT Rd, a, sel, c: byte i of the result is byte (s & 7) of {c:a}, or that byte's sign repeated when s & 8, s = sel's nibble i (mode 72..75: index)
         public static void APrmt(EmitterContext context)
         {
@@ -1495,6 +1571,37 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             ASetPred(context, x.Bits(81, 84), APredLut(context, a, b, c, lut0), u);
             ASetPred(context, x.Bits(84, 87), APredLut(context, a, b, c, lut1), u);
+        }
+
+        // PLOP3.LUT Pd0, PT, Ra.SIGN, Rb.SIGN, Rc.SIGN, lut0 (72..79), 0x0 (opcode 0x21f): PLOP3 on the sign bits
+        // of three general registers, a (24..31), b (32..39), c (64..71), writing Pd0 (81..83). ptxas emits it for
+        // add.sat.s32 / sub.sat.s32 overflow detection. Mesa NAK has no encoding for this form, and every observed
+        // Orin encoding has Pd1 = PT (84..86 = 7) and bits 16..23, 40..63, 80, 87..90 zero; reject other values
+        // rather than guessing unverified modifier or second-LUT fields (Banana Native #839, MIT).
+        public static void APlop3Sign(EmitterContext context)
+        {
+            AmpereOp x = new(context.CurrOp);
+
+            if (x.Bits(16, 24) != 0 || x.Bits(40, 64) != 0 || x.Bit(80)
+                || x.Bits(84, 87) != RegisterConsts.PredicateTrueIndex || x.Bits(87, 91) != 0)
+            {
+                throw AFail(context, $"PLOP3.SIGN with fields 16..23 = 0x{x.Bits(16, 24):x}, 40..63 = 0x{x.Bits(40, 64):x}, 80 = {(x.Bit(80) ? 1 : 0)}, pd1 = {x.Bits(84, 87)}, 87..90 = 0x{x.Bits(87, 91):x}");
+            }
+
+            int pd0 = x.Bits(81, 84);
+
+            if (pd0 == RegisterConsts.PredicateTrueIndex)
+            {
+                return;
+            }
+
+            (ASrc ra, ASrc rb, ASrc rc) = AAluSrcs(context, x, neg: false, abs: false);
+
+            Operand a = context.ICompareLess(AGet(context, ra), Const(0));
+            Operand b = context.ICompareLess(AGet(context, rb), Const(0));
+            Operand c = context.ICompareLess(AGet(context, rc), Const(0));
+
+            ASetPred(context, pd0, APredLut(context, a, b, c, x.Bits(72, 80)));
         }
 
         // A three-input boolean function by its truth table (bit (a << 2 | b << 1 | c) ... as LOP3: a = 0xf0, b = 0xcc, c = 0xaa)

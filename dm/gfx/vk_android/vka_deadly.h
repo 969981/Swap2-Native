@@ -71,6 +71,13 @@ static inline int vkdl_noted(const vkdl_rec *n, int count, vkdl_rec r) { for (in
 static inline int vkdl_note_add(vkdl_rec *n, int count, int cap, vkdl_rec r) { if ((r.pre || r.fs) && count < cap && !vkdl_noted(n, count, r)) n[count++] = r; return count; }
 static inline int vkdl_note_drop(vkdl_rec *n, int count, vkdl_rec r) { for (int i = 0; i < count; i++) if (n[i].pre == r.pre && n[i].fs == r.fs) { n[i] = n[--count]; break; } return count; }
 
+// A SIGABRT on another thread than the build's (vka_pso.c deadly_note) is code that chose to stop, not the driver's compiler (CheckJNI in MediaTek's boost framework,
+// 2026-12-07), so the first one only notes the build, as a kill from outside does. The stop can still be the build's doing: a game whose frame waits for the pipeline
+// ends itself by its own watchdog (Star Fox on PanVK, GitHub issue #16: agl's NDSR network compiled for over 60 s, "System vgame_out appears dead", an nn::diag abort),
+// and a note alone would make it again, and die again, at every run. So a build already noted (made again in this run after a first kill or abort) is listed at the
+// second, as a kill's is. notes: the notes of this run (read back at its start, and added since). 1: note the build, 0: list it
+static inline int vkdl_abort_notes(const vkdl_rec *notes, int count, vkdl_rec r) { return !vkdl_noted(notes, count, r); }
+
 // The list's stamp: the shader library's id, the driver (vendor, device, version and pipeline cache UUID: a driver update changes them) and the host build (its commit,
 // DM_BUILD_COMMIT): a list made under another is dropped, so an update of any of them gives its pipelines another try
 static inline uint64_t vkdl_mix(uint64_t h, const void *p, size_t n) { const uint8_t *b = p; for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull; return h; }

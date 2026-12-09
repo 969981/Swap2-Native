@@ -31,6 +31,9 @@ int vka_ndsr_pack_of(int vkformat);
 // has stage_writes bind it through an R32_UINT view (vka_tex.c id_view: the pair learned, the image remade with storage use through it). rt is left as it was when the
 // result is VK_NULL_HANDLE. cb: the replay's command buffer (the bound textures' images and sizes)
 VkPipeline vka_ndsr_pipeline(const vka_dstate *d, vka_shader *cs, const vka_layout *lay, const vka_res *r, int n, vka_imgrt *rt, VkCommandBuffer cb);
+// 1 when cs is agl's NDSR network (vka_ndsr_match) and DM_VK_NDSR, as it is now, replaces it (fsr, bilinear, nearest, gsr2, npu): its dispatches then bind this file's
+// pipeline, so the prewarm need not make the network's own (vka_pso.c)
+int vka_ndsr_replaced(vka_shader *cs);
 void vka_ndsr_after(VkCommandBuffer cb);   // vka_dispatch, after a dispatch is recorded: DM_VK_NDSR_DUMP's copy of the network's output
 // The render targets the replay sets (vka_exec.c OP_SET_RT, before the pass opens): the temporal path (DM_VK_NDSR=gsr2) and DM_VK_NDSR_CAM_LOG take the scene's depth from
 // the last D32F depth target of the network input's size this frame. Records only while one of them is on (a test and a return otherwise)

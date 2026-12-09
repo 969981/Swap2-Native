@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The in-app updater (Updater.java): the update dialog, its download and install, Settings > About > Check for updates -->
+<resources>
+    <string name="s2_update_title">アップデートがあります</string>
+    <string name="s2_update_body">Swap2-Native %1$s が利用できます（このアプリ: %2$s）。ダウンロード: %3$s。</string>
+    <string name="s2_update_now">アップデート</string>
+    <string name="s2_update_later">あとで</string>
+    <string name="s2_update_downloading">%s をダウンロード中</string>
+    <string name="s2_update_progress">%1$s / %2$s</string>
+    <string name="s2_update_failed">アップデートはインストールされませんでした</string>
+    <string name="s2_update_allow_title">インストールの許可</string>
+    <string name="s2_update_allow_body">アップデートをインストールするには、このアプリからのインストールを許可してから戻ってください。</string>
+    <string name="s2_update_open_settings">設定を開く</string>
+    <string name="s2_update_denied">このアプリからのインストールが許可されていないため、アップデートはインストールされませんでした。</string>
+    <string name="s2_update_check">アップデートを確認</string>
+    <string name="s2_update_check_note">バージョン %s。新しいバージョンは GitHub から届きます。アプリの起動時にも確認します。</string>
+    <string name="s2_update_checking">アップデートを確認しています…</string>
+    <string name="s2_update_none">最新のバージョンです（%s）。</string>
+    <string name="s2_update_check_failed">アップデートを確認できませんでした: %s</string>
+    <string name="s2_update_release_only">アップデートを確認するのはリリース版のアプリだけです。</string>
+</resources>

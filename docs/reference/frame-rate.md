@@ -407,6 +407,13 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Fix:** genlock (`DM_VK_GENLOCK`, default 1, live; 0 = the nominal period): a period within 1 % of a whole number k of refreshes becomes exactly k refreshes, in both places. `mtl_present_period_fit` (`dm/gfx/vk_android/vka_present.c`; a weak identity in `hle_nvn.c`, so the Metal layer keeps its display link's pacing) fits the game's present period, and the present thread fits the period it holds each image for. Fitting only one of them would make the game produce at another rate than the chain takes frames, and the chain would restart from "now". A frame-counted game runs 0.4 % faster in wall time at 60.23 Hz, as it would on a panel of that rate. The log says `[vk] genlock: present period 33.333 ms -> 33.206 ms, 2 refreshes of 60.23 Hz` when it engages or changes (the first 8 changes, then powers of two).
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md), from Lichii frizti-v3 (`d73c4567`, `ed766e27`: 296-300 of 300 frames at exactly 4 refreshes of a 119.98 Hz panel at 30 fps) and this tree's refresh readings ([The Android window's frame rate held through interval switches](#the-android-windows-frame-rate-held-through-interval-switches)). Not yet measured: the predicted drops in a 30 fps game such as [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) (`dm_perf_present` intervals), and the deltas of `actualPresentTime` against the driver's refresh period. Phase (a late frame moves the chain's phase for good) is a separate item, open.
 
+### An Android acquire sync can pick up a submission after its present
+
+- **Symptom:** a window acquire sync can wait for a submission made after the image's present, so the game waits longer at the acquire than the frame it shows needs.
+- **Cause:** `nvnQueuePresentTexture` (`dm/gfx/nvn/hle_nvn.c`) read `mtl_last_fence()`, the last fence reserved by anyone, after queuing the present. Presents are not under the submit lock (`g_sub_mu`): another thread could reserve a fence for its submission between the two, and the acquire of that image then waited for it.
+- **Fix:** `mtl_present_fenced` (`dm/gfx/vk_android/vka_worker.c`) returns the fence with the ticket. With the replay worker it is the fence of the latest submission in its queue when the present enters it, read under the same lock (`push`); inline, the fence the present itself records (`vka_present_fill`, the last submission handed to the Vulkan queue). From Banana Native 62691c0d (MIT; found by code review there).
+- **Found on:** Banana Native's code review of its Android path (PR #642). No symptom measured here.
+
 ## CPU cost and pacing
 
 ### Arena buffer ownership on allocation
@@ -540,9 +547,24 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Open:** Mario Tennis Fever needs the floor after its 30 fps cap goes off (upstream's profile recommends Keep GPU clock up for it); here it needs the launcher setting, or `DM_VK_ADPF_SPAN_ANY=1` in `env.txt`, on a host-DCVS phone with Turnip. Whether the queue hint is also "highest" only on a host-DCVS kernel.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) on the POCO F7 Ultra (2026-11-28); upstream on Xenoblade Chronicles X and Ocarina of Time on a REDMAGIC Astra (2026-11-26).
 
+### An automatic GPU clock floor that held the highest clock longer after every boost (Android)
+
+- **Symptom:** (Android, `DM_VK_GPU_FLOOR_AUTO=1`) after each heavy burst the GPU stays at the highest clock longer than the last time, from 300 frames up to 4,800 (80 s at 60 fps), though the frames are back under the period.
+- **Cause:** `floor_auto` (`dm/gfx/vk_android/vka_dev.c`) took its step down again on every calm frame already at 0, which wrote `lowered_f` every frame. A drop then never counted as held (more than 600 frames), so the backoff never went back to 300, and the next boost came within 60 frames of the last "drop" and counted as a failed one: the hold doubled each time. The stepped floor of the queue hint had the same pattern at 0.
+- **Fix:** a step down only from above 0 (`cur > 0`). A drop taken back within 60 frames still backs off as before. From peanuts-native 6300433a (MIT; the same code there).
+- **Check:** `dm/tools/tests/test_vk_floor_latch.py` compiles the floor's block of `vka_dev.c` and drives it through calm stretches and bursts: each hold under 120 frames (host DCVS) and back at 0 within 600 frames (stepped); a failed drop still holds 250 frames or more. The old code fails it.
+- **Found on:** peanuts-native's AYN Thor (Adreno 740, host DCVS, Turnip). Only reached with `DM_VK_GPU_FLOOR_AUTO=1` here.
+
 ### Shin'en engine runs at half speed under a 30 fps cap
 
 - **Symptom:** setting `DM_FPS_TARGET=30` (upstream also `DM_FPS_LIMIT=30`, a host frame limiter this fork does not have) slows Fast Fusion to roughly half speed (~0.5×) instead of pacing at full game speed.
 - **Cause:** Shin'en's engine steps by a fixed `1/60 s` on each loop instead of measuring elapsed frame time, so capping the loop to 30 iterations per second halves game speed.
 - **Fix:** `dm/host/hle_fpslock.c` finds `CGameEngine::SetFrameSkip`, `isFrameSkipped`, the timer, and `eFrameskipType` values by name in the scripts' binding tables (no fixed addresses), writes `odd` at a 30 fps cap (60 steps, every second frame drawn) and `cpuGpu` below 30 fps, and restores the game's own frameskip type without a cap; logs `main: Shin'en frame skip: …`.
 - **Found on:** Fast Fusion (040041E0212AE000; no profile in this repository), upstream (Banana Native v0.3.50, eeae863e) on the Android app on the Odin 3 (system driver and Turnip v32): 0.97–1.03× speed at 30 fps. Ported here 2026-11-22, not run here.
+
+### An sRGB window snapshot darkens the generated frames
+
+- **Symptom:** with frame generation on, the generated frames of a game whose window texture is sRGB come out darker than the frames the game draws.
+- **Cause:** frame generation fed its chain with a Vulkan blit, which decodes an sRGB source to linear values; the present samples the same encoded bytes through an UNORM view, so only the generated frames lost their encoding.
+- **Fix:** `vka_framegen.c` copies the encoded bytes into the chain's input when the window is RGBA8 and not scaled, otherwise first into an image of the format's UNORM twin (kept per frame slot, `fg_image`), which the blit then scales and swizzles. From Banana Native #836 (MIT).
+- **Found on:** upstream Banana Native's sRGB RGBA8 and BGRA8 Vulkan fixtures (red 64 from the old blit where the frame has 137); applies to every game with an sRGB window.

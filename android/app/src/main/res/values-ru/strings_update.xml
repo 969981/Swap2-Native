@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The in-app updater (Updater.java): the update dialog, its download and install, Settings > About > Check for updates -->
+<resources>
+    <string name="s2_update_title">Доступно обновление</string>
+    <string name="s2_update_body">Доступна версия Swap2-Native %1$s (это приложение: %2$s). Загрузка: %3$s.</string>
+    <string name="s2_update_now">Обновить</string>
+    <string name="s2_update_later">Позже</string>
+    <string name="s2_update_downloading">Загрузка %s</string>
+    <string name="s2_update_progress">%1$s из %2$s</string>
+    <string name="s2_update_failed">Обновление не установлено</string>
+    <string name="s2_update_allow_title">Разрешить установку</string>
+    <string name="s2_update_allow_body">Чтобы установить обновление, разрешите установку из этого приложения и вернитесь.</string>
+    <string name="s2_update_open_settings">Открыть настройки</string>
+    <string name="s2_update_denied">Установка из этого приложения не разрешена, поэтому обновление не установлено.</string>
+    <string name="s2_update_check">Проверить обновления</string>
+    <string name="s2_update_check_note">Версия %s. Новые версии приходят с GitHub; приложение также проверяет при запуске.</string>
+    <string name="s2_update_checking">Проверка обновлений…</string>
+    <string name="s2_update_none">У вас последняя версия (%s).</string>
+    <string name="s2_update_check_failed">Не удалось проверить обновления: %s</string>
+    <string name="s2_update_release_only">Обновления проверяет только релизная версия приложения.</string>
+</resources>

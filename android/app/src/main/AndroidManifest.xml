@@ -2,8 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- All files access: the host opens the game folder and the pack folder by their /storage paths (POSIX open, not the Storage Access Framework) -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
-    <!-- Internet: only the launcher's driver download (DriverFetch), on the user's tap -->
+    <!-- Internet: the launcher's driver download (DriverFetch), on the user's tap, and the release app's update check (Updater) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The in-app updater installs a newer release's APK through PackageInstaller (Updater); Android asks the player to allow it and to confirm -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Foreground service in the game's process while a game runs (GameKeepAlive): a suspended game in the background is not the first one Android's low memory
          killer ends. The notification permission only shows its notification; the service runs without it -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

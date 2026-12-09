@@ -12,7 +12,7 @@
 # Writes, under the build folder (<dump folder>/<title ID>_build unless --work-dir names another):
 #   extract/v<version>/ExeFS/   the newest version's code modules (APFS clones, or copies on another volume)
 #   extract/v<version>/RomFS.img   its RomFS as one image (dm/tools/romfs_image.py: the host's DM_ROMFS, the IPA's romfs.img)
-#   aoc/<index>.img   each DLC's RomFS (index = DLC title ID − base title ID − 0x1000), the host's DM_AOC_DIR
+#   aoc/<index>.img   each DLC's RomFS (index = DLC title ID − base title ID − 0x1000, without the platform byte: dlc_index), the host's DM_AOC_DIR
 # A dump has no control data, so there is no control.nacp or icon.jpg beside them, as there is after nx_extract.
 # A NUP file (one file holding base, updates and add-ons, android/NUP.md) stands for such a folder: its base, update/<version> and addon/<title ID> packages are
 # read in place (dm/tools/nup.py through romfs.py) as base/, updates/<version>/ and dlc/<title ID>/<n>/ are, and the build folder goes beside it.
@@ -22,6 +22,18 @@ import argparse, filecmp, os, shutil, struct, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'dm/tools'))
 import nup, romfs, romfs_image
+
+
+TITLE_NUMBER = 0x00FF_FFFF_FFFF_FFFF   # a title ID without its platform byte (01 Switch, 04 Switch 2)
+
+def dlc_index(tid, app):
+    """An add-on's index (its DM_AOC_DIR name) for the game whose program ID is app: related without the platform byte (a Switch 2 Edition's add-on keeps the
+    application's 01..., its program 1 is 04...) and to the application, the program index (app's low byte) left out (Banana Native #831, MIT)"""
+    return (tid & TITLE_NUMBER) - (app & TITLE_NUMBER & ~0xFF) - 0x1000
+
+
+def dlc_tid(app, index):   # the add-on's title ID in the game's own range, as scan() keys it
+    return (app & ~0xFF) + 0x1000 + index
 
 
 class Error(Exception): pass
@@ -146,9 +158,9 @@ def nup_scan(path):
     dlc = {}
     for p in n.packages:
         if p.kind != nup.ADDON: continue
-        if not 0 < p.title_id - app - 0x1000 <= 2000: raise Error(f'{path}: add-on {p.title_id:016X} is not a DLC of {app:016X}')
+        if not 0 < (index := dlc_index(p.title_id, app)) <= 2000: raise Error(f'{path}: add-on {p.title_id:016X} is not a DLC of {app:016X}')
         if p.romfs == nup.NONE: raise Error(f'{path}: add-on {p.title_id:016X} has no RomFS')
-        dlc[p.title_id] = pkg(p, '/romfs')
+        dlc[dlc_tid(app, index)] = pkg(p, '/romfs')   # named in the game's range: a NACP-less Switch 2 package may carry the Switch 1 game's add-on
     return app, vers, dlc
 
 
@@ -171,6 +183,19 @@ def version_part(dump, vers, ver, part):
     return version_dir(dump, vers, 0) / part
 
 
+def selected_program(dump, app, vers, ver):
+    """Resolve the selected version before loading a profile, preserving DLC ownership."""
+    src = version_dir(dump, vers, ver)
+    exe = version_part(dump, vers, ver, 'exefs')
+    rom = version_part(dump, vers, ver, 'romfs')
+    pid = program_id(exe / 'main.npdm')
+    if pid != app:
+        own_rom = src / 'romfs'
+        if app >> 56 != 1 or pid != app + (3 << 56) or exe != src / 'exefs' or rom != own_rom or not own_rom.is_dir() or not any(own_rom.iterdir()):
+            raise Error(f'{src}: program ID {pid:016X} does not match {app:016X} or a complete Switch 2 update')
+    return pid, exe, rom
+
+
 def scan(dump):
     """What a dump folder (or a NUP file) holds: (title ID, {update version: its folder}, {DLC title ID: its RomFS folder})"""
     if nup.is_nup(dump): return nup_scan(dump)
@@ -182,10 +207,10 @@ def scan(dump):
     for d in sorted(p for p in (dump / 'dlc').iterdir() if p.is_dir()) if (dump / 'dlc').is_dir() else []:
         try: tid = int(d.name, 16)
         except ValueError: raise Error(f'{d}: not a DLC title ID') from None
-        if not 0 < tid - app - 0x1000 <= 2000: raise Error(f'{d}: {tid:016X} is not a DLC of {app:016X}')
+        if not 0 < (index := dlc_index(tid, app)) <= 2000: raise Error(f'{d}: {tid:016X} is not a DLC of {app:016X}')
         roms = sorted(r for r in (romfs_of(n) for n in d.iterdir() if n.is_dir()) if r is not None) or ([r] if (r := romfs_of(d)) is not None else [])
         if len(roms) != 1: raise Error(f'{d}: expected one <n>/romfs folder, found {len(roms)}')
-        dlc[tid] = roms[0]
+        dlc[dlc_tid(app, index)] = roms[0]
     return app, vers, dlc
 
 
@@ -198,7 +223,7 @@ def pack_version(src, app, out, say=print):   # one version's folder (base/ or u
 
 
 def pack_dlc(app, dlc, aoc, say=print):   # {DLC title ID: its RomFS folder} → aoc/<index>.img; images of DLC no longer in the folder go
-    want = {f'{tid - app - 0x1000}.img': roms for tid, roms in dlc.items()}
+    want = {f'{dlc_index(tid, app)}.img': roms for tid, roms in dlc.items()}
     if aoc.is_dir():
         for f in aoc.iterdir():
             if f.name.removesuffix('.inputs.json') not in want: f.unlink()
@@ -217,11 +242,12 @@ def main():
         ver = a.version if a.version is not None else max(vers, default=0)
         if ver and ver not in vers: raise Error(f'no updates/{ver} (have: {", ".join(map(str, sorted(vers))) or "none"})')
         src = version_dir(dump, vers, ver)
-        work = (a.work_dir or (dump.parent if nup.is_nup(dump) else dump) / f'{app:016X}_build').resolve()
+        pid, _, _ = selected_program(dump, app, vers, ver)
+        work = (a.work_dir or (dump.parent if nup.is_nup(dump) else dump) / f'{pid:016X}_build').resolve()
         out = work / 'extract' / f'v{ver}'
-        print(f'{app:016X} version {ver}: {src}', flush=True)
+        print(f'{pid:016X} version {ver}: {src}', flush=True)
         say = lambda s: print(s, flush=True)
-        pack_version(src, app, out, say)
+        pack_version(src, pid, out, say)
         pack_dlc(app, dlc, work / 'aoc', say)
     except Error as e: sys.exit(f'[RED] {e}')
     print(f'done: {out}' + (f', {len(dlc)} DLC in {work / "aoc"}' if dlc else ''))

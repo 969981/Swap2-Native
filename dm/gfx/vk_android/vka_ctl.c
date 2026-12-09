@@ -226,6 +226,8 @@ static void *memory_census_main(void *arg) {
              census_value(roll, "AnonHugePages:") / 1024.0, census_value(roll, "Swap:") / 1024.0, census_value(mem, "MemTotal:") / 1024.0, census_value(mem, "MemFree:") / 1024.0,
              census_value(mem, "Cached:") / 1024.0, census_value(mem, "SwapFree:") / 1024.0, census_value(mem, "SwapTotal:") / 1024.0);
         char detail[700]; vka_imem_stats(detail, sizeof detail); VLOG("memory census allocator: %s", detail);
+        static uint64_t img_listed; if (bytes < img_listed) img_listed = bytes;   // (the images' bytes when they were last listed)
+        if (bytes >= img_listed + (128ull << 20)) { char top[1600]; vka_tex_top_stats(top, sizeof top); if (top[0]) VLOG("memory census images: %s", top); img_listed = bytes; }
     }
     return NULL;
 }

@@ -111,9 +111,35 @@ static inline uint64_t vktl_min_idle(double psi_some10, uint64_t idle) { return 
 // counts. Ocarina of Time walked through Hyrule Field on a POCO F7 Ultra (16 GiB, 891.14, 5.8 GiB of the game swapped): 33,864 images evicted in 190 s, 31,853 of them
 // made again, 2 million major faults, 4-6 fps (docs/reference/memory.md "Image cache eviction that feeds the pressure it answers"). While it lasts the idle age is at
 // least VKTL_FUTILE_IDLE whatever the pressure: what the scene uses stays, what it left still goes
-static inline uint64_t vktl_min_idle_futile(double psi_some10, uint64_t idle, int futile) {
-    uint64_t a = vktl_min_idle(psi_some10, idle);
+// RAM short (vktl_ram_short: MemAvailable under the reserve, or the heap past its budget) counts as pressure past the shrink mark too: where PSI cannot be read its
+// stand-in, the major faults, may stay low while the system has almost nothing left (Ocarina of Time on a Mali-G720 with 11 GiB: 4.5-7.2 % against the 15 % mark,
+// 0.4-0.5 GiB available, the images at 2-4 GiB under a 1280 MiB limit, and nothing evicted for minutes; issues #15, #17). ram_short 0 = as before
+static inline uint64_t vktl_min_idle_futile(double psi_some10, uint64_t idle, int futile, int ram_short) {
+    uint64_t a = ram_short ? VKTL_KEEP_FRAMES : vktl_min_idle(psi_some10, idle);
     return futile && a < VKTL_FUTILE_IDLE ? VKTL_FUTILE_IDLE : a;
+}
+// The idle age in time as well as in frames: an image unused for VKTL_IDLE_MS may go even before VKTL_IDLE_FRAMES frames have passed (never before VKTL_KEEP_FRAMES).
+// At the frame rates of a load or a swap stall (0.1-1 fps) 60 frames are one to ten minutes, and what the previous scene left stayed that long (issue #15: the cache
+// never evicted during a load). A ring of the last VKTL_CLOCK frames' times (vktl_clock_put once a frame) gives the newest frame that had begun VKTL_IDLE_MS ago; an
+// image last used at or before it has been idle that long. At 60 fps the ring spans about 4 s, less than VKTL_IDLE_MS, and the frame age alone applies, as before.
+// Not while eviction is futile (vktl_churn_futile): the scene still uses what comes back
+enum { VKTL_CLOCK = 256, VKTL_IDLE_MS = 10000 };
+typedef struct { uint64_t frame[VKTL_CLOCK], ns[VKTL_CLOCK]; uint32_t n, next; } vktl_clock;
+static inline void vktl_clock_put(vktl_clock *c, uint64_t frame, uint64_t ns) {
+    if (c->n && c->frame[(c->next + VKTL_CLOCK - 1) % VKTL_CLOCK] >= frame) return;   // (once a frame)
+    c->frame[c->next] = frame; c->ns[c->next] = ns; c->next = (c->next + 1) % VKTL_CLOCK; if (c->n < VKTL_CLOCK) c->n++;
+}
+// The newest recorded frame that began at or before ns_cut; 0 = none recorded that early
+static inline uint64_t vktl_clock_frame_at(const vktl_clock *c, uint64_t ns_cut) {
+    for (uint32_t k = 1; k <= c->n; k++) { uint32_t i = (c->next + VKTL_CLOCK - k) % VKTL_CLOCK; if (c->ns[i] <= ns_cut) return c->frame[i]; }
+    return 0;
+}
+// min_age bounded by the age of an image last used before frame_then (vktl_clock_frame_at(now - idle): a use during that frame may be later than the cut), at least
+// VKTL_KEEP_FRAMES; frame_then 0 or futile: min_age unchanged
+static inline uint64_t vktl_min_idle_time(uint64_t min_age, uint64_t cur_frame, uint64_t frame_then, int futile) {
+    if (futile || !frame_then || cur_frame <= frame_then) return min_age;
+    uint64_t a = cur_frame - frame_then + 1; if (a < VKTL_KEEP_FRAMES) a = VKTL_KEEP_FRAMES;
+    return a < min_age ? a : min_age;
 }
 typedef struct { uint64_t win0, hold_until, futile_until; uint32_t ev, ev_prev, re, re_prev; uint64_t n_ev, n_re, n_holds, n_futile; } vktl_churn;   // n_*: cumulative
 static inline int vktl_churn_futile(const vktl_churn *c, uint64_t frame) { return frame < c->futile_until; }

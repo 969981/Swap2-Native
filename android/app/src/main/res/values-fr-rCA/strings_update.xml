@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The in-app updater (Updater.java): the update dialog, its download and install, Settings > About > Check for updates -->
+<resources>
+    <string name="s2_update_title">Mise à jour disponible</string>
+    <string name="s2_update_body">Swap2-Native %1$s est disponible (cette application : %2$s). Téléchargement : %3$s.</string>
+    <string name="s2_update_now">Mettre à jour</string>
+    <string name="s2_update_later">Plus tard</string>
+    <string name="s2_update_downloading">Téléchargement de %s</string>
+    <string name="s2_update_progress">%1$s sur %2$s</string>
+    <string name="s2_update_failed">Mise à jour non installée</string>
+    <string name="s2_update_allow_title">Autoriser les installations</string>
+    <string name="s2_update_allow_body">Pour installer la mise à jour, autorisez les installations depuis cette application, puis revenez.</string>
+    <string name="s2_update_open_settings">Ouvrir les paramètres</string>
+    <string name="s2_update_denied">Les installations depuis cette application ne sont pas autorisées : la mise à jour n\'a pas été installée.</string>
+    <string name="s2_update_check">Rechercher des mises à jour</string>
+    <string name="s2_update_check_note">Version %s. Les nouvelles versions viennent de GitHub ; l\'application vérifie aussi au démarrage.</string>
+    <string name="s2_update_checking">Recherche de mises à jour…</string>
+    <string name="s2_update_none">Vous avez la dernière version (%s).</string>
+    <string name="s2_update_check_failed">Impossible de rechercher des mises à jour : %s</string>
+    <string name="s2_update_release_only">Seule l\'application de publication recherche des mises à jour.</string>
+</resources>

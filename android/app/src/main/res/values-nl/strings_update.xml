@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The in-app updater (Updater.java): the update dialog, its download and install, Settings > About > Check for updates -->
+<resources>
+    <string name="s2_update_title">Update beschikbaar</string>
+    <string name="s2_update_body">Swap2-Native %1$s is beschikbaar (deze app: %2$s). Download: %3$s.</string>
+    <string name="s2_update_now">Bijwerken</string>
+    <string name="s2_update_later">Later</string>
+    <string name="s2_update_downloading">%s downloaden</string>
+    <string name="s2_update_progress">%1$s van %2$s</string>
+    <string name="s2_update_failed">Update niet geïnstalleerd</string>
+    <string name="s2_update_allow_title">Installaties toestaan</string>
+    <string name="s2_update_allow_body">Sta installaties vanuit deze app toe om de update te installeren en kom dan terug.</string>
+    <string name="s2_update_open_settings">Instellingen openen</string>
+    <string name="s2_update_denied">Installaties vanuit deze app zijn niet toegestaan, dus de update is niet geïnstalleerd.</string>
+    <string name="s2_update_check">Zoeken naar updates</string>
+    <string name="s2_update_check_note">Versie %s. Nieuwe versies komen van GitHub; de app zoekt ook bij het starten.</string>
+    <string name="s2_update_checking">Zoeken naar updates…</string>
+    <string name="s2_update_none">Je hebt de nieuwste versie (%s).</string>
+    <string name="s2_update_check_failed">Kon niet zoeken naar updates: %s</string>
+    <string name="s2_update_release_only">Alleen de release-app zoekt naar updates.</string>
+</resources>
