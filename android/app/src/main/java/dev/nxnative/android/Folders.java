@@ -121,7 +121,7 @@ final class Folders {
 
         String pack = pickedPack(a, g.titleId);
         String lp = PackCheck.libraryProblem(a, new File(g.packDir), g.titleId);
-        String packState = "\n" + (lp == null ? a.getString(R.string.s2l_folders_library_present, BuildConfig.NX_DMSH_VK_CHAIN) : lp);
+        String packState = "\n" + (lp == null ? a.getString(R.string.s2l_folders_library_present, ShaderVersions.current(a)) : lp);
         File save = save(a, g);
         String saveKey = "save_" + g.titleId;
 
@@ -211,7 +211,7 @@ final class Folders {
         pickedPack(a, p.titleId, dir.getPath());
         setPack(a, p.titleId, dir);
         String lp = PackCheck.libraryProblem(a, dir, p.titleId);
-        new AlertDialog.Builder(a).setTitle(R.string.s2l_folders_pack_set).setMessage(dir + "\n\n" + (lp == null ? a.getString(R.string.s2l_folders_pack_ready, BuildConfig.NX_DMSH_VK_CHAIN) : lp))
+        new AlertDialog.Builder(a).setTitle(R.string.s2l_folders_pack_set).setMessage(dir + "\n\n" + (lp == null ? a.getString(R.string.s2l_folders_pack_ready, ShaderVersions.current(a)) : lp))
                 .setPositiveButton(android.R.string.ok, (x, w) -> { if (g != null) dialog(a, g); }).show();
     }
 

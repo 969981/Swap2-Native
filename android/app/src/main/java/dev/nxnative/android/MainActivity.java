@@ -1913,7 +1913,7 @@ public final class MainActivity extends Activity {
         Ondevice.advancedRows(this, g, adv, () -> d[0].dismiss());
         Ui.add(box, adv, 8);
         TextView info = Ui.small(this, getString(R.string.s2l_manage_facts, g.titleId, g.gameDir + (Nup.isNup(new File(g.gameDir)) ? " (.nup)" : ""), g.packDir,
-                lp == null ? getString(R.string.s2l_shaders_present, BuildConfig.NX_DMSH_VK_CHAIN) + (ShaderZip.imported(new File(g.packDir)) ? getString(R.string.s2_shaders_facts_imported) : "") : lp,
+                lp == null ? getString(R.string.s2l_shaders_present, ShaderVersions.current(this)) + (ShaderZip.imported(new File(g.packDir)) ? getString(R.string.s2_shaders_facts_imported) : "") : lp,
                 save != null ? save.getPath() : getString(R.string.s2l_not_set)));
         info.setTextIsSelectable(true);
         info.setTextSize(12);

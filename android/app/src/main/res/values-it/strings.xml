@@ -456,13 +456,14 @@
     <string name="s2_shaders_exported_prewarm">Con l\'elenco di %1$,d pipeline di questo telefono: l\'altro telefono le crea in background dal primo avvio, così la prima visita di ogni area non si blocca.</string>
     <string name="s2_shaders_imported_prewarm">Con l\'elenco di %1$,d pipeline dell\'altro telefono: il gioco le crea in background dal prossimo avvio, così la prima visita di ogni area non si blocca.</string>
     <string name="s2_shaders_imported_prewarm_failed">L\'elenco di pipeline dell\'altro telefono non è stato salvato (%1$s): il gioco funziona e compila le sue pipeline alle prime visite come prima.</string>
-    <string name="s2_shaders_exported_older">Questi shader sono della versione %1$s: solo un\'app con quella versione degli shader può importarli.</string>
     <string name="s2_shaders_import_from">Importa gli shader di %1$s da…</string>
     <string name="s2_shaders_pick_file">Scegli un file .zip…</string>
     <string name="s2_shaders_none_found">Nessuno .zip di shader di questo gioco in Switch2/Shaders o Download.</string>
     <string name="s2_shaders_imported_title">Shader importati</string>
     <string name="s2_shaders_imported_ready">%1$,d shader (versione %2$s) sono nel pacchetto: pronto per giocare. Su questo telefono non viene tradotto nulla.</string>
     <string name="s2_shaders_imported_prepare">%1$,d shader (versione %2$s) sono al loro posto. Prepara ora riscrive solo il codice del gioco dal tuo dump (pochi minuti): nessuno shader viene tradotto.</string>
+    <string name="s2_shaders_imported_older">%1$,d shader per l\'app %2$s sono al loro posto: il gioco funziona già con questi. Prepara li aggiorna alla versione di questa app: %3$,d shader su %4$,d da tradurre, quelli cambiati.</string>
+    <string name="s2_shaders_app_or_later">%1$s o successiva</string>
     <string name="s2_shaders_imported_resume">Riprendi la preparazione: salta i passaggi degli shader e completa il pacchetto.</string>
     <string name="s2_shaders_prepare_now">Prepara ora</string>
     <string name="s2_shaders_state_imported">Presenti (%1$s), importati</string>

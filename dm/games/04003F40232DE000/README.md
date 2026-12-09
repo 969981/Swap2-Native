@@ -60,6 +60,7 @@ Run headless: `DM_WINDOW` set to anything, `0` too, opens a window, and a covere
 
 ## Found on this game
 
+- [MUFU.F16 with its half select read as a half pair's swizzle](../../../docs/reference/shaders.md#mufuf16-with-its-half-select-read-as-a-half-pairs-swizzle): about 11,000 shaders were wrong on 0.2.4-beta (resolved in 0.2.4.1-beta; not checked on the phone).
 - [GameChat at boot](../../../docs/reference/services.md#gamechat-at-boot): boot aborts.
 - No Game language row in an app packed from a NUP or a dump: its NUP has no NACP. With `DM_LANG` it boots in German, Dutch and Simplified Chinese; Russian and Portuguese, which it lacks, show English.
 - [Whether the language selection is limited](../../../docs/reference/services.md#whether-the-language-selection-is-limited).

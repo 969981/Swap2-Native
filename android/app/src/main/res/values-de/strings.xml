@@ -452,13 +452,14 @@
     <string name="s2_shaders_exported_prewarm">Mit der Liste dieses Handys von %1$,d Pipelines: Das andere Handy erstellt sie ab seinem ersten Start im Hintergrund, sodass der erste Besuch jedes Gebiets nicht hängt.</string>
     <string name="s2_shaders_imported_prewarm">Mit der Liste des anderen Handys von %1$,d Pipelines: Das Spiel erstellt sie ab seinem nächsten Start im Hintergrund, sodass der erste Besuch jedes Gebiets nicht hängt.</string>
     <string name="s2_shaders_imported_prewarm_failed">Die Pipeline-Liste des anderen Handys wurde nicht gespeichert (%1$s): Das Spiel läuft und kompiliert seine Pipelines wie bisher bei den ersten Besuchen.</string>
-    <string name="s2_shaders_exported_older">Diese Shader haben Version %1$s: Nur eine App mit dieser Shader-Version kann sie importieren.</string>
     <string name="s2_shaders_import_from">Shader von %1$s importieren aus…</string>
     <string name="s2_shaders_pick_file">.zip-Datei auswählen…</string>
     <string name="s2_shaders_none_found">Keine Shader-.zip dieses Spiels in Switch2/Shaders oder Download.</string>
     <string name="s2_shaders_imported_title">Shader importiert</string>
     <string name="s2_shaders_imported_ready">%1$,d Shader (Version %2$s) sind im Paket: bereit zum Spielen. Auf diesem Handy wird nichts übersetzt.</string>
     <string name="s2_shaders_imported_prepare">%1$,d Shader (Version %2$s) sind vorhanden. „Jetzt vorbereiten“ schreibt nur noch den Spielcode aus deinem Dump um (wenige Minuten): Kein Shader wird übersetzt.</string>
+    <string name="s2_shaders_imported_older">%1$,d Shader für die App %2$s sind vorhanden: Das Spiel läuft jetzt schon damit. „Vorbereiten“ aktualisiert sie auf die Version dieser App: %3$,d von %4$,d Shadern sind zu übersetzen, die geänderten.</string>
+    <string name="s2_shaders_app_or_later">%1$s oder neuer</string>
     <string name="s2_shaders_imported_resume">Setze die Vorbereitung fort: Sie überspringt die Shader-Schritte und stellt das Paket fertig.</string>
     <string name="s2_shaders_prepare_now">Jetzt vorbereiten</string>
     <string name="s2_shaders_state_imported">Vorhanden (%1$s), importiert</string>

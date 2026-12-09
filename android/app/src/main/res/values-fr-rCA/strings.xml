@@ -456,13 +456,14 @@
     <string name="s2_shaders_exported_prewarm">Avec la liste de %1$,d pipelines de ce téléphone : l\'autre téléphone les crée en arrière-plan dès son premier lancement, pour que la première visite de chaque zone ne saccade pas.</string>
     <string name="s2_shaders_imported_prewarm">Avec la liste de %1$,d pipelines de l\'autre téléphone : le jeu les crée en arrière-plan dès son prochain lancement, pour que la première visite de chaque zone ne saccade pas.</string>
     <string name="s2_shaders_imported_prewarm_failed">La liste de pipelines de l\'autre téléphone n\'a pas été enregistrée (%1$s) : le jeu fonctionne et compile ses pipelines lors des premières visites, comme avant.</string>
-    <string name="s2_shaders_exported_older">Ces shaders sont de la version %1$s : seule une application de cette version de shaders peut les importer.</string>
     <string name="s2_shaders_import_from">Importer les shaders de %1$s depuis…</string>
     <string name="s2_shaders_pick_file">Choisir un fichier .zip…</string>
     <string name="s2_shaders_none_found">Aucun .zip de shaders de ce jeu dans Switch2/Shaders ou Download.</string>
     <string name="s2_shaders_imported_title">Shaders importés</string>
     <string name="s2_shaders_imported_ready">%1$,d shaders (version %2$s) sont dans le pack : prêt à jouer. Rien n\'est traduit sur ce téléphone.</string>
     <string name="s2_shaders_imported_prepare">%1$,d shaders (version %2$s) sont en place. Préparer ne fait plus que réécrire le code du jeu à partir de votre dump (quelques minutes) : aucun shader n\'est traduit.</string>
+    <string name="s2_shaders_imported_older">%1$,d shaders pour l\'application %2$s sont en place : le jeu fonctionne déjà avec eux. Préparer les met à jour vers la version de cette application : %3$,d shaders sur %4$,d à traduire, ceux qui ont changé.</string>
+    <string name="s2_shaders_app_or_later">%1$s ou plus récente</string>
     <string name="s2_shaders_imported_resume">Reprenez la préparation : elle saute les étapes des shaders et finalise le pack.</string>
     <string name="s2_shaders_prepare_now">Préparer maintenant</string>
     <string name="s2_shaders_state_imported">Présents (%1$s), importés</string>
