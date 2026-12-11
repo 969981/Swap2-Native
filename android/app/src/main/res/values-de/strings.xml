@@ -166,10 +166,14 @@
     </string-array>
     <string name="s2_overlay_compact">Kompaktes Leistungs-Overlay</string>
     <string name="s2_overlay_detail">Ausführliches Leistungs-Overlay</string>
-    <string name="s2_overlay_gesture">Ziehen zum Verschieben. Doppeltippen wechselt zwischen kompakt/ausführlich. Nicht verfügbare Sensoren zeigen --.</string>
+    <string name="s2_overlay_gesture">Ziehen zum Verschieben. Doppeltippen wechselt zwischen ausführlich/kompakt/nur FPS. Nicht verfügbare Sensoren zeigen --.</string>
     <string name="s2_overlay_sample_note">500-ms-Messungen · 48 s Verlauf</string>
     <string name="s2_overlay_scale">Overlay-Größe: %1$d%%</string>
     <string name="s2_overlay_opacity">Overlay-Deckkraft: %1$d%%</string>
+    <string name="s2_overlay_fps_only">Nur FPS</string>
+    <string name="s2_overlay_bg">Overlay-Hintergrund: %1$d%%</string>
+    <string name="s2_overlay_fps_color">Bildrate einfärben</string>
+    <string name="s2_overlay_fps_color_note">Grün, solange die Bildratenbegrenzung gehalten wird, gelb knapp darunter, rot deutlich darunter. Ohne Begrenzung keine Farbe.</string>
     <string name="s2_fsr_head">Hochskalierung</string>
     <string name="s2_fsr_on">FSR 1 (schärfer, wenn das Bild auf den Bildschirm hochskaliert wird)</string>
     <string name="s2_fsr_sharpness">Schärfe</string>

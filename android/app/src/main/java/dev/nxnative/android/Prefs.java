@@ -26,6 +26,17 @@ final class Prefs {
     /** One item of the overlay (Overlay.ITEMS); all on by default, shown only while the overlay is on */
     static boolean overlayItem(Context c, String key) { return of(c).getBoolean("overlay_" + key, !"tag".equals(key)); }   // the build name is off unless asked for (2026-11-08)
     static void overlayItem(Context c, String key, boolean on) { of(c).edit().putBoolean("overlay_" + key, on).commit(); }
+    /**
+     * The performance overlay's style (PerformanceOverlay): 0 compact (default), 1 detailed, 2 the frame rate alone. Kept as overlay_detail with overlay_fps_only over
+     * it, so an install from before the third style keeps its choice.
+     */
+    static int overlayStyle(Context c) { return of(c).getBoolean("overlay_fps_only", false) ? 2 : of(c).getBoolean("overlay_detail", false) ? 1 : 0; }
+    static void overlayStyle(Context c, int style) { of(c).edit().putBoolean("overlay_fps_only", style == 2).putBoolean("overlay_detail", style == 1).commit(); }
+    /** The overlay's panels' share of their alpha, 0 to 1 (1 by default): the text keeps its own (PerformanceOverlay.fill); overlay_opacity still fades the whole view */
+    static float overlayBackground(Context c) { float v = of(c).getFloat("overlay_bg", 1); return Float.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1; }
+    /** The overlay's frame rate in green / yellow / red against the frame rate cap in effect (off by default; PerformanceOverlay.fpsColor) */
+    static boolean overlayFpsColor(Context c) { return of(c).getBoolean("overlay_fps_color", false); }
+    static void overlayFpsColor(Context c, boolean on) { of(c).edit().putBoolean("overlay_fps_color", on).commit(); }
 
     /** The game's window size (Game resolution): DM_WINDOW_SIZE for the host (loader.c window_apply), 1080p (default), original, 720p or 540p. DM_WINDOW_SIZE in env.txt overrides it for a run.
      *  A game whose profile has graphics_scale rows gets the graphics scale and operation mode that give the size instead (Profile.resolutionEnv).

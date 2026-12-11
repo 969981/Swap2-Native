@@ -65,16 +65,23 @@ final class Overlay {
         master.setChecked(Prefs.overlay(c));
         box.addView(master);
         android.widget.RadioGroup modes = new android.widget.RadioGroup(c);
-        for (int i = 0; i < 2; i++) {
+        int style = Prefs.overlayStyle(c);
+        for (int i = 0; i < 3; i++) {   // the tag is the style (Prefs.overlayStyle)
             android.widget.RadioButton b = new android.widget.RadioButton(c);
             b.setId(android.view.View.generateViewId()); b.setTag(i);
-            b.setText(i == 0 ? R.string.s2_overlay_compact : R.string.s2_overlay_detail);
-            modes.addView(b); b.setChecked(Prefs.of(c).getBoolean("overlay_detail", false) == (i == 1));
+            b.setText(i == 0 ? R.string.s2_overlay_compact : i == 1 ? R.string.s2_overlay_detail : R.string.s2_overlay_fps_only);
+            modes.addView(b); b.setChecked(style == i);
         }
-        modes.setOnCheckedChangeListener((g, id) -> Prefs.of(c).edit().putBoolean("overlay_detail", (Integer) g.findViewById(id).getTag() == 1).commit());
+        modes.setOnCheckedChangeListener((g, id) -> Prefs.overlayStyle(c, (Integer) g.findViewById(id).getTag()));
         box.addView(modes);
         adjustment(c, box, "overlay_scale", R.string.s2_overlay_scale, 40, 150, 75);
         adjustment(c, box, "overlay_opacity", R.string.s2_overlay_opacity, 20, 100, 100);
+        adjustment(c, box, "overlay_bg", R.string.s2_overlay_bg, 0, 100, 100);
+        CheckBox color = new CheckBox(c);
+        color.setText(c.getString(R.string.s2_overlay_fps_color) + "\n" + c.getString(R.string.s2_overlay_fps_color_note));
+        color.setChecked(Prefs.overlayFpsColor(c));
+        color.setOnCheckedChangeListener((v, on) -> Prefs.overlayFpsColor(c, on));
+        box.addView(color);
         android.widget.TextView hint = new android.widget.TextView(c); hint.setText(R.string.s2_overlay_gesture); box.addView(hint);
         List<CheckBox> items = new ArrayList<>();
         int indent = Math.round(24 * c.getResources().getDisplayMetrics().density);
@@ -140,12 +147,14 @@ final class Overlay {
         float fps = Float.NaN, presented = Float.NaN, ms = Float.NaN, gpuMs = Float.NaN, soc = Float.NaN, battery = Float.NaN, headroom = Float.NaN;
         long rss = -1, total, available;
         int thermal = -1, batteryLevel = -1, gpuLoad = -1, gpuMHz = -1;
+        int target;   // the frame rate cap in effect, for the coloured frame rate (Prefs.overlayFpsColor); 0: none (the colour is off, or the game picks its own rate)
         String cpu = "--";
     }
 
     Sample sample() {
         Sample s = new Sample();
-        if (freshRate && Prefs.overlayItem(ctx, "fps")) { s.fps = rate[0]; s.presented = rate[1]; s.ms = rate[2]; }
+        if (freshRate && fpsOn()) { s.fps = rate[0]; s.presented = rate[1]; s.ms = rate[2]; }
+        if (Prefs.overlayFpsColor(ctx)) try { s.target = Math.max(0, Integer.parseInt(Native.fpsCapStatus().split(" ")[0])); } catch (RuntimeException e) { s.target = 0; }
         if (freshRate && Prefs.overlayItem(ctx, "gpu") && rate[5] >= 0) s.gpuMs = rate[5];
         if (Prefs.overlayItem(ctx, "gpu")) { s.gpuLoad = gpuLoad; s.gpuMHz = gpuMHz; }
         if (Prefs.overlayItem(ctx, "memory")) { s.rss = rss; s.total = memTotal; s.available = memAvail; }
@@ -158,6 +167,9 @@ final class Overlay {
         }
         return s;
     }
+
+    /** The frame rate is read for its item, and always for the frame-rate-only style, which shows nothing else */
+    private boolean fpsOn() { return Prefs.overlayItem(ctx, "fps") || Prefs.overlayStyle(ctx) == 2; }
 
     Overlay(Context c) { ctx = c; power = c.getSystemService(PowerManager.class); am = c.getSystemService(ActivityManager.class); }
 
@@ -332,7 +344,7 @@ final class Overlay {
     /** The text for the top-right view, or null when no item there is on */
     CharSequence tick() {
         ticks++;
-        boolean fps = Prefs.overlayItem(ctx, "fps"), dot = Prefs.overlayItem(ctx, "throttle"), gpu = Prefs.overlayItem(ctx, "gpu"),
+        boolean fps = fpsOn(), dot = Prefs.overlayItem(ctx, "throttle"), gpu = Prefs.overlayItem(ctx, "gpu"),
                 cpu = Prefs.overlayItem(ctx, "cpu"), bat = Prefs.overlayItem(ctx, "battery"), mem = Prefs.overlayItem(ctx, "memory");
         if (!fps && !dot && !gpu && !cpu && !bat && !mem) return null;
         if (mem || dot || cpu || bat || gpu) askMemory();

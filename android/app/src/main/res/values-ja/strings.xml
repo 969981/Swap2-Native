@@ -165,10 +165,14 @@
     </string-array>
     <string name="s2_overlay_compact">パフォーマンスオーバーレイ(簡易)</string>
     <string name="s2_overlay_detail">パフォーマンスオーバーレイ(詳細)</string>
-    <string name="s2_overlay_gesture">ドラッグで移動。ダブルタップで簡易/詳細を切り替え。使えないセンサーは -- と表示されます。</string>
+    <string name="s2_overlay_gesture">ドラッグで移動。ダブルタップで詳細/簡易/FPSのみを切り替え。使えないセンサーは -- と表示されます。</string>
     <string name="s2_overlay_sample_note">500 ms ごとに計測 · 48 秒の履歴</string>
     <string name="s2_overlay_scale">オーバーレイのサイズ: %1$d%%</string>
     <string name="s2_overlay_opacity">オーバーレイの不透明度: %1$d%%</string>
+    <string name="s2_overlay_fps_only">FPSのみ</string>
+    <string name="s2_overlay_bg">オーバーレイの背景: %1$d%%</string>
+    <string name="s2_overlay_fps_color">フレームレートを色分け</string>
+    <string name="s2_overlay_fps_color_note">上限を保てていれば緑、少し下回ると黄、大きく下回ると赤。上限なしでは色分けしません。</string>
     <string name="s2_fsr_head">アップスケーリング</string>
     <string name="s2_fsr_on">FSR 1(画面に合わせて拡大するときにくっきりさせます)</string>
     <string name="s2_fsr_sharpness">シャープネス</string>

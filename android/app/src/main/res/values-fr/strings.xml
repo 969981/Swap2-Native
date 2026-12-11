@@ -167,10 +167,14 @@
     </string-array>
     <string name="s2_overlay_compact">Superposition des performances compacte</string>
     <string name="s2_overlay_detail">Superposition des performances détaillée</string>
-    <string name="s2_overlay_gesture">Faites glisser pour déplacer. Touchez deux fois pour passer de compacte à détaillée. Les capteurs indisponibles affichent --.</string>
+    <string name="s2_overlay_gesture">Faites glisser pour déplacer. Touchez deux fois pour passer de détaillée à compacte puis à FPS seulement. Les capteurs indisponibles affichent --.</string>
     <string name="s2_overlay_sample_note">Mesures toutes les 500 ms · 48 s d\'historique</string>
     <string name="s2_overlay_scale">Taille de la superposition : %1$d %%</string>
     <string name="s2_overlay_opacity">Opacité de la superposition : %1$d %%</string>
+    <string name="s2_overlay_fps_only">FPS seulement</string>
+    <string name="s2_overlay_bg">Fond de la superposition : %1$d %%</string>
+    <string name="s2_overlay_fps_color">Colorer la fréquence d\'images</string>
+    <string name="s2_overlay_fps_color_note">Vert tant que la limite est tenue, jaune un peu en dessous, rouge bien en dessous. Sans limite, pas de couleur.</string>
     <string name="s2_fsr_head">Mise à l\'échelle</string>
     <string name="s2_fsr_on">FSR 1 (plus net quand l\'image est agrandie à la taille de l\'écran)</string>
     <string name="s2_fsr_sharpness">Netteté</string>

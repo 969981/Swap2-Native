@@ -165,10 +165,14 @@
     </string-array>
     <string name="s2_overlay_compact">精簡效能疊加層</string>
     <string name="s2_overlay_detail">詳細效能疊加層</string>
-    <string name="s2_overlay_gesture">拖曳可移動。點兩下可切換精簡/詳細。無法使用的感應器顯示為 --。</string>
+    <string name="s2_overlay_gesture">拖曳可移動。點兩下可切換詳細/精簡/僅影格率。無法使用的感應器顯示為 --。</string>
     <string name="s2_overlay_sample_note">每 500 ms 取樣 · 48 秒記錄</string>
     <string name="s2_overlay_scale">疊加層大小：%1$d%%</string>
     <string name="s2_overlay_opacity">疊加層不透明度：%1$d%%</string>
+    <string name="s2_overlay_fps_only">僅影格率</string>
+    <string name="s2_overlay_bg">疊加層背景：%1$d%%</string>
+    <string name="s2_overlay_fps_color">影格率著色</string>
+    <string name="s2_overlay_fps_color_note">達到影格率上限時為綠色，略低時為黃色，遠低時為紅色。未設上限時不著色。</string>
     <string name="s2_fsr_head">放大處理</string>
     <string name="s2_fsr_on">FSR 1（畫面放大至螢幕尺寸時更清晰）</string>
     <string name="s2_fsr_sharpness">銳利度</string>

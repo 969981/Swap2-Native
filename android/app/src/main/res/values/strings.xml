@@ -170,10 +170,14 @@
     </string-array>
     <string name="s2_overlay_compact">Compact performance overlay</string>
     <string name="s2_overlay_detail">Detailed performance overlay</string>
-    <string name="s2_overlay_gesture">Drag to move. Double-tap to switch compact/detailed. Unavailable sensors show --.</string>
+    <string name="s2_overlay_gesture">Drag to move. Double-tap to switch detailed / compact / FPS only. Unavailable sensors show --.</string>
     <string name="s2_overlay_sample_note">500 ms samples · 48 s history</string>
     <string name="s2_overlay_scale">Overlay size: %1$d%%</string>
     <string name="s2_overlay_opacity">Overlay opacity: %1$d%%</string>
+    <string name="s2_overlay_fps_only">FPS only</string>
+    <string name="s2_overlay_bg">Overlay background: %1$d%%</string>
+    <string name="s2_overlay_fps_color">Color the frame rate</string>
+    <string name="s2_overlay_fps_color_note">Green while it holds the frame rate cap, yellow a little below it, red well below it. Without a cap, no color.</string>
     <!-- The in-game panel's Upscaling rows (Fsr.java: FSR 1 at the present, DM_VK_FSR) -->
     <string name="s2_fsr_head">Upscaling</string>
     <string name="s2_fsr_on">FSR 1 (sharper when the picture is scaled up to the screen)</string>
