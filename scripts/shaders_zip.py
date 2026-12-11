@@ -216,7 +216,8 @@ def make(lib_dir, out, pack, prewarm=None):
         if tmp.exists(): tmp.unlink()
     print(f'shaders_zip: wrote {z} ({z.stat().st_size:,} bytes; {h["entries"]:,} shaders, version {v}' + (f', {nkeys:,} prewarm keys' if keys else '') + '), read back.'
           f' On the phone: put it in Switch2/Shaders (or Download), '
-          f'then the game\'s Options > Import shaders... (an app with shader version {v})')
+          f'then the game\'s Options > Import shaders... (an app of shader version {v} plays it as it is; a later one of the same ABI plays it '
+          f'and updates only the shaders that changed: ShaderVersions.java names the app releases of each version)')
     return z
 
 
