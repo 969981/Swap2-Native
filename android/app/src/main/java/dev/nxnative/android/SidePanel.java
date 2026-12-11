@@ -507,15 +507,19 @@ final class SidePanel extends FrameLayout {
             for (Runnable r : dependents) r.run();
         });
         c.addView(master.view);
-        Segments modes = segmented(ui, null, new CharSequence[] {ui.getString(R.string.s2g_panel_ov_compact), ui.getString(R.string.s2g_panel_ov_detailed)},
-                Prefs.of(act).getBoolean("overlay_detail", false) ? 1 : 0, i -> Prefs.of(act).edit().putBoolean("overlay_detail", i == 1).commit());
+        Segments modes = segmented(ui, null, new CharSequence[] {ui.getString(R.string.s2g_panel_ov_compact), ui.getString(R.string.s2g_panel_ov_detailed),
+                ui.getString(R.string.s2_overlay_fps_only)}, Prefs.overlayStyle(act), i -> Prefs.overlayStyle(act, i));
         LinearLayout.LayoutParams ml = Ui.fill();
         ml.setMargins(Ui.dp(ui, 10), Ui.dp(ui, 4), Ui.dp(ui, 10), Ui.dp(ui, 4));
         c.addView(modes.view, ml);
         dependents.add(() -> modes.setEnabled(on[0]));
         SeekBar scale = overlaySlider(c, "overlay_scale", R.string.s2_overlay_scale, 40, 150, 75);
         SeekBar opacity = overlaySlider(c, "overlay_opacity", R.string.s2_overlay_opacity, 20, 100, 100);
-        dependents.add(() -> { enable(scale, on[0]); enable(opacity, on[0]); });
+        SeekBar background = overlaySlider(c, "overlay_bg", R.string.s2_overlay_bg, 0, 100, 100);
+        Ui.Setting color = toggleRow(ui, 0, ui.getString(R.string.s2_overlay_fps_color), ui.getString(R.string.s2_overlay_fps_color_note), Prefs.overlayFpsColor(act),
+                (b, v) -> Prefs.overlayFpsColor(act, v));
+        c.addView(color.view);
+        dependents.add(() -> { enable(scale, on[0]); enable(opacity, on[0]); enable(background, on[0]); enable(color, on[0]); });
         add(box, c);
         TextView hint = Ui.small(ui, ui.getString(R.string.s2_overlay_gesture));
         hint.setPadding(Ui.dp(ui, 4), Ui.dp(ui, 6), Ui.dp(ui, 4), 0);
@@ -533,7 +537,7 @@ final class SidePanel extends FrameLayout {
         for (Runnable r : dependents) r.run();
     }
 
-    /** The overlay's size or opacity (Overlay's own keys and ranges): stored while dragged, committed when let go */
+    /** The overlay's size, opacity or background (Overlay's own keys and ranges): stored while dragged, committed when let go */
     private SeekBar overlaySlider(LinearLayout box, String key, int title, int min, int max, int initial) {
         int value = Math.max(min, Math.min(max, Math.round(Prefs.of(act).getFloat(key, initial / 100f) * 100)));
         return slider(ui, box, p -> ui.getString(title, p), min, max, value,
