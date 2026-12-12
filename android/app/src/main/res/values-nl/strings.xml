@@ -166,10 +166,14 @@
     </string-array>
     <string name="s2_overlay_compact">Compacte prestatie-overlay</string>
     <string name="s2_overlay_detail">Gedetailleerde prestatie-overlay</string>
-    <string name="s2_overlay_gesture">Sleep om te verplaatsen. Dubbeltik om te wisselen tussen compact en gedetailleerd. Niet-beschikbare sensoren tonen --.</string>
+    <string name="s2_overlay_gesture">Sleep om te verplaatsen. Dubbeltik om te wisselen tussen gedetailleerd, compact en alleen FPS. Niet-beschikbare sensoren tonen --.</string>
     <string name="s2_overlay_sample_note">metingen van 500 ms · 48 s geschiedenis</string>
     <string name="s2_overlay_scale">Grootte overlay: %1$d%%</string>
     <string name="s2_overlay_opacity">Dekking overlay: %1$d%%</string>
+    <string name="s2_overlay_fps_only">Alleen FPS</string>
+    <string name="s2_overlay_bg">Achtergrond overlay: %1$d%%</string>
+    <string name="s2_overlay_fps_color">Framerate inkleuren</string>
+    <string name="s2_overlay_fps_color_note">Groen zolang de limiet wordt gehaald, geel net eronder, rood ver eronder. Zonder limiet geen kleur.</string>
     <string name="s2_fsr_head">Opschalen</string>
     <string name="s2_fsr_on">FSR 1 (scherper wanneer het beeld naar het scherm wordt opgeschaald)</string>
     <string name="s2_fsr_sharpness">Scherpte</string>

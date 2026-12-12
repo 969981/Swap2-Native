@@ -168,10 +168,14 @@
     </string-array>
     <string name="s2_overlay_compact">Компактный оверлей производительности</string>
     <string name="s2_overlay_detail">Подробный оверлей производительности</string>
-    <string name="s2_overlay_gesture">Перетащите для перемещения. Двойное касание переключает компактный/подробный вид. Недоступные датчики показывают --.</string>
+    <string name="s2_overlay_gesture">Перетащите для перемещения. Двойное касание переключает подробный/компактный вид/только FPS. Недоступные датчики показывают --.</string>
     <string name="s2_overlay_sample_note">Замеры по 500 ms · история 48 с</string>
     <string name="s2_overlay_scale">Размер оверлея: %1$d%%</string>
     <string name="s2_overlay_opacity">Непрозрачность оверлея: %1$d%%</string>
+    <string name="s2_overlay_fps_only">Только FPS</string>
+    <string name="s2_overlay_bg">Фон оверлея: %1$d%%</string>
+    <string name="s2_overlay_fps_color">Цвет частоты кадров</string>
+    <string name="s2_overlay_fps_color_note">Зелёный, пока держится ограничение, жёлтый чуть ниже, красный намного ниже. Без ограничения цвета нет.</string>
     <string name="s2_fsr_head">Масштабирование</string>
     <string name="s2_fsr_on">FSR 1 (чётче, когда изображение увеличивается до размера экрана)</string>
     <string name="s2_fsr_sharpness">Резкость</string>

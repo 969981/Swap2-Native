@@ -165,10 +165,14 @@
     </string-array>
     <string name="s2_overlay_compact">간단한 성능 오버레이</string>
     <string name="s2_overlay_detail">자세한 성능 오버레이</string>
-    <string name="s2_overlay_gesture">드래그하여 이동합니다. 두 번 탭하면 간단/자세히가 전환됩니다. 사용할 수 없는 센서는 --로 표시됩니다.</string>
+    <string name="s2_overlay_gesture">드래그하여 이동합니다. 두 번 탭하면 자세히/간단/FPS만이 전환됩니다. 사용할 수 없는 센서는 --로 표시됩니다.</string>
     <string name="s2_overlay_sample_note">500 ms 샘플 · 48초 기록</string>
     <string name="s2_overlay_scale">오버레이 크기: %1$d%%</string>
     <string name="s2_overlay_opacity">오버레이 불투명도: %1$d%%</string>
+    <string name="s2_overlay_fps_only">FPS만</string>
+    <string name="s2_overlay_bg">오버레이 배경: %1$d%%</string>
+    <string name="s2_overlay_fps_color">프레임 레이트 색상 표시</string>
+    <string name="s2_overlay_fps_color_note">제한을 유지하면 초록, 조금 낮으면 노랑, 많이 낮으면 빨강입니다. 제한이 없으면 색상이 없습니다.</string>
     <string name="s2_fsr_head">업스케일링</string>
     <string name="s2_fsr_on">FSR 1 (화면에 맞게 확대할 때 더 선명하게)</string>
     <string name="s2_fsr_sharpness">선명도</string>

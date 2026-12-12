@@ -165,10 +165,14 @@
     </string-array>
     <string name="s2_overlay_compact">简洁性能叠加层</string>
     <string name="s2_overlay_detail">详细性能叠加层</string>
-    <string name="s2_overlay_gesture">拖动可移动。双击可在简洁/详细之间切换。不可用的传感器显示为 --。</string>
+    <string name="s2_overlay_gesture">拖动可移动。双击可在详细/简洁/仅帧率之间切换。不可用的传感器显示为 --。</string>
     <string name="s2_overlay_sample_note">500 ms 采样 · 48 秒历史</string>
     <string name="s2_overlay_scale">叠加层大小：%1$d%%</string>
     <string name="s2_overlay_opacity">叠加层不透明度：%1$d%%</string>
+    <string name="s2_overlay_fps_only">仅帧率</string>
+    <string name="s2_overlay_bg">叠加层背景：%1$d%%</string>
+    <string name="s2_overlay_fps_color">帧率着色</string>
+    <string name="s2_overlay_fps_color_note">达到帧率上限时为绿色，略低时为黄色，远低时为红色。未设上限时不着色。</string>
     <string name="s2_fsr_head">超分辨率</string>
     <string name="s2_fsr_on">FSR 1（画面放大到屏幕尺寸时更清晰）</string>
     <string name="s2_fsr_sharpness">锐度</string>

@@ -167,10 +167,14 @@
     </string-array>
     <string name="s2_overlay_compact">Sobreposição de desempenho compacta</string>
     <string name="s2_overlay_detail">Sobreposição de desempenho detalhada</string>
-    <string name="s2_overlay_gesture">Arrasta para mover. Toca duas vezes para alternar entre compacta e detalhada. Os sensores indisponíveis mostram --.</string>
+    <string name="s2_overlay_gesture">Arrasta para mover. Toca duas vezes para alternar entre detalhada, compacta e só FPS. Os sensores indisponíveis mostram --.</string>
     <string name="s2_overlay_sample_note">Amostras de 500 ms · histórico de 48 s</string>
     <string name="s2_overlay_scale">Tamanho da sobreposição: %1$d%%</string>
     <string name="s2_overlay_opacity">Opacidade da sobreposição: %1$d%%</string>
+    <string name="s2_overlay_fps_only">Só FPS</string>
+    <string name="s2_overlay_bg">Fundo da sobreposição: %1$d%%</string>
+    <string name="s2_overlay_fps_color">Colorir a taxa de fotogramas</string>
+    <string name="s2_overlay_fps_color_note">Verde enquanto mantém o limite, amarelo um pouco abaixo, vermelho muito abaixo. Sem limite, sem cor.</string>
     <string name="s2_fsr_head">Ampliação</string>
     <string name="s2_fsr_on">FSR 1 (mais nítido quando a imagem é ampliada para o ecrã)</string>
     <string name="s2_fsr_sharpness">Nitidez</string>
