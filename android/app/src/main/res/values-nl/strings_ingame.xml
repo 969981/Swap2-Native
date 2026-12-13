@@ -38,6 +38,7 @@
     <!-- Overlay -->
     <string name="s2g_ov_show">Overlay over de game tonen</string>
     <string name="s2g_ov_item_fps">Framerate en frametijd</string>
+    <string name="s2g_ov_item_low1" formatted="false">1% Low: de traagste 1% van de frames van het spel over 10 s (standaard uit)</string>
     <string name="s2g_ov_item_throttle">Throttle-stip (groen / geel / rood)</string>
     <string name="s2g_ov_item_gpu">GPU-tijd per frame</string>
     <string name="s2g_ov_item_cpu">CPU-kloklimieten</string>

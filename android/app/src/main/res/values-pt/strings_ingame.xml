@@ -40,6 +40,7 @@
     <!-- Overlay: its switches and the words of its text -->
     <string name="s2g_ov_show">Mostrar o overlay sobre o jogo</string>
     <string name="s2g_ov_item_fps">FPS e tempo de quadro</string>
+    <string name="s2g_ov_item_low1" formatted="false">1% Low: o 1% de quadros mais lentos do jogo nos últimos 10 s (desligado por padrão)</string>
     <string name="s2g_ov_item_throttle">Indicador de limitação térmica (verde / amarelo / vermelho)</string>
     <string name="s2g_ov_item_gpu">Tempo de GPU por quadro</string>
     <string name="s2g_ov_item_cpu">Limites de clock da CPU</string>

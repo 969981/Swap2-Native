@@ -33,6 +33,7 @@
     <string name="s2g_lsfg_not_dll">ce fichier n\'est pas une DLL Windows</string>
     <string name="s2g_ov_show">Afficher la superposition sur le jeu</string>
     <string name="s2g_ov_item_fps">Fréquence d\'images et temps par image</string>
+    <string name="s2g_ov_item_low1" formatted="false">1% Low: les 1 % d\'images les plus lentes du jeu sur 10 s (désactivé par défaut)</string>
     <string name="s2g_ov_item_throttle">Pastille de bridage (vert / jaune / rouge)</string>
     <string name="s2g_ov_item_gpu">Temps GPU par image</string>
     <string name="s2g_ov_item_cpu">Limites de fréquence du CPU</string>
