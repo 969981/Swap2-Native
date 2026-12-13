@@ -14,7 +14,7 @@ import java.util.List;
 /** BananaNative 0.2.5 graphics choices in Swap2's settings UI, backed by the local renderer. */
 final class GameGraphics {
     private static final String MODE = "graphics_mode", SHARP = "graphics_sharp", ASYNC = "graphics_async", TIMING = "graphics_timing", MEMORY = "graphics_memory", MESH = "graphics_mesh", GATE = "graphics_gate",
-            FOLIAGE = "graphics_foliage", EFFECT = "graphics_effect_";
+            FOLIAGE = "graphics_foliage", EFFECT = "graphics_effect_", TEX = "graphics_tex_detail", OCCLUSION = "graphics_occlusion";
     private static final int[] MODES = {R.string.s2_up_original, R.string.s2_up_fsr1, R.string.s2_up_sgsr2, R.string.s2_up_fsr3, R.string.s2_up_s2nsr};
     private static final int[] SHARPS = {R.string.s2_gfx_off, R.string.s2_fsr_sharp_softer, R.string.s2_fsr_sharp_soft, R.string.s2_fsr_sharp_default, R.string.s2_fsr_sharp_max};
     private static String key(String key, String id) { return id == null ? key : Prefs.gameKey(key, id); }
@@ -55,6 +55,26 @@ final class GameGraphics {
      *  it), 2 medium (half the grass), 1 low (no grass, half the plants), 0 none. The host's DM_VK_FOLIAGE (live) with the profile's programs as
      *  DM_VK_FOLIAGE_GRASS and DM_VK_FOLIAGE_PLANTS (vka_mesh.inc foliage_action). The setting's row is the interface's; this is its value */
     static int foliage(Context c, String id) { int v = Prefs.of(c).getInt(key(FOLIAGE, id), Prefs.of(c).getInt(FOLIAGE, 3)); return v < 0 ? 0 : v > 3 ? 3 : v; }
+    /** Texture detail (vka_tex.c "Soft textures"): "profile" (the default: the game's own, its profile's tex_soft row, Full without one), "full", "softer" (large
+     *  packaged textures without their finest level: DM_VK_TEX_SOFT=1, DM_VK_TEX_SOFT_LEVELS=1) or "softest" (two levels: DM_VK_TEX_SOFT_LEVELS=2). The switches are
+     *  passed only for a value the player picked, so a profile's key holds otherwise */
+    /** The Texture detail row is not shown and a value picked earlier is not passed (0.2.5-beta): soft textures made none of Ocarina of Time's textures softer
+     *  on the phone (docs/reference/memory.md "Soft textures: the finest level left out", open), so the option would do nothing. A profile's tex_soft key still holds */
+    static final boolean TEX_DETAIL_SHOWN = false;
+    static String texDetail(Context c, String id) {
+        if (!TEX_DETAIL_SHOWN) return "profile";
+        String v = Prefs.of(c).getString(key(TEX, id), Prefs.of(c).getString(TEX, "profile"));
+        return Arrays.asList("full", "softer", "softest").contains(v) ? v : "profile";
+    }
+    static void texEnv(Context c, String id, List<String> env) {
+        String t = texDetail(c, id);
+        if (t.equals("full")) env.add("DM_VK_TEX_SOFT=0");
+        else if (!t.equals("profile")) { env.add("DM_VK_TEX_SOFT=1"); env.add("DM_VK_TEX_SOFT_LEVELS=" + (t.equals("softest") ? 2 : 1)); }
+    }
+    /** Occlusion culling (default on): off passes DM_VK_OCCLUSION=0, so every samples-passed report reads visible and no occlusion query is begun (vka_exec.c;
+     *  read once, at the first reset or report). Faster where a game measures every object (Ocarina of Time on the POCO F7 Ultra: Hyrule Field 27 to 32 fps on
+     *  Swap2-Turnip), but what the game hides by those counts is drawn: fog, lights and effects can show or fade where they should not */
+    static boolean occlusion(Context c, String id) { return Prefs.of(c).getBoolean(key(OCCLUSION, id), Prefs.of(c).getBoolean(OCCLUSION, true)); }
     static boolean hasFoliage(Profile prof) { return prof != null && !(prof.grass.isEmpty() && prof.plants.isEmpty()); }
     static void foliageEnv(Context c, String id, Profile prof, List<String> env) {
         if (!hasFoliage(prof)) return;
@@ -95,7 +115,7 @@ final class GameGraphics {
     static void reset(Context c, String id) {
         SharedPreferences.Editor e = Prefs.of(c).edit();
         for (String n : effects(id == null ? null : Profile.of(id))) e.remove(key(EFFECT + n, id));
-        for (String k : new String[] {MODE, SHARP, ASYNC, TIMING, MEMORY, MESH, GATE, FOLIAGE, "graphics_stretch", "graphics_ram_saver"}) e.remove(key(k, id));
+        for (String k : new String[] {MODE, SHARP, ASYNC, TIMING, MEMORY, MESH, GATE, FOLIAGE, TEX, OCCLUSION, "graphics_stretch", "graphics_ram_saver"}) e.remove(key(k, id));
         e.commit();
     }
     static void env(Context c, String id, List<String> env) {
@@ -103,10 +123,13 @@ final class GameGraphics {
         env.add("DM_VK_PSO_ASYNC=" + (async(c, id) ? 2 : 0));
         env.add("DM_VK_STRETCH=" + (stretch(c, id) ? 1 : 0));
         if (!meshDraws(c, id)) env.add("DM_VK_MESH_DRAWS=0");
+        if (!occlusion(c, id)) env.add("DM_VK_OCCLUSION=0");
         if (id != null && Prefs.of(c).getBoolean(key("graphics_ram_saver", id), false)) {
             env.add("DM_MEM_FILEBACK=1");
             env.add("DM_MEM_FILEBACK_KINDS=shader,texture");
+            env.add("DM_VK_RAM_SAVER=1");   // (the texture cache's process budget and one background compile at a time: vka_tex.c "RAM saver", vka_pso.c gate_cap)
         }
+        texEnv(c, id, env);
         env.add("DM_VK_EVENT_GATE=" + (gateOn(c, id) ? 1 : 0));   // (env.txt and the game's own lines come later and win)
         String ts = timing(c, id);
         if (ts != null && !ts.equals("profile")) env.add("DM_NVN_GPU_TS=" + ts);
@@ -227,6 +250,18 @@ final class GameGraphics {
                         () -> { if (live) push(c, id); again.run(); }))
                     .value(c.getString(FOLIAGE_NAMES[f]) + " · " + c.getString(R.string.s2_gfx_foliage_note)).chevron(c).view);
         }
+        if (!live && TEX_DETAIL_SHOWN) {   // Texture detail: textures are made with it, so outside a run (it takes effect at the next start)
+            String t = texDetail(c, id);
+            int[] tn = {R.string.s2_gfx_game_default, R.string.s2_gfx_tex_full, R.string.s2_gfx_tex_softer, R.string.s2_gfx_tex_softest};
+            int ti = Arrays.asList("profile", "full", "softer", "softest").indexOf(t);
+            String tname = c.getString(tn[ti]);
+            Profile tp = id == null ? null : Profile.of(id);
+            if (ti == 0 && id != null) tname += " (" + c.getString(tp != null && tp.texSoft.equals("on") ? R.string.s2_gfx_tex_softer : R.string.s2_gfx_tex_full) + ")";
+            box.addView(new Ui.Setting(c, R.drawable.s2_ic_image, c.getString(R.string.s2_gfx_tex_detail), v ->
+                    choose(c, id, TEX, R.string.s2_gfx_tex_detail, names(c, tn), ti,
+                        n -> Prefs.of(c).edit().putString(key(TEX, id), new String[] {"profile", "full", "softer", "softest"}[n]).commit(), again))
+                    .value(tname + " · " + c.getString(R.string.s2_gfx_tex_detail_note)).chevron(c).view);
+        }
         for (String n : effectNames(id))
             box.addView(new Ui.Setting(c, R.drawable.s2_ic_image, effectLabel(c, n), null)
                     .value(c.getString(R.string.s2_gfx_effect_note))
@@ -239,6 +274,9 @@ final class GameGraphics {
                 .value(c.getString(R.string.s2_gfx_ram_saver_note))
                 .toggle(c, Prefs.of(c).getBoolean(key("graphics_ram_saver", id), false),
                     (button, on) -> Prefs.of(c).edit().putBoolean(key("graphics_ram_saver", id), on).commit()).view);
+        box.addView(new Ui.Setting(c, R.drawable.s2_ic_gauge, c.getString(R.string.s2_gfx_occlusion), null)
+                .value(c.getString(R.string.s2_gfx_occlusion_note))
+                .toggle(c, occlusion(c, id), (button, on) -> Prefs.of(c).edit().putBoolean(key(OCCLUSION, id), on).commit()).view);
         String gate = gate(c, id), gateName = c.getString(gate.equals("profile") ? R.string.s2_gfx_game_default : gate.equals("on") ? R.string.s2_gfx_on : R.string.s2_gfx_off);
         if (id != null && gate.equals("profile")) gateName += " (" + c.getString(gateOn(c, id) ? R.string.s2_gfx_on : R.string.s2_gfx_off) + ")";
         box.addView(new Ui.Setting(c, R.drawable.s2_ic_gauge, c.getString(R.string.s2_gfx_gate), v ->

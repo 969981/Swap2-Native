@@ -14,12 +14,18 @@ layout(set=0,binding=387,std430) buffer Info { uint info[]; };
 layout(set=0,binding=388,std430) readonly buffer Source { uint source[]; };
 // keep (vka_mesh.inc foliage_action, DM_VK_FOLIAGE): the draw keeps the first ceil(count / keep) of its tasks (or, without a task shader, of its mesh groups); 1 = all.
 // A program's passes (its depth prepass and its colour pass) read the same count, so they keep the same ones.
-layout(push_constant) uniform Control { uint phase; uint batch_base; uint keep; } control;
+// tasks_max (vka_mesh.inc DM_VK_MESH_PAYLOAD_LEARN; 0 = none, a draw without a task shader): the tasks the bound payload block holds. An indirect task draw's payload is
+// sized for the tasks its task shader was seen to need, not for 65535, so a count over that would have the task compute write past the payload binding (and groups()
+// read past it): the dispatch is clamped to tasks_max and flags bit 4 set (the rest are not drawn; the host then sizes that shader for 65535). info[23]: the task count
+// asked for, after keep and before the clamp (what the host learns from).
+layout(push_constant) uniform Control { uint phase; uint batch_base; uint keep; uint tasks_max; } control;
 void begin() {
     uint count=source[0], first=source[1];
     info[17]=(count > 65535u || (count!=0u && first > 0xffffffffu-(count-1u))) ? 1u : 0u;
     if (control.keep > 1u) count=(count+control.keep-1u)/control.keep;
-    info[10]=info[17]==0u ? count : 0u;
+    info[23]=info[17]==0u ? count : 0u;
+    if (info[17]==0u && info[16]!=0u && control.tasks_max!=0u && count>control.tasks_max) { count=control.tasks_max; info[17]=4u; }
+    info[10]=(info[17]&1u)==0u ? count : 0u;
     info[19]=first;
     info[0]=info[10]; info[1]=1u; info[2]=1u;
     info[20]=(info[0]+1u)/2u; info[21]=1u; info[22]=1u;
@@ -43,8 +49,8 @@ void groups() {
         offsets[0]=0u; offsets[1]=0u; total=info[10];
     }
     info[18]=total;
-    // Refuse an unsupported count instead of displaying a silently truncated object.
-    info[4]=info[17]==0u ? total : 0u;
+    // Refuse an unsupported count instead of displaying a silently truncated object (bit 4, a clamped task count, still draws the tasks that ran: the host reports it).
+    info[4]=(info[17]&3u)==0u ? total : 0u;
 }
 void batch(uint base) {
     uint total=info[4];

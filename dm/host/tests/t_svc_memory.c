@@ -607,6 +607,11 @@ int main(int argc, char **argv) {
         assert(resize(0x800000) == LIMIT);
         return 0;
     }
+    // SVC 0x07 ExitProcess ends the process with status 0 (through dm_host_shutdown; here hle_svc.c's weak fallback) instead of returning success into nn::diag::Abort
+    // (upstream nxnative 79c22ce40b). A child process checks the exit status
+    { fflush(NULL); pid_t p = fork(); assert(p >= 0);
+      if (!p) { alarm(5); uint64_t r[31] = {0}; svc_dispatch(0x07, r, 0); _exit(99); }
+      int st = 0; assert(waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0); }
     pthread_t threads[8]; uint64_t addresses[8];
     for (unsigned i = 0; i < 8; ++i) assert(!pthread_create(&threads[i], NULL, init_worker, &addresses[i]));
     for (unsigned i = 0; i < 8; ++i) { assert(!pthread_join(threads[i], NULL)); assert(addresses[i] == addresses[0]); }

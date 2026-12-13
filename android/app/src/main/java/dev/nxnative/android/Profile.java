@@ -31,6 +31,7 @@ final class Profile {
     String fpsHold = "";   // the frame hold (build.gradle fpsHoldOf): the profile's fps_hold row, "on" / "off", or "" (the pack's own); the launcher passes it as DM_FPS_HOLD
     String eventGate = "";   // the CPU gates (build.gradle eventGateOf): the profile's event_gate row, "on" / "off", or "" (off); the launcher passes it as DM_VK_EVENT_GATE
     String imgPark = "", imgSupersede = "";   // the image cache's give-back (build.gradle imgParkOf, imgSupersedeOf): frames, "on" / "off", or "" (the host's default, off); the launcher passes them as DM_VK_IMG_PARK / DM_VK_IMG_SUPERSEDE
+    String texSoft = "";   // soft textures (build.gradle texSoftOf): the profile's tex_soft row, "on" / "off", or "" (off); the Texture detail option's game default (GameGraphics)
     String foliage = "";   // the Ground foliage (build.gradle foliageOf): "<level>=<keys, ','>|…" from foliage_off rows, or "" (not offered)
     String grass = "";   // the Foliage option's grass programs (build.gradle meshKeysOf): the grass_mesh rows' mesh program keys, '+' between them, or ""
     String plants = "";   // and its other vegetation: the plant_mesh rows' keys, or "" (the option is offered when either is set)
@@ -46,6 +47,7 @@ final class Profile {
         if (!d.imgPark.isEmpty()) imgPark = d.imgPark;
         if (!d.imgSupersede.isEmpty()) imgSupersede = d.imgSupersede;
         if (!d.eventGate.isEmpty()) eventGate = d.eventGate;   // (a game.tsv from before the row leaves the APK's)
+        if (!d.texSoft.isEmpty()) texSoft = d.texSoft;
     }
 
     /** Whether Game resolution does something for this game (its profile has window_fn, res_levels or graphics_scale rows) */
@@ -193,6 +195,7 @@ final class Profile {
             p.eventGate = c.length > 21 && c[21].matches("on|off") ? c[21] : "";
             p.imgPark = c.length > 22 && c[22].matches("[0-9]{1,3}") ? c[22] : "";
             p.imgSupersede = c.length > 23 && c[23].matches("on|off") ? c[23] : "";
+            p.texSoft = c.length > 24 && c[24].matches("on|off") ? c[24] : "";
             out.add(p);
         }
         return Collections.unmodifiableList(out);
@@ -258,7 +261,7 @@ final class Profile {
                 rows.add(c);
             }
         } catch (IOException e) { return null; }
-        String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "";
+        String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "", texSoft = "";
         List<String> presets = new ArrayList<>(), foliage = new ArrayList<>(), grass = new ArrayList<>(), plants = new ArrayList<>(), effects = new ArrayList<>();
         List<String> builds = new ArrayList<>(), scale = new ArrayList<>();
         boolean window = false;
@@ -274,6 +277,7 @@ final class Profile {
             if (c[0].equals("img_park") && c.length > 1 && c[1].matches("[0-9]{1,3}")) imgPark = c[1];
             if (c[0].equals("img_supersede") && c.length > 1 && c[1].matches("on|off")) imgSupersede = c[1];
             if (c[0].equals("event_gate") && c.length > 1 && c[1].matches("on|off")) eventGate = c[1];
+            if (c[0].equals("tex_soft") && c.length > 1 && c[1].matches("on|off")) texSoft = c[1];
             if (c[0].equals("foliage_off") && c.length > 2 && c[1].matches("[A-Za-z0-9_]+") && c[2].matches("[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*"))
                 foliage.add(c[1] + "=" + c[2]);
             if (c[0].equals("grass_mesh") || c[0].equals("plant_mesh"))
@@ -309,6 +313,7 @@ final class Profile {
         p.eventGate = eventGate;
         p.imgPark = imgPark;
         p.imgSupersede = imgSupersede;
+        p.texSoft = texSoft;
         p.release = release;
         return p;
     }

@@ -761,9 +761,11 @@
     <string name="s2_gfx_stretch">延展至螢幕</string>
     <string name="s2_gfx_restart">下次啟動時套用</string>
     <string name="s2_gfx_ram_saver">RAM 節省（使用儲存空間）</string>
-    <string name="s2_gfx_ram_saver_note">將大型材質池保存在快取檔案中，以減輕 RAM 壓力。會使用可用的儲存空間，並在載入區域時寫入。下次啟動時套用。</string>
+    <string name="s2_gfx_ram_saver_note">將大型材質池保存在快取檔案中，並將材質快取限制在手機 RAM 的一定比例內，每次只編譯一個著色器。會使用可用的儲存空間，並在載入區域時寫入。下次啟動時套用。</string>
     <string name="s2_gfx_gate">提前準備下一個影格</string>
     <string name="s2_gfx_gate_note">在 GPU 仍在繪製上一個影格時準備下一個影格。可提高部分遊戲的影格率（Ocarina of Time 預設開啟）。如果遊戲停止或畫面不正確，請關閉。下次啟動時生效。</string>
+    <string name="s2_gfx_occlusion">遮擋剔除</string>
+    <string name="s2_gfx_occlusion_note">預設開啟。關閉可提高影格率，但可能出現圖形錯誤：霧、光照和特效可能在不該出現的地方出現或消失。下次啟動時生效。</string>
     <string name="s2_add_checking_one">正在檢查 %1$s…</string>
     <string name="s2_add_checking_many">正在檢查 %1$d 款遊戲…</string>
     <string name="s2_add_not_local">該資料夾不在這支手機的儲存空間中。請選擇手機中的資料夾（內部儲存空間 › …）。</string>
@@ -844,6 +846,11 @@
     <string name="s2_gfx_foliage_low">低(無草,一半的植物)</string>
     <string name="s2_gfx_foliage_none">無</string>
     <string name="s2_gfx_foliage_note">減少草與植被,提高原野與森林中的影格率。立即生效。</string>
+    <string name="s2_gfx_tex_detail">材質細節</string>
+    <string name="s2_gfx_tex_detail_note">「較柔和」省去大型材質最精細的一級以節省記憶體；「最柔和」省去兩級。下次啟動時套用。</string>
+    <string name="s2_gfx_tex_full">完整</string>
+    <string name="s2_gfx_tex_softer">較柔和</string>
+    <string name="s2_gfx_tex_softest">最柔和</string>
     <string name="s2_gfx_effect_volume_fog">霧</string>
     <string name="s2_gfx_effect_note">關閉:不繪製此效果,以提高影格率。立即生效。</string>
 </resources>

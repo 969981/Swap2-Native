@@ -123,6 +123,8 @@ SWITCH_BINDING = [
      'why': 'unified memory semantics; off by default because a flushed range could cover an image a shader writes: tracking GPU writes would make it safe for every game'}),
     ('tex_dirty_upload', '', {'what': 'CPU-written textures uploaded without a flush', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',
      'why': 'as tex_flush_upload, for pools the CPU writes without a flush'}),
+    ('tex_soft', '', {'what': "large packaged block-compressed textures made without their finest level (Android)", 'now': 'game', 'goal': 'game', 'purpose': 'memory',
+     'why': "a trade of texture detail for memory that only a measurement on the game's scenes can weigh (memory saved, what the finest level shows); the player's Texture detail setting overrides it"}),
     ('tex_copy_staging', '', {'what': "CPU staging bytes of one verified upload call site kept with the recording", 'now': 'game', 'goal': 'game', 'purpose': 'rendering',
      'why': "it names one call site of the game's own loader (build ID and return address): NVN also has buffer-to-texture copies whose source the GPU writes, so the host cannot keep every source"}),
     ('tex_dyn_slots', '', {'what': "buffer-texture handles indexed through c2's tables", 'now': 'game', 'goal': 'host', 'purpose': 'shaders',

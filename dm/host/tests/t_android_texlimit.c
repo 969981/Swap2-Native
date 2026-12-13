@@ -205,6 +205,42 @@ int main(void) {
       vktl_churn g = {0}; vktl_churn_evicted(&g, 10, 2000); for (int i = 0; i < 1000; i++) vktl_churn_remade(&g, 40);
       CHECK(!vktl_churn_futile(&g, 41), "half of 2,000 made again: not futile"); }
     CHECK(vktl_gpu_gate(700 * MIB, 1024 * MIB) && !vktl_gpu_gate(1100 * MIB, 1024 * MIB) && !vktl_gpu_gate(700 * MIB, 0) && !vktl_gpu_gate(0, 1024 * MIB), "the GPU-written gate follows MemAvailable");
+    // File-backed pools left out of MemAvailable (vktl_fb_counted): counted only from the reserve up, the RAM rule then without them, half a shortfall back per update,
+    // never under what the keep window used; vktl_ram_short keeps the raw MemAvailable
+    { vktl_in a = {.mem_total = 15 * GIB, .mem_avail = 4 * GIB, .img_bytes = 1 * GIB, .fb_bytes = 400 * MIB};   // reserve 512 MiB (15 GiB / 32 = 480 MiB, at least 512)
+      CHECK(!vktl_fb_counted(&a) && vktl_limit(&a) == 1 * GIB + 4 * GIB - 512 * MIB, "under the reserve: not counted, the RAM rule as before");
+      vktl_in b = a; b.fb_bytes = 2 * GIB;
+      CHECK(vktl_fb_counted(&b) && vktl_limit(&b) == 1 * GIB + 2 * GIB - 512 * MIB, "2 GiB file-backed: out of the 4 GiB available (%llu MiB)", (unsigned long long)(vktl_limit(&b) >> 20));
+      vktl_in c = a; c.fb_bytes = 3800 * MIB;   // 4096 - 3800 = 296 MiB left, 216 under the reserve: half of it back
+      CHECK(vktl_limit(&c) == 1 * GIB - 108 * MIB, "a shortfall gives back half (%llu MiB)", (unsigned long long)(vktl_limit(&c) >> 20));
+      c.recent_bytes = 1000 * MIB; CHECK(vktl_limit(&c) == 1000 * MIB, "never under what the keep window used");
+      c.recent_bytes = 100 * MIB; c.img_bytes = 300 * MIB; CHECK(vktl_limit(&c) == VKTL_FLOOR, "at least the floor");
+      CHECK(!vktl_ram_short(&c) && vktl_ram_short(&(vktl_in){.mem_total = 15 * GIB, .mem_avail = 300 * MIB, .fb_bytes = 2 * GIB}), "RAM short: the raw MemAvailable, the file's bytes not taken off");
+      vktl_in z = {.mem_total = 15 * GIB, .mem_avail = 0, .fb_bytes = 2 * GIB}; CHECK(!vktl_fb_counted(&z), "MemAvailable not known: not counted"); }
+    // The RAM saver's budget: 70 % of MemTotal or DM_VK_RAM_BUDGET_MB; the cap is the budget less the rest of the process, at least keep; the live limit takes the free
+    // space in blocks off; the GPU figure falls back from KGSL to the budget extension to the cache; the come-back window
+    { uint64_t mt = 11468 * MIB;   // 11.2 GiB
+      CHECK(vktl_saver_budget(mt, 0) == mt / 100 * 70 && vktl_saver_budget(mt, 6000) == 6000 * MIB && vktl_saver_budget(0, 0) == 0, "70 %% of 11.2 GiB = %llu MiB; the override", (unsigned long long)(vktl_saver_budget(mt, 0) >> 20));
+      uint64_t budget = vktl_saver_budget(mt, 0), keep = vktl_saver_keep(300 * MIB);
+      CHECK(keep == VKTL_FLOOR && vktl_saver_keep(900 * MIB) == 900 * MIB, "keep: the floor, or the window's bytes");
+      // anon 3 GiB + swap 2 GiB + GPU 3 GiB (2 GiB of it the cache): the rest is 6 GiB, the cap budget - 6 GiB
+      uint64_t cap = vktl_saver_cap(budget, 8 * GIB, 2 * GIB, keep);
+      CHECK(cap == budget - 6 * GIB, "cap = budget - (process - cache): %llu MiB", (unsigned long long)(cap >> 20));
+      CHECK(vktl_saver_cap(budget, 12 * GIB, 2 * GIB, keep) == keep && vktl_saver_cap(budget, 12 * GIB, 2 * GIB, 900 * MIB) == 900 * MIB, "a process over its budget: the cap is the keep amount");
+      CHECK(vktl_saver_live(cap, 200 * MIB, keep) == cap - 200 * MIB && vktl_saver_live(600 * MIB, 200 * MIB, keep) == keep, "live: the cap less the free space in blocks, at least keep");
+      int src = -1;
+      CHECK(vktl_saver_gpu(1, 3 * GIB, 1, 4 * GIB, 2 * GIB, &src) == 3 * GIB && src == 2, "KGSL first");
+      CHECK(vktl_saver_gpu(0, 0, 1, 4 * GIB, 2 * GIB, &src) == 4 * GIB && src == 1, "no KGSL: the device-local heaps' usage");
+      CHECK(vktl_saver_gpu(0, 0, 0, 0, 2 * GIB, &src) == 2 * GIB && src == 0, "neither: the cache's own bytes");
+      CHECK(vktl_saver_cap(budget, 5 * GIB + 2 * GIB, 2 * GIB, keep) == budget - 5 * GIB, "the cache estimate: the cap is the budget less anon and swap");
+      static vktl_recent r; uint64_t k = vktl_key(0x10000, 77);
+      vktl_recent_put(&r, k, 1000);
+      CHECK(vktl_recent_take_win(&r, k, 1000 + VKTL_SAVER_BACK, VKTL_SAVER_BACK) && !vktl_recent_take_win(&r, k, 1001, VKTL_SAVER_BACK), "back within 1,800 frames, once");
+      vktl_recent_put(&r, k, 1000); CHECK(!vktl_recent_take_win(&r, k, 1001 + VKTL_SAVER_BACK, VKTL_SAVER_BACK), "after 1,800 frames: not counted");
+      CHECK(!vktl_saver_evictable(1000, 999, 0, 1, 0, 0, 300, 0, VKTL_SAVER_BACK) && !vktl_saver_evictable(1000, 800, 0, 0, 0, 0, 300, 0, VKTL_SAVER_BACK)
+            && vktl_saver_evictable(1000, 700, 0, 0, 0, 0, 300, 0, VKTL_SAVER_BACK) && !vktl_saver_evictable(1000, 700, 0, 0, 0, 0, 300, 1, VKTL_SAVER_BACK)
+            && !vktl_saver_evictable(5000, 700, 1, 0, 0, 0, 300, 0, VKTL_SAVER_BACK),
+            "the budget's prune: never GPU-written or held, unused for the keep window, 1,800 frames for one that came back"); }
     if (!fails) printf("t_android_texlimit: ok\n");
     return fails != 0;
 }

@@ -316,6 +316,15 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Found on:** [Super Mario Galaxy 2](../../dm/games/0100FD8022DAA000/README.md) (Vulkan).
 - **Note:** a Mac window measures nothing here unless it is on screen: macOS fires an occluded window's display link about once a second (`display link recovered: stalled 1017 ms`).
 
+### The vsync event's own clock on Android: timer slack and catch-up bursts
+
+- **Symptom:** (by reading the code) on Android, where no display link drives the `vi::GetDisplayVsyncEvent` thread, a game that paces its frames on that event gets its ticks late by the kernel's timer slack and wake-up delay, and after the thread was held back (a descheduled core, a long frame of the host) gets up to four ticks back to back.
+- **Cause:** the fallback clock in `vsync_thread` (`hle_sdk16.c`) slept to each deadline with one `nanosleep`, which the kernel may end up to the thread's timer slack late (50 µs for an ordinary Linux thread, more under a phone's power policies), and it kept its schedule after a late wake-up: a deadline already passed was fired at once, and only a thread more than four periods behind started again from now.
+- **Fix:** `vsync_sleep_until` sleeps in shrinking steps, three quarters of what is left each time and the last 0.1 ms whole (at most 16 steps), so the slack applies to a short last sleep only. After a tick a deadline that has already passed is not made up: the next one is a period from now. The display-link path (Mac, iPhone) is unchanged. Ported from Banana Native #925 `4f534bdd` (MIT). Its opt-in `DM_VRR=force` (a game's `vi::SetLayerExtendedSwapInterval` honoured through Vulkan presentation timing, and the follow-up `75649b0d`) is not ported: it lives in `hle_vi.c`, `hle_nvn.c` `present_period` and `vka_present.c`.
+- **Check:** `t_system_event` starts, shares and retires vsync threads through `h_vi_VsyncEvent`.
+- **Found on:** no game in this repository; Banana Native's Android port of upstream nxnative's Unity vblank pacing.
+- **Not checked:** a phone run measuring the event's period.
+
 ### A game window another process starts opens behind other windows
 
 - **Symptom:** a `regress.py` run of an NVN game stays at 20 fps from the start (`frame N not reached`, a NEW-FAIL) in some runs only: `frame step: hold 1 → 2` and `2 → 3 vsyncs` in the first 15 presents, then `display link recovered: stalled 1017 ms` about once a second to the end, and no trial back to a shorter hold.

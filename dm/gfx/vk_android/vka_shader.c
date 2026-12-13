@@ -163,7 +163,9 @@ static int stblk_make(VkDeviceSize size, stblk *out) {
         if (b.buf) vk.vkDestroyBuffer(V.dev, b.buf, NULL);
         VRED("static block of %llu bytes not allocated", (unsigned long long)b.size); return 0;
     }
-    b.ptr = p; *out = b; return 1;
+    b.ptr = p; *out = b;
+    vka_static_block_label(&b, "the replay's static memory");   // (vka_mesh.inc's payload blocks named again by their owner)
+    return 1;
 }
 // A request over 4 MiB gets a block of its own and the shared 4 MiB block goes on being filled (DM_VK_STATIC_SPLIT=0: the old way, where the big block replaced the shared one,
 // and the next small request opened a fresh 4 MiB block, abandoning the rest of the old one)
@@ -188,6 +190,11 @@ void *vka_static_block(VkDeviceSize n, vka_span *out) {
     stblk *b = malloc(sizeof *b); if (!b) return NULL;
     if (!stblk_make((n + 0xFFFF) & ~(VkDeviceSize)0xFFFF, b)) { free(b); return NULL; }
     b->used = n; *out = (vka_span){b->buf, b->ptr, 0}; return b;
+}
+void vka_static_block_label(void *h, const char *what) {
+    stblk *b = h; if (!b) return;
+    vka_am_label((uint64_t)(uintptr_t)b->mem, "%s, %llu KiB (memory)", what, (unsigned long long)(b->size >> 10));
+    vka_am_label((uint64_t)(uintptr_t)b->buf, "%s, %llu KiB (buffer)", what, (unsigned long long)(b->size >> 10));
 }
 void vka_static_block_free(void *h) {
     stblk *b = h; if (!b) return;
@@ -842,13 +849,6 @@ const vka_shlib *vka_shader_game_lib(void) {
     return ok ? &g_lib : NULL;
 }
 // A shader of the game's library by key, the library loaded if it is not yet (the prewarm threads, vka_pso.c); NULL = no library, not in it, or refused
-vka_shader *vka_shader_by_key(uint64_t key) {
-    pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu);
-    return ok ? vka_shader_make(&g_lib, key) : NULL;
-}
-
-// Every shader of a library through the device's compiler: each module made, each stage's set-0 layout made, each compute shader's pipeline built (graphics pipelines need
-// a pair and state, so vertex and pixel shaders stop at the module and layout). DM_VK_SHLIB_CHECK=1 runs it when the game's library loads; the selftest runs it on DM_VK_SHLIB.
 // key names no shader this run can make: the game's library loaded and has no entry of key. The prewarm threads ask before vka_shader_by_key, so a record of an earlier
 // game or shader library version is dropped with a line saying so, instead of vka_shader_make's [RED] "its draws are skipped", which is for a draw (Banana Native #942,
 // MIT: Pokemon Pokopia's first start after its 3.0.0 update read four 2.0.1 keys of the list as skipped draws). No library loaded: never absent (nothing to compare with)
@@ -856,6 +856,13 @@ int vka_shader_absent(uint64_t key) {
     pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu);
     return ok && !vka_shlib_find(&g_lib, key);
 }
+vka_shader *vka_shader_by_key(uint64_t key) {
+    pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu);
+    return ok ? vka_shader_make(&g_lib, key) : NULL;
+}
+
+// Every shader of a library through the device's compiler: each module made, each stage's set-0 layout made, each compute shader's pipeline built (graphics pipelines need
+// a pair and state, so vertex and pixel shaders stop at the module and layout). DM_VK_SHLIB_CHECK=1 runs it when the game's library loads; the selftest runs it on DM_VK_SHLIB.
 // Returns the number of failures; one log line per failure kind and a summary
 int vka_shlib_check_all(const vka_shlib *L) {
     // Standalone checks must use the same subgroup plan as normal library loading.

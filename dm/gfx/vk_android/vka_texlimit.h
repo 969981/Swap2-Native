@@ -21,6 +21,8 @@ typedef struct {
     uint64_t heap_budget, heap_usage;  // VK_EXT_memory_budget for that heap (budget 0 = not available)
     uint64_t img_bytes;                // the cache's own image bytes now (part of mem_total - mem_avail and of heap_usage)
     double psi_some10;                 // /proc/pressure/memory "some avg10": the share of the last 10 s some task stalled on memory, in percent (<= 0 = none or not known)
+    uint64_t fb_bytes;                 // guest pool bytes backed by files (vka_mem.c, RAM saver): counted in MemAvailable as page cache the kernel can drop (0 = none, or not counted)
+    uint64_t recent_bytes;             // the cache's bytes used within the keep window (DM_VK_IMG_KEEP_FRAMES), the floor of the RAM rule while fb_bytes is counted (vktl_fb_counted)
 } vktl_in;
 
 static inline uint64_t vktl_sub(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
@@ -59,15 +61,31 @@ static inline double vktl_fault_psi(double prev, uint64_t dfaults, double dt_s) 
     double a = dt_s / (10.0 + dt_s);
     return prev + (inst - prev) * a;
 }
+// File-backed pools left out of MemAvailable (the idea from Asterwake 1.0.13, GPL-3.0: our own code). With the RAM saver's texture pools on files (vka_mem.c,
+// DM_MEM_FILEBACK_KINDS texture) the pools' pages are page cache, which MemAvailable counts as free: the RAM rule saw room the game's own pools take, and the cache grew
+// into it. Once the file-backed bytes reach the reserve they are taken out of MemAvailable for the RAM rule (vktl_limit), a shortfall below the reserve then gives back
+// half of itself at each update (not all at once: the file's pages may be dropped by the kernel before the images are needed), and that rule never goes below what the
+// keep window used (recent_bytes), at least the floor. vktl_ram_short keeps the raw MemAvailable: whether RAM is short is not the file's to say. While counted the prune
+// takes only images unused for the keep window (VKTL_FB_KEEP frames, DM_VK_IMG_KEEP_FRAMES) unless memory pressure is past VKTL_PSI_SHRINK or RAM is short
+enum { VKTL_FB_KEEP = 300 };
+static inline int vktl_fb_counted(const vktl_in *in) {
+    return in->fb_bytes && in->mem_total && in->mem_avail && in->fb_bytes >= vktl_reserve(in->mem_total);
+}
 // The limit in bytes; floor when nothing is known
 static inline uint64_t vktl_limit(const vktl_in *in) {
     uint64_t lim = UINT64_MAX;
     if (in->mem_total && in->mem_avail) {
-        uint64_t reserve = vktl_reserve(in->mem_total);
+        uint64_t reserve = vktl_reserve(in->mem_total), l;
+        if (vktl_fb_counted(in)) {   // (above: the file-backed pools' page cache is not room for images)
+            uint64_t avail = vktl_sub(in->mem_avail, in->fb_bytes);
+            l = avail >= reserve ? in->img_bytes + (avail - reserve) : vktl_sub(in->img_bytes, (reserve - avail) / 2);
+            uint64_t floor = in->recent_bytes > VKTL_FLOOR ? in->recent_bytes : VKTL_FLOOR;
+            if (l < floor) l = floor;
+        } else
         // Below the reserve, reclaim the deficit too. Clamping available-reserve to zero would leave
         // the limit equal to the current cache, so memory pressure could never trigger eviction.
-        uint64_t l = in->mem_avail >= reserve ? in->img_bytes + (in->mem_avail - reserve)
-                                             : vktl_sub(in->img_bytes, reserve - in->mem_avail);
+        l = in->mem_avail >= reserve ? in->img_bytes + (in->mem_avail - reserve)
+                                     : vktl_sub(in->img_bytes, reserve - in->mem_avail);
         if (l < lim) lim = l;
     }
     if (in->heap_budget) {   // the budget is the process's whole share of the heap: what else uses it (guest RAM, buffers, other images) is not the cache's
@@ -184,5 +202,47 @@ static inline int vktl_gpu_gate(uint64_t mem_avail, uint64_t gpu_avail) { return
 static inline int vktl_order(int gpu_a, uint64_t last_a, int gpu_b, uint64_t last_b) {
     if (gpu_a != gpu_b) return gpu_a - gpu_b;
     return last_a < last_b ? -1 : last_a > last_b;
+}
+// An image made now: 1 when it was evicted within win frames (vktl_recent_take with a window of its own; its entry goes either way)
+static inline int vktl_recent_take_win(vktl_recent *r, uint64_t key, uint64_t frame, uint64_t win) {
+    size_t i = (size_t)(key & (VKTL_RECENT - 1));
+    if (r->key[i] != key) return 0;
+    r->key[i] = 0; return frame >= r->frame[i] && frame - r->frame[i] <= win;
+}
+
+// The RAM saver's process budget (the idea from Asterwake 1.0.12, GPL-3.0: our own code; DM_VK_RAM_SAVER, which the launcher's RAM saver sets). The limits above
+// follow what the system has left; with the RAM saver on, the cache also answers to the process's own size: a budget of VKTL_SAVER_PCT percent of MemTotal
+// (DM_VK_RAM_BUDGET_MB replaces it), the process's estimate (anonymous resident + swapped + the GPU's memory: KGSL's count, else VK_EXT_memory_budget's usage of
+// the device-local heaps, else the cache's own bytes), and a cap on the cache: the budget less what the rest of the process holds. The live limit is the cap less the free
+// space in the image blocks (committed, counted in the estimate, holding no image), never under the keep amount: the floor, and what the cache used within the keep window
+// (DM_VK_RAM_SAVER_KEEP_FRAMES, VKTL_SAVER_KEEP), so the scene in view is not evicted for the budget. Images evicted for the budget and made again within VKTL_SAVER_BACK
+// frames are counted (they were still wanted) and kept for that long afterwards
+enum { VKTL_SAVER_PCT = 70, VKTL_SAVER_KEEP = 300, VKTL_SAVER_BACK = 1800 };
+static inline uint64_t vktl_saver_budget(uint64_t mem_total, uint64_t budget_mb) {
+    return budget_mb ? budget_mb * VKTL_MIB : mem_total / 100 * VKTL_SAVER_PCT;
+}
+// The GPU memory figure: KGSL's (have_kgsl), else the device-local heaps' usage (have_heap), else the cache's own bytes. *src: 2 KGSL, 1 the budget extension, 0 the cache
+static inline uint64_t vktl_saver_gpu(int have_kgsl, uint64_t kgsl, int have_heap, uint64_t heap_usage, uint64_t cache_bytes, int *src) {
+    if (have_kgsl) { *src = 2; return kgsl; }
+    if (have_heap) { *src = 1; return heap_usage; }
+    *src = 0; return cache_bytes;
+}
+// The cache's cap: the budget less the rest of the process (its estimate less the cache's bytes), at least keep
+static inline uint64_t vktl_saver_cap(uint64_t budget, uint64_t proc_total, uint64_t cache_bytes, uint64_t keep) {
+    uint64_t cap = vktl_sub(budget, vktl_sub(proc_total, cache_bytes));
+    return cap > keep ? cap : keep;
+}
+// The live limit on the images: the cap less the free space in blocks, at least keep
+static inline uint64_t vktl_saver_live(uint64_t cap, uint64_t slack, uint64_t keep) {
+    uint64_t l = vktl_sub(cap, slack);
+    return l > keep ? l : keep;
+}
+// The keep amount: the floor, or what the keep window used if more
+static inline uint64_t vktl_saver_keep(uint64_t recent_bytes) { return recent_bytes > VKTL_FLOOR ? recent_bytes : VKTL_FLOOR; }
+// Whether the RAM saver's prune may take an image: uploadable (not the GPU's), not held, not a playing video's, its submission done, unused for the keep window
+// (back_win when it came back after such an eviction)
+static inline int vktl_saver_evictable(uint64_t cur_frame, uint64_t last_frame, int holds, int gpu_owned, int video_playing, int fence_pending, uint64_t keep_frames, int came_back, uint64_t back_win) {
+    if (gpu_owned) return 0;
+    return vktl_evictable_age(cur_frame, last_frame, holds, 0, video_playing, fence_pending, came_back && back_win > keep_frames ? back_win : keep_frames);
 }
 #endif

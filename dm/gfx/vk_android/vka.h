@@ -289,6 +289,18 @@ void vka_pso_work_stats(int *active, int *queued);
 void vka_imem_free(vka_imem *m);   // after vkDestroyImage, once the GPU is done with the image
 void vka_imem_stats(char *b, size_t n);
 uint64_t vka_imem_allocations(void);   // VkDeviceMemory objects the images hold (blocks + dedicated)
+// Draining image memory blocks (vka_tex.c img_drain_blocks, vka_imgdrain.h; the idea from Asterwake 1.0.13, GPL-3.0: our own code): a block as the allocator sees it
+// (blk: the value vka_imem.blk holds for its images; images: how many it holds; size, used: bytes; avoid: new images leave it out)
+typedef struct { const void *blk; uint32_t type, images; uint64_t size, used; int avoid; } vka_imem_blkinfo;
+int vka_imem_blocks(vka_imem_blkinfo *o, int max);   // every block (at most max filled); the count
+uint64_t vka_imem_slack(void);                       // free bytes in blocks
+uint64_t vka_imem_cache_bytes(uint64_t *slack);      // the images' memory as the process holds it: blocks (whole), dedicated allocations, zero-shared ones; *slack: free bytes in blocks (RAM saver)
+uint64_t vka_fileback_bytes(void);                   // guest memory now mapped from the file-backed pools' files (vka_mem.c "File-backed pools")
+int vka_fileback_kinds(void);                        // the file-backed kinds on: bit 1 shader, bit 2 texture (vka_mem.c fb_kinds)
+void vka_imem_avoid(const void *const *blks, int n);   // new images leave out these blocks until the next call (or they empty)
+void vka_imem_no_new(int on);                        // this thread's vka_imem_bind takes no new block: a shared image that fits no block is refused (VK_ERROR_OUT_OF_DEVICE_MEMORY)
+void vka_imem_note_drain(unsigned blocks, unsigned evicted, unsigned moved);   // a pass's totals, for the stats line
+int vka_exec_quiet(void);                            // every command buffer the replay committed is done on the GPU, none waits for a signal (vka_exec.c; replay thread)
 typedef struct vka_img {
     uint64_t serial; const uint8_t *mem; nvn_texdesc d; nvn_texlayout L;
     VkImage img; vka_imem m; vka_fmt f; VkImageUsageFlags usage; VkImageAspectFlags aspect;
@@ -303,6 +315,10 @@ typedef struct vka_img {
     // Content from guest storage (vka_tex.c storage_mode): track = re-uploaded when the CPU writes its pages (write-protected after each upload, nvn_dirty.c),
     // stamp = the dirty-page generation taken before the last upload, span = the tracked pool range that holds the storage
     int track, wb_pending; uint64_t stamp; const void *span;
+    // edge_h, edged: hashes of its own bytes in the tracker blocks it shares at either end of its storage, taken at its last tracked upload (edged: nothing written between the
+    // stamp and the hashes), so writes beside it into those blocks alone upload nothing (vka_tex.c img_edges_clean); wt: WriteTexels updates it (vka_tex.c
+    // mtl_tex_write_region): its content follows those writes region by region, and its pages are no longer tracked (Banana Native 818f6317 / 62b528df, MIT)
+    uint64_t edge_h[2]; uint8_t edged, wt;
     uint64_t wb_fence;       // the fence of the submission that holds the last copy of its GPU content back into its storage (vka_tex_writeback; 0: none): vka_wbfollow.h
     uint64_t hash;           // DM_VK_NANSCAN: a hash of the storage at the last upload (vka_tex_id_check)
     uint64_t gw_seen; int from_mem; uint64_t head, up_fence; uint8_t *snap;   // head, up_fence: DM_VK_NANSCAN's storage watch   // the newest GPU write into guest memory its last upload included (vka_tex.c gw_t); content from guest storage (ST_TRACK / ST_FILL)
@@ -314,6 +330,9 @@ typedef struct vka_img {
     // Texture levels in views, render targets and copies go through vka_img_lv
     // vmin: the texture level its sampled views start at (vka_tex.c sparse_base: the finest level from which every level is wholly mapped)
     uint32_t base, vmin;
+    // soft: a soft texture (vka_tex.c "Soft textures", DM_VK_TEX_SOFT): base is its finest levels left out on purpose, made whole again (vka_tex_soft_copy) when a copy names one
+    // saver_back: made again within VKTL_SAVER_BACK frames of the RAM saver's eviction (vka_tex.c "RAM saver"): the saver leaves it until it is unused that long
+    uint8_t soft, saver_back;
     // A sparse residency image (vka_sparse.c): memory only behind its mapped 64 KB tiles (rs_tw x rs_th texels), va bytes of the sparse address space; bfloor: the finest level it
     // may start at (levels left out to fit the address space, vka_tex.c img_create), a hint kept while vks_va_free() is less than bneed (the address space the next finer start asked for when it did not fit)
     struct vks_img *rs; uint32_t rs_tw, rs_th, bfloor; uint64_t va, bneed;
@@ -343,6 +362,9 @@ static inline int vka_img_lv(const vka_img *im, uint32_t *lv) { if (*lv < im->ba
 // The layers a render target view of level lv can name: a 3D texture's slices at that level (drawn into through 2D / 2D-array views, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT), else the array layers
 static inline uint32_t vka_img_slices(const vka_img *im, uint32_t lv) { return im->d.target == NVN_TEXTURE_TARGET_3D ? (im->depth >> lv ? im->depth >> lv : 1) : im->layers; }
 vka_img *vka_tex_get(const tex_t *t, VkCommandBuffer cb);   // the texture's image, made (and filled from guest memory, or cleared) on first use in cb; NULL = no image
+// A copy (vka_exec.c) names texture level lv of im: a soft texture (vka_tex.c "Soft textures") whose left-out levels it names is made whole again first, in place (its content
+// from its storage, what the GPU wrote copied over), so vka_img_lv finds the level. No render pass may be open in cb. The recording thread
+void vka_tex_soft_copy(vka_img *im, uint32_t lv, VkCommandBuffer cb);
 // BC blocks at src (bx a row, pitch bytes a block row, rows rows) decoded and copied into level lv, layer ly of im at texel (px, py, pz), w x h texels: vka_exec.c's buffer copies into a decoded image
 int vka_tex_bc_copy(VkCommandBuffer cb, vka_img *im, const uint8_t *src, size_t pitch, uint32_t bx, uint32_t rows, uint32_t nz, uint32_t lv, uint32_t ly, int32_t px, int32_t py, int32_t pz, uint32_t w, uint32_t h);
 uint64_t vka_tex_mem(int *n, uint64_t *gpu_written);   // bytes of image memory now: n images, of which gpu_written bytes the GPU wrote (the rest copies pool storage)
@@ -485,6 +507,7 @@ unsigned vka_prog_stage_mask(const prog_t *p);   // the NVN stages a program's s
 void vka_prog_put(uint64_t serial, const vka_progsh *ps);   // a program made by the host itself (the selftest), by serial
 vka_shader *vka_shader_make(const vka_shlib *L, uint64_t key);
 const char *vka_shader_lib_path(void);   // the library file loaded ("" before or without one): this version's, or an older one of the same ABI
+int vka_shader_absent(uint64_t key);        // the game's library loaded and has no shader of key: a prewarm record of an earlier version (vka_shader.c)
 vka_shader *vka_shader_by_key(uint64_t key);   // the game library's shader of key (the library loaded first if needed); NULL = not there or refused
 const vka_shlib *vka_shader_game_lib(void);   // the game's library, loaded if it is not yet; NULL = none usable
 // Modules of shaders idle for DM_VK_MOD_IDLE_S seconds are given back (vka_shader.c "Idle modules given back") and made again when a pipeline asks. Whoever takes a module
@@ -506,8 +529,9 @@ VkShaderModule vka_shader_img_module(vka_shader *s, const vka_imgrt *rt);   // t
 int vka_shader_img_retyped(vka_shader *s, const vka_imgrt *rt);              // 1 when that module is a rewritten one (not the unretyped module of its chosen variant, base or shuffle_lds, it falls back to)
 int vka_shlib_check_all(const vka_shlib *L);   // every module and compute pipeline of L made (DM_VK_SHLIB_CHECK=1): the failures
 int vka_static(VkDeviceSize n, VkDeviceSize align, vka_span *out);   // host-visible memory for the process's life (c1 bytes, the support and zero buffers)
+void vka_am_label(uint64_t handle, const char *fmt, ...) __attribute__((format(printf, 2, 3)));   // vka_dev.c DM_VK_ADDR_REPORT: what a memory object, buffer or image was made for (a GPU page fault's address names it, also once it is gone)
+void vka_static_block_label(void *h, const char *what);   // vka_shader.c: a vka_static_block's memory and buffer labelled (vka_am_label) with what it is for
 
-int vka_shader_absent(uint64_t key);        // the game's library loaded and has no shader of key: a prewarm record of an earlier version (vka_shader.c)
 // ---------- Pipelines (vka_pso.c) ----------
 #include "vka_gkey.h"   // Share the exact pipeline-key layout with prewarm serialization and its tests.
 typedef struct { VkPipelineLayout layout; VkDescriptorSetLayout set0; int push; uint32_t ndesc; } vka_layout;

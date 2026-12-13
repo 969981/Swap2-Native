@@ -297,6 +297,17 @@ static int vsync_tick(vsync_event_t *v) {   // 0: the event is gone and this thr
     return 0;
 }
 __attribute__((weak)) int mtl_link_wait_vsync(uint64_t *seen, uint64_t timeout_ns) { (void)seen; (void)timeout_ns; return 0; }   // nvn_mtl.m
+// The host's own clock (every Android build: it has no display link, so mtl_link_wait_vsync is the weak 0 above): sleep to the deadline in shrinking steps, three quarters
+// of what is left each time and the last 0.1 ms whole, so the kernel's timer slack (50 us for an ordinary Linux thread, more under a phone's power policies) and a late
+// wake-up are not added to every period in full. From Banana Native #925 4f534bdd (MIT)
+static void vsync_sleep_until(uint64_t deadline) {
+    for (unsigned attempt = 0; attempt < 16; ++attempt) {
+        uint64_t now = now_ns(); if (now >= deadline) break;
+        uint64_t left = deadline - now, sleep = left < 100000 ? left : left - left / 4;
+        struct timespec delay = {(time_t)(sleep / 1000000000ull), (long)(sleep % 1000000000ull)};
+        nanosleep(&delay, NULL);
+    }
+}
 static void *vsync_thread(void *arg) {
     vsync_event_t *v = arg;
     dm_host_helper_qos(PLAT_QOS_USER_INTERACTIVE);   // the game paces frames on this event
@@ -304,9 +315,11 @@ static void *vsync_thread(void *arg) {
     uint64_t period = (uint64_t)(1e9 / hz), next = now_ns() + period, seen = 0;
     for (;;) {
         if (!e && mtl_link_wait_vsync(&seen, 2 * period)) { if (!vsync_tick(v)) break; next = now_ns() + period; continue; }
-        uint64_t t = now_ns(); if (next > t) { struct timespec ts = {(time_t)((next - t) / 1000000000ull), (long)((next - t) % 1000000000ull)}; nanosleep(&ts, NULL); }
+        vsync_sleep_until(next);
         if (!vsync_tick(v)) break;
-        next += period; if (now_ns() > next + 4 * period) next = now_ns() + period;   // do not try to catch up when far behind
+        // No catch-up vblanks after a stall (Banana Native #925): a thread held back past the next deadline (a descheduled phone core, a paused app) starts a new
+        // period from now. Before, up to 4 periods late were made up at once, a burst of events that a game pacing its frames on them ran as extra frames
+        next += period; uint64_t after = now_ns(); if (after >= next) next = after + period;
     }
     free(v); return NULL;
 }

@@ -460,6 +460,8 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
             vk.vkDestroyBuffer(V.dev, s.buf, NULL); return 0;
         }
         vk.vkBindBufferMemory(V.dev, s.buf, s.mem, 0);
+        vka_am_label((uint64_t)(uintptr_t)s.mem, "the placed segment of guest %#lx-%#lx (memory)", (unsigned long)lo, (unsigned long)hi);   // (DM_VK_ADDR_REPORT)
+        vka_am_label((uint64_t)(uintptr_t)s.buf, "the placed segment of guest %#lx-%#lx (buffer)", (unsigned long)lo, (unsigned long)hi);
     }
     p1 = mono_ns(); g_ph[0] += p1 - p0;
     nvn_dirty_hold((const void *)lo, n);   // (see the note above prot_known; released after swap_end)
@@ -782,6 +784,17 @@ void vka_mem_describe(uint64_t addr, char *out, size_t n) {
     o += (size_t)snprintf(out + o, n - o, "%d segments; ", g_nsg);
     for (int k = i - 1; k <= i + 1 && o < n; k++) if (k >= 0 && k < g_nsg)
         o += (size_t)snprintf(out + o, n - o, "%s[%#lx-%#lx refs %d mem %#llx] ", k == i ? "*" : "", (unsigned long)g_sg[k].lo, (unsigned long)g_sg[k].hi, g_sg[k].refs, (unsigned long long)(uintptr_t)g_sg[k].mem);
+    pthread_rwlock_unlock(&g_rw);
+}
+// (vka_dev.c am_describe, DM_VK_ADDR_REPORT) the replay's name for a memory object or buffer the driver reported: a live placed segment's, with its guest range.
+// Not under g_rw when the caller already holds it: try only (a fault report from a thread inside the table would otherwise wait on itself)
+void vka_mem_name_handle(uint32_t otype, uint64_t handle, char *out, size_t n) {
+    if (otype != VK_OBJECT_TYPE_DEVICE_MEMORY && otype != VK_OBJECT_TYPE_BUFFER) return;
+    if (pthread_rwlock_tryrdlock(&g_rw)) return;
+    for (int k = 0; k < g_nsg; k++) {
+        uint64_t h = otype == VK_OBJECT_TYPE_DEVICE_MEMORY ? (uint64_t)(uintptr_t)g_sg[k].mem : (uint64_t)(uintptr_t)g_sg[k].buf;
+        if (h == handle) { snprintf(out, n, "placed segment [%#lx-%#lx], refs %d", (unsigned long)g_sg[k].lo, (unsigned long)g_sg[k].hi, g_sg[k].refs); break; }
+    }
     pthread_rwlock_unlock(&g_rw);
 }
 // (vka_dev.c vka_kgsl_fault_report: a GPU page fault's address, a device address, against the placed segments' buffer device addresses; the nearest below when none holds it)
@@ -1642,6 +1655,18 @@ int dm_gfx_fileback_line(char *b, size_t n) {   // hle_nvn.c shp_report: the tot
     pthread_mutex_unlock(&g_fbmu);
     return any;
 }
+// The bytes of guest pools now backed by their files (vka_tex.c img_limit_update: page cache that MemAvailable counts as free, vka_texlimit.h vktl_fb_counted). Called
+// under g_tmu: g_fbmu only tried (its holders never take g_tmu, but a pool's move may hold it a while), the last count kept when it is busy
+uint64_t vka_fileback_bytes(void) {
+    static _Atomic uint64_t last;
+    if (!atomic_load(&g_fb_n)) return 0;
+    if (pthread_mutex_trylock(&g_fbmu)) return atomic_load(&last);
+    uint64_t b = vkfb_tab_bytes(&g_fb);
+    pthread_mutex_unlock(&g_fbmu);
+    atomic_store(&last, b);
+    return b;
+}
+int vka_fileback_kinds(void) { return fb_kinds(); }   // bit 1 shader-code pools, bit 2 texture pools (the RAM saver's); 0 off
 // The readable runs of a range (vka_fileback.h's copies): 0 = a run is not mapped or the runs were not read (not moved then)
 static int fb_runs(uintptr_t lo, uintptr_t hi, prun *pr, int *npr, vkfb_run *rr, int *nrr) {
     *npr = prot_runs(lo, hi, pr, MAXRUN); *nrr = 0;
