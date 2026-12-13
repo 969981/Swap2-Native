@@ -776,9 +776,11 @@
     <string name="s2_gfx_stretch">Растянуть на экран</string>
     <string name="s2_gfx_restart">Применяется при следующем запуске</string>
     <string name="s2_gfx_ram_saver">Экономия RAM (использует хранилище)</string>
-    <string name="s2_gfx_ram_saver_note">Хранит большие пулы текстур в файлах кэша, чтобы снизить нагрузку на RAM. Использует свободное место и пишет при загрузке областей. Применяется при следующем запуске.</string>
+    <string name="s2_gfx_ram_saver_note">Хранит большие пулы текстур в файлах кэша и ограничивает кэш текстур долей RAM телефона, компилируя по одному шейдеру за раз. Использует свободное место и пишет при загрузке областей. Применяется при следующем запуске.</string>
     <string name="s2_gfx_gate">Готовить следующий кадр заранее</string>
     <string name="s2_gfx_gate_note">Готовит следующий кадр, пока GPU ещё рисует предыдущий. Может повысить частоту кадров в некоторых играх (в Ocarina of Time включено по умолчанию). Выключите, если игра останавливается или показывает неверную картинку. Действует со следующего запуска.</string>
+    <string name="s2_gfx_occlusion">Отсечение перекрытых объектов</string>
+    <string name="s2_gfx_occlusion_note">Включено по умолчанию. Отключение повышает FPS, но может вызвать графические сбои: туман, свет и эффекты могут появляться или исчезать там, где не должны. Применяется при следующем запуске.</string>
     <string name="s2_add_checking_one">Проверка %1$s…</string>
     <string name="s2_add_checking_many">Проверка игр: %1$d…</string>
     <string name="s2_add_not_local">Эта папка не находится в памяти телефона. Выберите папку на телефоне (Внутренняя память › …).</string>
@@ -859,6 +861,11 @@
     <string name="s2_gfx_foliage_low">Низкий (без травы, половина растений)</string>
     <string name="s2_gfx_foliage_none">Нет</string>
     <string name="s2_gfx_foliage_note">Меньше травы и растительности — больше кадров в секунду в полях и лесах. Применяется сразу.</string>
+    <string name="s2_gfx_tex_detail">Детализация текстур</string>
+    <string name="s2_gfx_tex_detail_note">«Мягче» убирает самый детальный уровень больших текстур, чтобы сэкономить память; «Мягче всего» убирает два. Применяется при следующем запуске.</string>
+    <string name="s2_gfx_tex_full">Полная</string>
+    <string name="s2_gfx_tex_softer">Мягче</string>
+    <string name="s2_gfx_tex_softest">Мягче всего</string>
     <string name="s2_gfx_effect_volume_fog">Туман</string>
     <string name="s2_gfx_effect_note">Выкл.: эффект не рисуется, ради большего числа кадров в секунду. Применяется сразу.</string>
 </resources>

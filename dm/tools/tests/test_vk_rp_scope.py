@@ -149,13 +149,15 @@ WORK_TEX = re.compile(r'vk\.vkCmd(Copy\w*|FillBuffer|UpdateBuffer|Clear(?:Color|
 COVER_TEX = re.compile(r'vka_barrier\(cb\)|vka_transfer_write_barrier\(cb\)|vkCmdPipelineBarrier\(cb')
 CALLER_TEX = {
     'upload_rows_tracked': 'vka_tex_prepare, which vka_exec.c follows with vka_barrier(g_cb)',
+    'upload_bands_tracked': 'vka_tex_prepare\'s tracked scan, which vka_exec.c follows with vka_barrier(g_cb); its own barrier covers only bands copied before a failure, ahead of the caller\'s whole upload',
     'zero_rows': 'upload_sparse_parts',
     'copy_bound': 'upload_sparse_parts',
     'upload_sparse_parts': 'upload_sparse / sparse_bind / upload_: from img_first_use (vka_barrier at its end) or vka_tex_prepare',
     'upload_mt': 'upload_, from upload (upload_tracked / upload_fill): img_first_use or vka_tex_prepare',
-    'upload_': 'upload: img_first_use or vka_tex_prepare',
+    'upload_': 'upload: img_first_use or vka_tex_prepare; soft_whole records vka_barrier after it (vka_up_cur)',
     'bc_copy': 'BC blocks decoded on the CPU: upload_sparse_parts / upload_mt / upload_ (img_first_use or vka_tex_prepare), and vka_exec.c\'s buffer → texture copy, which ends with vka_barrier(g_cb)',
     'vka_tex_writeback': 'the submission end (vka_exec.c), followed there by the ALL_COMMANDS to HOST barrier; the next submission begins with vka_barrier',
+    'img_copy_all': 'img_storage_upgrade records vka_barrier(cb) right after it; img_move runs from img_drain_blocks in vka_tex_prepare, which vka_exec.c follows with vka_barrier(g_cb)',
 }
 
 

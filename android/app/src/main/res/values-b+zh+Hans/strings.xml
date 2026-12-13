@@ -761,9 +761,11 @@
     <string name="s2_gfx_stretch">拉伸至全屏</string>
     <string name="s2_gfx_restart">下次启动时生效</string>
     <string name="s2_gfx_ram_saver">内存节省（占用存储空间）</string>
-    <string name="s2_gfx_ram_saver_note">将大型纹理池保存在缓存文件中，以减轻内存压力。会占用可用存储空间，并在区域加载时写入。下次启动时生效。</string>
+    <string name="s2_gfx_ram_saver_note">将大型纹理池保存在缓存文件中，并将纹理缓存限制在手机内存的一定比例内，每次只编译一个着色器。会占用可用存储空间，并在区域加载时写入。下次启动时生效。</string>
     <string name="s2_gfx_gate">提前准备下一帧</string>
     <string name="s2_gfx_gate_note">在 GPU 仍在绘制上一帧时准备下一帧。可提高部分游戏的帧率（Ocarina of Time 默认开启）。如果游戏停止或画面不正确，请关闭。下次启动时生效。</string>
+    <string name="s2_gfx_occlusion">遮挡剔除</string>
+    <string name="s2_gfx_occlusion_note">默认开启。关闭可提高帧率，但可能出现图形错误：雾、光照和特效可能在不该出现的地方出现或消失。下次启动时生效。</string>
     <string name="s2_add_checking_one">正在检查 %1$s…</string>
     <string name="s2_add_checking_many">正在检查 %1$d 款游戏…</string>
     <string name="s2_add_not_local">该文件夹不在此手机的存储空间中。请选择手机上的文件夹（内部存储 › …）。</string>
@@ -844,6 +846,11 @@
     <string name="s2_gfx_foliage_low">低(无草,一半的植物)</string>
     <string name="s2_gfx_foliage_none">无</string>
     <string name="s2_gfx_foliage_note">减少草和植被,提高田野和森林中的帧率。立即生效。</string>
+    <string name="s2_gfx_tex_detail">纹理细节</string>
+    <string name="s2_gfx_tex_detail_note">“较柔和”省去大型纹理最精细的一级以节省内存；“最柔和”省去两级。下次启动时生效。</string>
+    <string name="s2_gfx_tex_full">完整</string>
+    <string name="s2_gfx_tex_softer">较柔和</string>
+    <string name="s2_gfx_tex_softest">最柔和</string>
     <string name="s2_gfx_effect_volume_fog">雾</string>
     <string name="s2_gfx_effect_note">关闭:不绘制此效果,以提高帧率。立即生效。</string>
 </resources>

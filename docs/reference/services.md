@@ -849,6 +849,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** with `DM_AUDIO=1`, a run to the first room has no `[diag]` line and the frame counter keeps advancing.
 - **Found on:** [Well Dweller](../../dm/games/0100217023F6C000/README.md) (SDK 22.2.0), in `std::chrono::steady_clock::now()` called from GameMaker's frame-timing helper.
 
+### A game's own exit (`svcExitProcess`) ends the process cleanly
+
+- **Symptom:** a game that quits by itself (a Quit item in its menu, or its engine's error exit) ends as a crash: the log's last lines are `SVC 0x7 x0=… x1=0 x2=0 (placeholder returns success)`, `[diag] abort at :  (:0) message format`, `game called nn::diag abort: Result 0, call site sdk+…`, then `FATAL game aborted` and `CRASH sig=6`. On Android the launcher then tells the player the game was stopped ("The game reached something the app cannot handle yet"), and the crash handler can note the pipeline being built as one that kills the driver (`deadly_note`).
+- **Cause:** SVC 0x07 `svcExitProcess` had no case in `svc_dispatch`, so the placeholder answered success and returned. The SDK's exit path (`exit` / `_exit` → `__nnmusl_ProcessExit` → `nnosExitProcess`) does not expect the call to return: it goes on into `nn::diag::Abort` with an empty message.
+- **Fix:** `case 0x07` in `svc_dispatch` (`hle_svc.c`) logs `svcExitProcess: the game ended its process (return address …)` and calls `dm_host_shutdown("svcExitProcess")` (`hle_lifecycle.c`): the DM_REC / cheat state is written, audio and graphics drained, then `_exit(0)`. A weak `dm_host_shutdown` in `hle_svc.c` ends a fixture that includes the file alone with `_exit(0)`. The Android launcher already takes that end as normal: Android's exit reason is `EXIT_SELF` with status 0 and the log has `graceful exit`, so `ExitNotice.cause` gives no notice (`LogDigest`: "ran and exited normally"). Ported from upstream nxnative `79c22ce40b` (MIT; its socket `sin_len` part is not in this port).
+- **Check:** `t_svc_memory` calls SVC 7 in a child process and checks that it exits with status 0 instead of returning.
+- **Found on:** upstream: Portal 2 (`0100ABD01785C000`, 1.0.3, SDK 13.3.0; no profile in this repository), whose engine exits through `Plat_ExitProcess` when its LAN sockets fail. The same placeholder line came before the abort in [The friends notification queue opens offline](#the-friends-notification-queue-opens-offline) (Beach Buggy Racing 2).
+
 ## Modules and symbols
 
 ### Host symbol indexes avoid repeated name scans

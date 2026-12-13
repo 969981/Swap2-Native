@@ -761,9 +761,11 @@
     <string name="s2_gfx_stretch">画面に引き伸ばす</string>
     <string name="s2_gfx_restart">次回の起動から反映</string>
     <string name="s2_gfx_ram_saver">RAM 節約(ストレージを使用)</string>
-    <string name="s2_gfx_ram_saver_note">大きなテクスチャープールをキャッシュファイルに置き、RAM の負担を減らします。空きストレージを使い、エリアの読み込み時に書き込みます。次回の起動から反映されます。</string>
+    <string name="s2_gfx_ram_saver_note">大きなテクスチャープールをキャッシュファイルに置き、テクスチャーキャッシュを端末の RAM の一定割合に抑え、シェーダーは一度に1つずつコンパイルします。空きストレージを使い、エリアの読み込み時に書き込みます。次回の起動から反映されます。</string>
     <string name="s2_gfx_gate">次のフレームを先に準備</string>
     <string name="s2_gfx_gate_note">GPUが前のフレームを描画している間に、次のフレームを準備します。一部のゲームでフレームレートが上がることがあります（Ocarina of Timeでは初期設定でオン）。ゲームが止まる、または画面がおかしい場合はオフにしてください。次回の起動から有効です。</string>
+    <string name="s2_gfx_occlusion">オクルージョン</string>
+    <string name="s2_gfx_occlusion_note">既定でオン。オフにするとフレームレートが上がりますが、グラフィックの不具合が出ることがあります（霧・光・エフェクトが本来と違う場所で表示されたり消えたりします）。次回起動時に適用されます。</string>
     <string name="s2_add_checking_one">%1$s を確認中…</string>
     <string name="s2_add_checking_many">%1$d 本のゲームを確認中…</string>
     <string name="s2_add_not_local">そのフォルダーはこのスマートフォンのストレージにありません。スマートフォン内のフォルダー(内部ストレージ › …)を選んでください。</string>
@@ -844,6 +846,11 @@
     <string name="s2_gfx_foliage_low">低(草なし、植物を半分に)</string>
     <string name="s2_gfx_foliage_none">なし</string>
     <string name="s2_gfx_foliage_note">草木を減らして、草原や森でのフレームレートを上げます。すぐに反映されます。</string>
+    <string name="s2_gfx_tex_detail">テクスチャーの精細さ</string>
+    <string name="s2_gfx_tex_detail_note">「やや低め」は大きなテクスチャーの最も細かい段階を省いてメモリを節約します。「最低」は2段階省きます。次回の起動から反映されます。</string>
+    <string name="s2_gfx_tex_full">フル</string>
+    <string name="s2_gfx_tex_softer">やや低め</string>
+    <string name="s2_gfx_tex_softest">最低</string>
     <string name="s2_gfx_effect_volume_fog">霧</string>
     <string name="s2_gfx_effect_note">オフ:このエフェクトを描画せず、フレームレートを上げます。すぐに反映されます。</string>
 </resources>

@@ -375,18 +375,30 @@ static void rt_range(const vka_img *im, const view_t *v, int has_v, uint32_t *lv
 // not drawn into, as before, logged. DM_VK_BC_RT=0: none (the earlier behaviour). Ported from upstream Banana Native (eden/v0.3.42): Splatoon Raiders' run-time BC4 / BC5
 // textures (the player's arms and legs, the Yes / No bubbles' labels: docs/reference/rendering.md) were left empty
 static int bc_fmt(const vka_fmt *f) { return f->bw > 1 || f->bh > 1; }   // (vka_tex.c compressed)
-static struct { int fmt; uint32_t w, h, nl; tex_t t; } g_bcsh[16]; static int g_nbcsh;   // (the recording thread only)
+// The shadow shapes: a table that grows 16, 32, ... up to BCSH_MAX (from peanuts-native a0c9ee8d, MIT: it held 16, and a 17th shape was not drawn into; the opening
+// of Splatoon 3 12.0.1 asks for 96). Each entry is a block of its own, so a shadow's tex_t keeps its address when the table grows
+typedef struct { int fmt; uint32_t w, h, nl; tex_t t; } bcsh_ent;
+#define BCSH_MAX 256
+static bcsh_ent **g_bcsh; static int g_nbcsh, g_bcsh_cap;   // (the recording thread only)
 static vka_img *bcrt_shadow(int fmt, uint32_t w, uint32_t h, uint32_t nl) {
-    int k = 0; while (k < g_nbcsh && !(g_bcsh[k].fmt == fmt && g_bcsh[k].w == w && g_bcsh[k].h == h && g_bcsh[k].nl == nl)) k++;
+    int k = 0; while (k < g_nbcsh && !(g_bcsh[k]->fmt == fmt && g_bcsh[k]->w == w && g_bcsh[k]->h == h && g_bcsh[k]->nl == nl)) k++;
     if (k == g_nbcsh) {
-        if (k == 16) { VRED_ONCE("block-compressed render targets: more than 16 shadow shapes: the rest are not drawn into"); return NULL; }
-        tex_t *t = &g_bcsh[k].t; memset(t, 0, sizeof *t);
+        if (k == BCSH_MAX) { VRED_ONCE("block-compressed render targets: more than %d shadow shapes: the rest are not drawn into", BCSH_MAX); return NULL; }
+        if (k == g_bcsh_cap) {
+            int cap = g_bcsh_cap ? 2 * g_bcsh_cap : 16; if (cap > BCSH_MAX) cap = BCSH_MAX;
+            bcsh_ent **next = realloc(g_bcsh, (size_t)cap * sizeof *next);
+            if (!next) { VRED_ONCE("block-compressed render targets: the shadow table could not grow: the rest are not drawn into"); return NULL; }
+            g_bcsh = next; g_bcsh_cap = cap;
+        }
+        bcsh_ent *e = calloc(1, sizeof *e);
+        if (!e) { VRED_ONCE("block-compressed render targets: no memory for a shadow shape: not drawn into"); return NULL; }
+        tex_t *t = &e->t;
         t->d.target = nl > 1 ? NVN_TEXTURE_TARGET_2D_ARRAY : NVN_TEXTURE_TARGET_2D; t->d.format = (uint32_t)fmt; t->d.width = w; t->d.height = h; t->d.depth = nl; t->d.levels = 1;
         nvn_tex_layout(&t->d, &t->L); t->serial = nvn_new_serial();
-        g_bcsh[k].fmt = fmt; g_bcsh[k].w = w; g_bcsh[k].h = h; g_bcsh[k].nl = nl; g_nbcsh++;
+        e->fmt = fmt; e->w = w; e->h = h; e->nl = nl; g_bcsh[g_nbcsh++] = e;
         VLOG("block-compressed render target: a shadow of %ux%u x%u in NVN format %#x (serial %llu)", w, h, nl, (unsigned)fmt, (unsigned long long)t->serial);
     }
-    return vka_tex_get(&g_bcsh[k].t, g_cb);   // (looked up each time: the image may have been let go and made again)
+    return vka_tex_get(&g_bcsh[k]->t, g_cb);   // (looked up each time: the image may have been let go and made again)
 }
 static VkImageCopy bcrt_region(const vka_img *im, uint32_t lv, uint32_t l0, uint32_t nl, uint32_t bw, uint32_t bh, int back) {
     int is3d = im->d.target == NVN_TEXTURE_TARGET_3D;
@@ -1589,10 +1601,15 @@ static void vin_bind(const vka_dstate *d) {
 }
 
 // The guest indices of an indexed draw as 32-bit values (the CPU's view): for primitives Vulkan has no topology for and 8-bit indices on a device without them
+// (32-bit indices are read straight into the result, narrower ones widened in a loop per width: Banana Native #927 c984a803, MIT)
 static uint32_t *read_indices(uint64_t addr, int itype, uint32_t count) {
-    size_t isz = itype == 0 ? 1 : itype == 1 ? 2 : 4; uint8_t *raw = malloc(isz * count + 4); uint32_t *o = malloc(4 * (size_t)count + 4);
-    if (!raw || !o || !cpu_read(addr, raw, isz * count)) { free(raw); free(o); return NULL; }
-    for (uint32_t i = 0; i < count; i++) o[i] = isz == 1 ? raw[i] : isz == 2 ? ((uint16_t *)raw)[i] : ((uint32_t *)raw)[i];
+    size_t isz = itype == 0 ? 1 : itype == 1 ? 2 : 4; uint32_t *o = malloc(4 * (size_t)count + 4);
+    if (!o) return NULL;
+    if (isz == 4) { if (cpu_read(addr, o, 4 * (size_t)count)) return o; free(o); return NULL; }
+    uint8_t *raw = malloc(isz * count + 4);
+    if (!raw || !cpu_read(addr, raw, isz * count)) { free(raw); free(o); return NULL; }
+    if (isz == 1) for (uint32_t i = 0; i < count; i++) o[i] = raw[i];
+    else { const uint16_t *s = (const uint16_t *)raw; for (uint32_t i = 0; i < count; i++) o[i] = s[i]; }
     free(raw); return o;
 }
 
@@ -1821,10 +1838,11 @@ static int qdx_args(uint64_t ind, vka_span *out) {
 // DM_VK_DRAW_LOG=<n> (live): the first n draws of each frame, one line each with its index in the frame, its vertex and fragment shaders, its colour targets (serial, size,
 // level), the channel mask and target 0's blend, then one line per texture it samples (binding, texture ID, sampler ID and the texture as vka_tex_id_desc tells it). With
 // nxreplay and --dump-gpu it shows which draw writes a picture and from what
+static unsigned long long g_dl_nd; static uint64_t g_dl_fr = ~0ull;   // (the frame's draw index, also for DM_VK_RP_SPLIT_CALLS)
 static void draw_log(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const p_draw *dw, const p_draw_idx *di) {
-    uint64_t vka_frame(void); static unsigned long long nd; static uint64_t fr = ~0ull; static int lg;
-    if (vka_frame() != fr) { fr = vka_frame(); lg = (int)VKA_ENV("DM_VK_DRAW_LOG", 0); nd = 0; }
-    unsigned long long k = nd++; if (lg <= 0 || k >= (unsigned long long)lg) return;
+    uint64_t vka_frame(void); static int lg;
+    if (vka_frame() != g_dl_fr) { g_dl_fr = vka_frame(); lg = (int)VKA_ENV("DM_VK_DRAW_LOG", 0); g_dl_nd = 0; }
+    unsigned long long k = g_dl_nd++; if (lg <= 0 || k >= (unsigned long long)lg) return;
     // (sh NULL: a zero-count draw vka_draw returns early for, DM_VK_ZERO_DRAW. It still takes its index, as it did when it was recorded, so an index means the same draw
     // with the switch on or off)
     if (!sh) { VLOG("draw %llu: %s 0: nothing recorded (DM_VK_ZERO_DRAW)", k, dw ? "count" : "indexed"); return; }
@@ -2051,7 +2069,21 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     if (bh) { g_bar_late++; g_bar_late_why[bh]++; vka_rp_end(); }   // the game barrier taken inside the pass is needed here: the pass ends (its barrier: the draws before it read, its attachment writes visible) first
     // The pass wrote its depth / stencil and this draw, which stays in it, samples that attachment: the pass ends first ("Depth sampled after the pass wrote it")
     int dfeed_on = VKA_ENV("DM_VK_DEPTH_FEEDBACK_SPLIT", 1);
-    if (R.on && R.dwrote && dfeed_on && rt_same(rt, has_rt, &R.rt, R.has_rt) && vka_dfeed_split(dfeed_sampled(sh, d), R.dwrote, dfeed_on)) { dfeed_note(sh[1]); vka_rp_end(); }
+    // DM_VK_DEPTH_FEEDBACK_SPLIT=2 (diagnostic): also where the pass did not write its depth, so each draw that samples a depth attachment it only tests against runs in a pass
+    // of its own (Ocarina of Time's Castle Town halo on Qualcomm 891.17, 2026-12-13: the scene's colour pass tests and samples its depth with writes off)
+    int dfw = R.dwrote || dfeed_on >= 2;
+    if (R.on && dfw && dfeed_on && rt_same(rt, has_rt, &R.rt, R.has_rt) && vka_dfeed_split(dfeed_sampled(sh, d), dfw, dfeed_on)) { dfeed_note(sh[1]); vka_rp_end(); }
+    // DM_VK_RP_SPLIT_CALLS=<from>-<to>[:samples] (diagnostic): the open pass ends before each draw of the frame whose index (DM_VK_DRAW_LOG's) is in from..to; with
+    // ":samples", only before those that sample the pass's depth (as DM_VK_DEPTH_FEEDBACK_SPLIT=2 does everywhere). It bisects which pass ends of =2 matter (Ocarina of
+    // Time's Castle Town halo on Qualcomm 891.17, 2026-12-13)
+    if (R.on) {
+        static uint64_t sfr = ~0ull; static unsigned long long sa, sb; static int son, ssm;
+        uint64_t vka_frame(void);
+        if (vka_frame() != sfr) { sfr = vka_frame(); char s[64]; son = vka_env_str("DM_VK_RP_SPLIT_CALLS", s, sizeof s) && *s;
+            if (son) { char *e; sa = strtoull(s, &e, 10); sb = *e == '-' ? strtoull(e + 1, &e, 10) : sa; ssm = !strcmp(e, ":samples"); } }
+        unsigned long long k = vka_frame() == g_dl_fr ? g_dl_nd : 0;
+        if (son && k >= sa && k <= sb && rt_same(rt, has_rt, &R.rt, R.has_rt) && (!ssm || dfeed_sampled(sh, d))) vka_rp_end();
+    }
     if (vka_nan_on() >= 2 && sh[1] && !d->rast_discard && vka_nan_probe(sh[1]->key)) {   // DM_VK_NANSCAN_FS: this draw's sampled textures, scanned before it
         char why[8]; int n = vka_walk(&d->b, 1, sh[1]->e, sh[1]->b, sh[1]->lib->h->ssbo_align, 0, rd_cb, NULL, g_res, 512, NULL, why, sizeof why), m = 0;
         static vka_img *ims[64]; static int bs[64], ts[64];
@@ -2329,16 +2361,28 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         else vk.vkCmdDraw(g_cb, (uint32_t)dw->count, inst, (uint32_t)dw->first, binst);
     } else if (list_restart) {
         if (di->count <= 0) return;
-        uint32_t count = (uint32_t)di->count, *src = read_indices(di->ibuf, di->itype, count);
-        if (!src) SKIP("triangle-list restart indices at %#llx are not readable: the draw is skipped", (unsigned long long)di->ibuf);
-        count = vka_tri_list_restart(src, count, d->restart.index);
-        vka_span s;
-        if (count && vka_scratch(4 * (VkDeviceSize)count, 4, &s)) {
-            memcpy(s.ptr, src, 4 * (size_t)count);
-            ib_bind(s.buf, s.off, VK_INDEX_TYPE_UINT32);
-            vk.vkCmdDrawIndexed(g_cb, count, inst, 0, di->base_vertex, binst);
+        // A marker the index type cannot hold (0xffffffff with 16-bit indices) never matches (the indices are compared zero-extended): the original index buffer is
+        // bound, its incomplete last triangle left out (restart is off for lists: DY.pr above). Else the complete triangles are compacted into scratch indices.
+        // From Banana Native #927 c984a803 (MIT): Odyssey's index compaction was a third of the replay's CPU time there
+        uint32_t count = (uint32_t)di->count, maxi = di->itype == 0 ? 0xffu : di->itype == 1 ? 0xffffu : 0xffffffffu;
+        uint32_t plain = vka_tri_list_plain_count(count, d->restart.index, maxi);
+        size_t isz = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4;
+        VkBuffer ib; VkDeviceSize io;
+        if (plain && (isz != 1 || V.idx8) && addr_need(di->ibuf, isz * (uint64_t)count, &ib, &io, "an index buffer") && io % isz == 0) {
+            ib_bind(ib, io, isz == 1 ? VK_INDEX_TYPE_UINT8 : VK_INDEX_TYPE_UINT16);   // (a 32-bit type has no marker out of range)
+            vk.vkCmdDrawIndexed(g_cb, plain, inst, 0, di->base_vertex, binst);
+        } else {
+            uint32_t *src = read_indices(di->ibuf, di->itype, count);
+            if (!src) SKIP("triangle-list restart indices at %#llx are not readable: the draw is skipped", (unsigned long long)di->ibuf);
+            count = vka_tri_list_restart(src, count, d->restart.index);
+            vka_span s;
+            if (count && vka_scratch(4 * (VkDeviceSize)count, 4, &s)) {
+                memcpy(s.ptr, src, 4 * (size_t)count);
+                ib_bind(s.buf, s.off, VK_INDEX_TYPE_UINT32);
+                vk.vkCmdDrawIndexed(g_cb, count, inst, 0, di->base_vertex, binst);
+            }
+            free(src);
         }
-        free(src);
     } else {
         VkBuffer ib; VkDeviceSize io; VkIndexType it = di->itype == 0 ? VK_INDEX_TYPE_UINT8 : di->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
         size_t isz = di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4;

@@ -17,6 +17,7 @@
 #include "vka_ubq.h"   // inline uniform updates' ranges and batch rule (t_android_ubq.c)
 #include "vka_rcix.h"   // render conditions: the newest report in flight by address (t_android_rcix.c)
 #include "vka_oqbatch.h"   // occlusion queries: a completed list's reads and resets in batches (t_android_rcix.c)
+#include "vka_oqflush.h"   // occlusion queries handed back at every submission's end (peanuts-native eafa425e, MIT; t_android_oqflush.c)
 #include "vka_dlss.h"   // NVN2's DLSS stand-ins (vka_dlss.c, vka_fsr3.c): dlss_eval
 #include "vka_ndsr.h"   // vka_ndsr_note_rt (OP_SET_RT)
 #include <sys/prctl.h>
@@ -37,7 +38,7 @@ static int g_chunk_draws = -1, g_nx; static uint64_t g_chunk_d0;   // chunk(): d
 static VkCommandPool g_pool;
 static VkCommandBuffer g_cb;   // the submission being recorded (NULL without a device)
 VkCommandBuffer vka_rp_cb(void) { return g_cb; }
-typedef struct { int kind; uint32_t mode, v, type; uint64_t addr, q0, q1; uint32_t ord, fr; uint64_t k1, k2; uint32_t ent; } pop;   // kind 1 event, 2 counter report, 3 frame span, 4 counted samples-passed report, 5 occlusion queries given back unread (q0..q1: their sequence numbers), 6 a samples-passed report this frame does not count: the report address's last count again (DM_VK_OQ_REUSE), 9 a callback (vka_rp_post_done: addr the function, q0 its argument)
+typedef struct { int kind; uint32_t mode, v, type; uint64_t addr, q0, q1; uint32_t ord, fr; uint64_t k1, k2; uint32_t ent; uint64_t seg; } pop;   // kind 1 event, 2 counter report, 3 frame span, 4 counted samples-passed report, 5 occlusion queries given back unread (q0..q1: their sequence numbers), 6 a samples-passed report this frame does not count: the report address's last count again (DM_VK_OQ_REUSE), 9 a callback (vka_rp_post_done: addr the function, q0 its argument), 10 occlusion queries of a segment handed back at a submission's end, their sum kept for its report (oq_flush; seg: the samples-passed segment of kinds 4-7 and 10)
 static pop *g_post; static int g_npost, g_postcap;
 static uint64_t g_frame, g_stat_ops, g_stat_draws, g_stat_skipped;
 static int g_origin_ll = 1, g_queue_origin_ll = 1, g_depth_zero;
@@ -287,6 +288,10 @@ static _Atomic uint64_t g_oq_ready, g_oq_freed;   // queries below ready are res
 static uint64_t g_oq_acc; static pthread_mutex_t g_oq_mu = PTHREAD_MUTEX_INITIALIZER;   // the running count (the completion thread; vka_fence_cpu may run a submission's effects on another)
 static uint64_t g_oqs_reset, g_oqs_rep, g_oqs_nores, g_oqs_q, g_oqs_full, g_oqs_skip, g_oqs_fly;
 static uint64_t g_oqs_col, g_oqs_colq;   // draws writing colour while counting, and those counted 1 without a query (DM_VK_OQ_DEPTH_ONLY)
+// Segments no report reads (oq_dead_scan): the draws after a report whose next samples-passed record is a reset. The reset drops what they counted (oq_reset: kind 5),
+// so they begin no query (DM_VK_OQ_DEAD, live, default 1); every report reads what it read. Ocarina of Time resets and reports around each object, and the draws
+// between one object's report and the next one's reset were counted in queries nobody read, each paid in every bin of a GMEM pass
+static int g_oq_dead; static uint64_t g_oqs_deadd, g_oqs_deadq;   // the open segment is dead; statistics: draws in dead segments, queries they began (or would have)
 static uint64_t g_oqp_cur, g_oqs_passes, g_oqs_pmax, g_oqs_din;   // the queries' pattern (oq_stats): queries in the open pass, passes that held any, the most in one, draws counted inside a query
 // Occlusion reuse (DM_VK_OQ_REUSE=<n>, read once at the first samples-passed reset; default 1 = every report counted). Off by default since 2026-11-15 19:00: with 3,
 // Ocarina of Time drew light effects over Link (bright white streaks on his back by Mido, 2 of 4 screenshots; none with 1, with the new or the old library): a light
@@ -334,6 +339,14 @@ int vka_oq_key_wanted(void) {   // vka_draw: whether this draw's content keys ar
     return g_oq_count && g_cb && !g_oq_sk_set && (g_oq_keyon || g_oq_reuse > 1);
 }
 static _Atomic uint64_t g_oqs_unav, g_oqs_zero;   // statistics (oq_stats)
+// Queries handed back at every submission's end (oq_flush, DM_VK_OQ_RETIRE; from peanuts-native eafa425e, MIT; the same idea in Banana Native dfbe300a): see
+// vka_oqflush.h. The replay numbers the segments a report or reset ends (g_oq_seg); a submission's queries of the open segment go to the completion thread as a piece
+// (kind 10), which reads them, gives them back and keeps their sum in g_oqp (g_oq_mu) for that segment's report (or drops it at that segment's reset). The running
+// count and the reports' "from 0 after a reset" are not touched, so each report reads what it read without pieces
+enum { OQP_N = 64 };   // (at most one segment's pieces wait at a time: vka_oqflush.h)
+static uint64_t g_oq_seg; static int g_oq_pieces, g_oq_retire = -1;   // the open segment's number; a piece of it was posted; DM_VK_OQ_RETIRE (read once)
+static vkoq_part g_oqp[OQP_N];
+static uint64_t g_oqs_flush, g_oqs_fheld; static _Atomic uint64_t g_oqs_pmeet;   // statistics: pieces posted, submission ends that kept their queries (a list waits), table meetings
 static int g_oq_batch_on;                  // DM_VK_OQ_BATCH (read once in oq_on, before g_oq is 1)
 static uint64_t g_oqb_pairs[2 * OQ_N];     // a list's {result, availability} pairs (g_oq_mu)
 static uint64_t g_oq_gb_end;               // the highest sequence given back so far (g_oq_mu; the out-of-order diagnostic only)
@@ -378,7 +391,22 @@ void vka_oq_pass_end(void) {   // vka_rp_end: the pass's query ends before the p
 // counts such a draw 1 without a query (the report reads visible: never a hidden object drawn, at worst one drawn that was hidden), so a segment of colour draws only
 // begins no query; a query a depth-only draw began keeps counting the colour draws after it. Not on by default: an NVN game may count a colour draw on purpose (a lens
 // flare's visible fraction, the sun's); the statistics line counts the colour draws met while counting either way, for an A/B on the phone
+// DM_VK_OQ_ONLY=<from>[-<to>] (diagnostic, read once a frame): only the draws whose place among this frame's calls here is in from..to may begin a query; the others count
+// 1 sample without one, as a draw met with the ring full. With nxreplay, whose render conditions are the capture's, it changes no answer, only where queries are recorded:
+// it bisects which pass a query changes (Ocarina of Time's Castle Town halo on Qualcomm 891.17, 2026-12-13). Each frame's call count is logged (the first 4 frames)
+static int oq_only_out(void) {
+    uint64_t vka_frame(void); static uint64_t fr = ~0ull; static unsigned long long n, a, b; static int on, said;
+    if (vka_frame() != fr) {
+        if (fr != ~0ull && on && said < 4) { said++; VLOG("DM_VK_OQ_ONLY: %llu draws met in frame %llu, queries begun only by %llu-%llu", n, (unsigned long long)fr, a, b); }
+        fr = vka_frame(); n = 0; char s[64]; on = vka_env_str("DM_VK_OQ_ONLY", s, sizeof s) && *s;
+        if (on) { char *e; a = strtoull(s, &e, 10); b = *e == '-' ? strtoull(e + 1, NULL, 10) : ~0ull; }
+    }
+    unsigned long long i = n++;
+    if (on && (i == a || i == b) && said < 4) VLOG("DM_VK_OQ_ONLY: the next draw is call %llu of the frame (%s of the range)", i, i == a ? "first" : "last");   // (lines up with DM_VK_DRAW_LOG's)
+    return on && (i < a || i > b);
+}
 void vka_oq_draw(uint64_t k1, uint64_t k2, int colour) {   // vka_draw: a draw about to be recorded in the open pass; while counting, the pass's first draw (or the first after a report) begins a query
+    int only_out = oq_only_out();
     if (g_oq_count && !g_oq_sk_set) {
         g_oq_sk1 = k1; g_oq_sk2 = k2; g_oq_sk_set = 1; g_oq_sent = 0; g_oq_skip = 0;
         if (g_oq_reuse > 1 && k1) {   // this report's object: repeated when it has a count, is not doubled lately and it is not its frame to be counted
@@ -395,8 +423,11 @@ void vka_oq_draw(uint64_t k1, uint64_t k2, int colour) {   // vka_draw: a draw a
         }
     }
     if (g_oq_count && g_oq_open && g_cb) g_oqs_din++;
+    if (g_oq_count && g_cb && g_oq_dead) g_oqs_deadd++;
     if (!g_oq_count || g_oq_open || !g_cb || (g_oq_skip && !g_oq_rcheck)) { if (colour && g_oq_count && g_cb) g_oqs_col++; return; }
+    if (g_oq_dead) { g_oqs_deadq++; if (VKA_ENV("DM_VK_OQ_DEAD", 1)) { if (colour) g_oqs_col++; return; } }   // no report reads this segment: no query
     if (colour) { g_oqs_col++; if (VKA_ENV("DM_VK_OQ_DEPTH_ONLY", 0)) { g_oq_lost++; g_oqs_colq++; return; } }
+    if (only_out) { g_oq_lost++; return; }   // (DM_VK_OQ_ONLY)
     uint64_t ready = atomic_load_explicit(&g_oq_ready, memory_order_acquire);
     if (g_oq_head >= ready) { g_oq_lost++; g_oqs_full++; return; }   // the ring is full (or not reset yet): this draw counts 1
     uint64_t base = OQ.host ? ready - OQ_N : atomic_load_explicit(&g_oq_freed, memory_order_relaxed);
@@ -410,7 +441,8 @@ static void oq_reset(void) {   // OP_RESET_COUNTER(SAMPLES_PASSED)
     g_oqs_reset++;
     if (!oq_on()) return;
     oq_close();
-    if (g_oq_head > g_oq_seg0) post((pop){5, 0, 0, 0, 0, g_oq_seg0, g_oq_head});   // the queries since the last report: no report reads them
+    if (g_oq_head > g_oq_seg0 || g_oq_pieces) post((pop){5, 0, 0, 0, 0, g_oq_seg0, g_oq_head, .seg = g_oq_seg});   // the queries since the last report: no report reads them (nor its pieces: oq_flush)
+    g_oq_seg++; g_oq_pieces = 0;
     oq_start();
 }
 // The running count starts from 0: at a samples-passed reset (oq_reset), or at the first report of a game that never resets (oq_report)
@@ -435,8 +467,8 @@ static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_P
     // the next counted report, whose fence is later than those of the submissions that began its queries (the draws dropped meanwhile count 1: OP_DRAW)
     if (!g_cb) return 0;
     if (g_oq_skip && !g_oq_rcheck) {   // not counted this frame (DM_VK_OQ_REUSE): the object's last count, in order with the other reports
-        g_oqs_reused++; post((pop){6, 0, 0, t, ad, 0, 0, .ord = (uint32_t)(g_oq_kres - 1), .k1 = g_oq_sk1, .k2 = g_oq_sk2, .ent = g_oq_sent});
-        g_oq_seg0 = g_oq_head; g_oq_fresh = 0; g_oq_lost = 0; g_oq_sk_set = 0; g_oq_sent = 0; g_oq_skip = 0;
+        g_oqs_reused++; post((pop){6, 0, 0, t, ad, 0, 0, .ord = (uint32_t)(g_oq_kres - 1), .k1 = g_oq_sk1, .k2 = g_oq_sk2, .ent = g_oq_sent, .seg = g_oq_seg});
+        g_oq_seg0 = g_oq_head; g_oq_fresh = 0; g_oq_lost = 0; g_oq_sk_set = 0; g_oq_sent = 0; g_oq_skip = 0; g_oq_seg++; g_oq_pieces = 0;
         return 1;
     }
     // Qualcomm's 891.x miscounts consecutive occlusion queries kept in one render pass: Ocarina of Time's cave walls and Death Mountain Trail rocks vanished on 891.14
@@ -452,8 +484,8 @@ static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_P
     }
     oq_close();   // (draws after it begin a new query)
     if (g_oq_skip) g_oqs_reused++;
-    post((pop){g_oq_skip ? 7 : 4, (uint32_t)g_oq_fresh, g_oq_lost, t, ad, g_oq_seg0, g_oq_head, .ord = (uint32_t)(g_oq_kres - 1), .fr = (uint32_t)g_oq_kframe, .k1 = g_oq_sk1, .k2 = g_oq_sk2, .ent = g_oq_sent});
-    g_oq_seg0 = g_oq_head; g_oq_sk_set = 0; g_oq_sk1 = g_oq_sk2 = 0; g_oq_sent = 0; g_oq_skip = 0; g_oq_fresh = 0; g_oq_lost = 0;
+    post((pop){g_oq_skip ? 7 : 4, (uint32_t)g_oq_fresh, g_oq_lost, t, ad, g_oq_seg0, g_oq_head, .ord = (uint32_t)(g_oq_kres - 1), .fr = (uint32_t)g_oq_kframe, .k1 = g_oq_sk1, .k2 = g_oq_sk2, .ent = g_oq_sent, .seg = g_oq_seg});
+    g_oq_seg0 = g_oq_head; g_oq_sk_set = 0; g_oq_sk1 = g_oq_sk2 = 0; g_oq_sent = 0; g_oq_skip = 0; g_oq_fresh = 0; g_oq_lost = 0; g_oq_seg++; g_oq_pieces = 0;
     if (split) vka_rp_end();
     return 1;
 }
@@ -473,7 +505,7 @@ static void oq_batch_init(oq_batch *b, const pop *ops, int n) {
     memset(b, 0, sizeof *b);
     if (g_oq != 1 || !OQ.pool || !g_oq_batch_on) return;
     oqb_plan p = {0};
-    for (int i = 0; i < n; i++) if (ops[i].kind == 4 || ops[i].kind == 5 || ops[i].kind == 7) oqb_add(&p, ops[i].q0, ops[i].q1);   // (a given-back segment is read unused: harmless after its fence, and keeps the list contiguous)
+    for (int i = 0; i < n; i++) if (ops[i].kind == 4 || ops[i].kind == 5 || ops[i].kind == 7 || ops[i].kind == 10) oqb_add(&p, ops[i].q0, ops[i].q1);   // (a given-back segment is read unused: harmless after its fence, and keeps the list contiguous)
     if (!oqb_ok(&p, OQ_N)) return;
     for (uint64_t q = p.first; q < p.last;) {
         uint32_t s = (uint32_t)(q % OQ_N), k = oqb_chunk(q, p.last, OQ_N, OQ_BATCH);
@@ -506,8 +538,9 @@ static void oq_batch_release(const oq_batch *b) {
     } else atomic_store_explicit(&g_oq_freed, b->last, memory_order_release);
 }
 static void oq_done(const pop *o, uint64_t ticks, const oq_batch *b) {   // the completion thread, after the fence of the submission that recorded o (post_run holds g_oq_mu)
+    if (o->kind == 5 || o->kind == 6) vkoq_part_take(g_oqp, OQP_N, o->seg);   // (a reset, or a report that repeats a count: its segment's pieces are not read)
     if (o->kind == 6) { const oqk_ent *e = &g_oqk[o->ent - 1]; g_oq_acc = atomic_load_explicit(&e->key, memory_order_relaxed) == oqk_key(o->k1, o->k2) && atomic_load(&e->valid) ? atomic_load(&e->val) : 1; uint64_t rec[2] = {g_oq_acc, ticks}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec); return; }
-    if (o->kind == 4 || o->kind == 7) {
+    if (o->kind == 4 || o->kind == 7 || o->kind == 10) {
         uint64_t sum = o->v, r[2 * OQ_RB];   // (the draws that count 1)
         if (b->on && o->q0 >= b->first && o->q1 <= b->last && o->q1 > o->q0) {   // read with the list (oq_batch_init)
             uint64_t un = 0; sum += oqb_sum(&g_oqb_pairs[2 * (size_t)(o->q0 - b->first)], (size_t)(o->q1 - o->q0), &un);
@@ -520,6 +553,11 @@ static void oq_done(const pop *o, uint64_t ticks, const oq_batch *b) {   // the 
             for (uint32_t i = 0; i < k; i++) if (e < 0 || !r[2 * i + 1]) { sum++; atomic_fetch_add_explicit(&g_oqs_unav, 1, memory_order_relaxed); } else sum += r[2 * i];
             q += k;
         }
+        if (o->kind == 10) {   // a piece (oq_flush): its sum waits for its segment's report; the running count is not touched
+            if (!vkoq_part_add(g_oqp, OQP_N, o->seg, sum)) { atomic_fetch_add_explicit(&g_oqs_pmeet, 1, memory_order_relaxed); VRED_ONCE("occlusion queries: pieces of two segments %d apart met in the table: the older one's report reads less (DM_VK_OQ_RETIRE=0 avoids it)", OQP_N); }
+            goto give_back;
+        }
+        sum += vkoq_part_take(g_oqp, OQP_N, o->seg);   // (the segment's pieces handed back at earlier submission ends)
         if (o->mode) g_oq_acc = 0;
         g_oq_acc += sum;
         if (!g_oq_acc) atomic_fetch_add_explicit(&g_oqs_zero, 1, memory_order_relaxed);
@@ -542,6 +580,7 @@ static void oq_done(const pop *o, uint64_t ticks, const oq_batch *b) {   // the 
         }
         memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
     }
+give_back:
     if (!b->on && o->q1 > o->q0) {   // given back, in order (with the list: oq_batch_release, after the last report)
         oq_gb_note(o->q0, o->q1);
         if (OQ.host) {
@@ -565,12 +604,20 @@ static void oq_stats(char *b, size_t n, double frames) {   // every 300 frames w
     { static uint64_t c0, cq0; size_t o = strlen(b);
       if (g_oq == 1 && frames > 0 && g_oqs_col != c0 && o + 120 < n) snprintf(b + o, n - o, "; %.1f draws writing colour while counting, %.1f of them counted 1 without a query (DM_VK_OQ_DEPTH_ONLY)", (g_oqs_col - c0) / frames, (g_oqs_colq - cq0) / frames);
       c0 = g_oqs_col; cq0 = g_oqs_colq; }
+    { static uint64_t dd0, dq0; size_t o = strlen(b);
+      if (g_oq == 1 && frames > 0 && g_oqs_deadd != dd0 && o + 160 < n) snprintf(b + o, n - o, "; %.1f draws in segments no report reads (a reset next), %.1f queries %s for them (DM_VK_OQ_DEAD)", (g_oqs_deadd - dd0) / frames, (g_oqs_deadq - dq0) / frames, VKA_ENV("DM_VK_OQ_DEAD", 1) ? "not begun" : "begun");
+      dd0 = g_oqs_deadd; dq0 = g_oqs_deadq; }
     { static uint64_t ps0, d0, ru0, rn0, rd0, rh0, ck0, lt0, ex0; size_t o = strlen(b);
       if (g_oq == 1 && frames > 0 && o + 120 < n) snprintf(b + o, n - o, "; %.1f passes held queries (at most %llu in one), %.1f draws inside queries, %.1f reports given their object's last count (DM_VK_OQ_REUSE; %.1f objects counted as new, %.1f as doubled, %.1f as hidden)", (g_oqs_passes - ps0) / frames, (unsigned long long)g_oqs_pmax, (g_oqs_din - d0) / frames, (g_oqs_reused - ru0) / frames, (g_oqs_rnew - rn0) / frames, (g_oqs_rdup - rd0) / frames, (g_oqs_rhid - rh0) / frames);
       ps0 = g_oqs_passes; d0 = g_oqs_din; ru0 = g_oqs_reused; rn0 = g_oqs_rnew; rd0 = g_oqs_rdup; rh0 = g_oqs_rhid; g_oqs_pmax = 0;
       uint64_t ck = atomic_load(&g_oqs_rchk), lt = atomic_load(&g_oqs_rlate), ex = atomic_load(&g_oqs_rextra);
       if (ck > ck0) { o = strlen(b); if (o + 140 < n) snprintf(b + o, n - o, " (checked %.1f: %.1f hidden while visible, %.1f visible while hidden)", (ck - ck0) / frames, (lt - lt0) / frames, (ex - ex0) / frames); }
       ck0 = ck; lt0 = lt; ex0 = ex; }
+    { static uint64_t fl0, fh0; size_t o = strlen(b); uint64_t pm = atomic_load(&g_oqs_pmeet);   // (oq_flush)
+      if (g_oq == 1 && frames > 0 && (g_oqs_flush != fl0 || g_oqs_fheld != fh0 || pm) && o + 160 < n)
+          snprintf(b + o, n - o, "; %.1f segment pieces handed back at submission ends, %.1f ends kept their queries (a list waits for a later signal)%s (DM_VK_OQ_RETIRE)",
+                   (g_oqs_flush - fl0) / frames, (g_oqs_fheld - fh0) / frames, pm ? ", PIECES MET IN THE TABLE" : "");
+      fl0 = g_oqs_flush; fh0 = g_oqs_fheld; }
     r0 = g_oqs_reset; p0 = g_oqs_rep; nr0 = g_oqs_nores; q0 = g_oqs_q; f0 = g_oqs_full; s0 = g_oqs_skip; u0 = un; z0 = ze; g_oqs_fly = 0;
     {   // by list or by report (oq_batch_init): the driver calls of the completion thread
         static uint64_t gc0, rs0, pf0, oo0;
@@ -653,7 +700,7 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
     // Occlusion queries: g_oq_mu over the whole list (its running count in one piece against a vka_fence_cpu post_run on another thread; g_oqb_pairs). No other path
     // takes it, and nothing the loop calls takes a lock that leads back to it. It nests one lock under it, also with DM_VK_OQ_BATCH=0 (where it used to be held inside each
     // oq_done only): kind 3's vka_floor_done in floor mode 2 takes V.qmu (floor_set_), and post_run never runs with V.qmu held, so the order is always g_oq_mu -> V.qmu
-    int has_oq = 0; for (int i = 0; i < n && !has_oq; i++) has_oq = ops[i].kind >= 4 && ops[i].kind <= 7;
+    int has_oq = 0; for (int i = 0; i < n && !has_oq; i++) has_oq = (ops[i].kind >= 4 && ops[i].kind <= 7) || ops[i].kind == 10;
     oq_batch oqb = {0};
     if (has_oq) { pthread_mutex_lock(&g_oq_mu); oq_batch_init(&oqb, ops, n); }
     for (int i = 0, q = 0; i < n; i++) {
@@ -670,7 +717,7 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
         }
         if (ops[i].kind == 8) { atomic_store(&g_tk_post[(ops[i].q0 - 1) % NSLOT], now_ns()); continue; }   // this slot's completion processed now (tick_sample)
         if (ops[i].kind == 9) { ((void (*)(uint64_t))(uintptr_t)ops[i].addr)(ops[i].q0); continue; }   // vka_rp_post_done
-        if (ops[i].kind >= 4 && ops[i].kind <= 7) { oq_done(&ops[i], ticks, &oqb); continue; }   // a counted samples-passed report, queries given back (Occlusion queries)
+        if ((ops[i].kind >= 4 && ops[i].kind <= 7) || ops[i].kind == 10) { oq_done(&ops[i], ticks, &oqb); continue; }   // a counted samples-passed report, queries given back (Occlusion queries)
         if (ops[i].kind == 1 && ops[i].mode == NVN_EVENT_SIGNAL_MODE_REPORT16) {   // ReportValue: the 16-byte {(uint64_t)value, timestamp} (nvn_obj.h)
             uint64_t rec[2] = {ops[i].v, ticks}; memcpy((void *)(uintptr_t)ops[i].addr, rec, sizeof rec); vka_qtrace(QT_LAND, 0, vka_done(), 0, ops[i].mode, ops[i].v, ops[i].v, 0, (void *)(uintptr_t)ops[i].addr); continue; }
         if (ops[i].kind == 1) { volatile uint32_t *v = (volatile uint32_t *)(uintptr_t)ops[i].addr; if (ops[i].mode == NVN_EVENT_SIGNAL_MODE_ADD) *v += ops[i].v; else *v = ops[i].v;
@@ -1118,17 +1165,41 @@ static pop *carry_take(uint64_t fence, uint64_t signal, pop *ops, int *n) {
     if (*n) memcpy(all + m, ops, (size_t)*n * sizeof *all);
     free(ops); *n = tot; return all;
 }
+// The queries of the open samples-passed segment handed back at a submission's end (Occlusion queries; vka_oqflush.h). Before (and with DM_VK_OQ_RETIRE=0, read once)
+// they went to the completion thread only with a report or reset, so a game that begins queries every frame and reports rarely filled the ring of OQ_N, and its draws
+// then counted 1 without a query (peanuts-native eafa425e: Metroid Prime 4, 234 draws a frame with the ring full). The piece goes only when this commit's list is taken in
+// recording order (vkoq_flush_ordered: it signals, and no list carried before it waits for a higher signal); else the queries stay for the next report, as before. The
+// query open in the pass is ended here (the pass ends right after: vka_rp_end in sub_commit); a draw after this in the same pass would begin a new one
+static void oq_flush(uint64_t signal) {
+    if (g_oq != 1 || !g_cb) return;
+    if (g_oq_retire < 0) g_oq_retire = VKA_ENV("DM_VK_OQ_RETIRE", 1) != 0;
+    if (!g_oq_retire || !vkoq_flush_wanted(g_oq_count, g_oq_skip && !g_oq_rcheck, g_oq_seg0, g_oq_head, g_oq_lost)) return;
+    uint64_t hi = 0; for (int i = 0; i < g_ncarry; i++) if (g_carry[i].fence > hi) hi = g_carry[i].fence;
+    if (!vkoq_flush_ordered(signal, hi)) { g_oqs_fheld++; return; }
+    oq_close();
+    post((pop){10, 0, g_oq_lost, 0, 0, g_oq_seg0, g_oq_head, .seg = g_oq_seg});
+    g_oq_seg0 = g_oq_head; g_oq_lost = 0; g_oq_pieces = 1; g_oqs_flush++;   // (g_oq_fresh stays: the report starts its count from 0 as before)
+}
 static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal);
+// Whether every command buffer the replay committed is done on the GPU (vka_tex.c img_drain_blocks moves an image to other memory only then: the texture pool slots that
+// name its views are written again in place, which a pending command buffer may read). The highest timeline value a commit signalled is done, and no commit waits without
+// a signal (g_carry: a part cut at a GPU wait, or a submission replayed while a lower fence is parked; their command buffers are on the queue, covered by no signal yet).
+// The parts a submission hands to the queue before its commit are covered by its signal. Not the fence of the submission being recorded: it is named only after the
+// prepare (vka_rp_exec), sub_commit having cleared g_cur_fence, and a game that runs ahead has reserved later fences too. Replay thread only
+static uint64_t g_commit_hi;   // the highest timeline value a commit signalled (sub_commit)
+int vka_exec_quiet(void) { return g_ncarry == 0 && vka_done() >= g_commit_hi; }
 uint64_t vka_rp_sub_commit(uint64_t reserved) { uint64_t t0 = now_ns(), f = sub_commit(reserved, 0, 0); g_t_commit += now_ns() - t0; return f; }
 // The worker's commit with qs_commit's timeline value (0: no signal: its effects wait for the commit that signals past its fence)
 uint64_t vka_rp_sub_commit_sig(uint64_t reserved, uint64_t signal) { uint64_t t0 = now_ns(), f = sub_commit(reserved, 1, signal); g_t_commit += now_ns() - t0; return f; }
 static uint64_t sub_commit(uint64_t reserved, int has_sig, uint64_t signal) {
     uint64_t fence = reserved ? reserved : vka_fence_next(); g_cur_fence = 0; g_crumb_fence = fence;
     if (!has_sig) signal = fence;
+    if (signal > g_commit_hi) g_commit_hi = signal;   // (vka_exec_quiet)
     rc_commit(fence);
     int tail = 0;   // counted for the tail floor (DM_VK_GPU_FLOOR_AUTO=2): given back by the span op when it completes
     if (g_cb && g_stat_draws > g_sub_draws0) { int vka_floor_tail_add(void); tail = vka_floor_tail_add(); post((pop){3, 0, (uint32_t)tail, 0, g_job_frame_set ? g_job_frame : g_frame}); }   // the frame's span at the end of this submission with draws (post_run)
     if (g_cb && g_slot_ts[(g_slot_i - 1) % NSLOT]) post((pop){.kind = 8, .q0 = (g_slot_i - 1) % NSLOT + 1});   // when its completion is processed: the tick's measure (tick_sample)
+    if (g_cb) oq_flush(signal);   // this submission's occlusion queries handed back at its end (before its list is taken; carry_take below)
     pop *ops = g_npost ? malloc((size_t)g_npost * sizeof *ops) : NULL; if (ops) memcpy(ops, g_post, (size_t)g_npost * sizeof *ops);
     int n = g_npost; g_npost = 0;
     ops = carry_take(fence, signal, ops, &n);
@@ -1494,6 +1565,7 @@ static void clear_tex(const p_clear_tex *c) {
     if (!(c->mask & 0xf)) return;   // writes no channel; a partial mask is drawn below (color_masked)
     vka_tex_own(im, g_cb);
     uint32_t lv = c->has_view && c->view.set_levels ? c->view.base_level : 0, l0 = (c->has_view && c->view.set_layers ? c->view.min_layer : 0) + (uint32_t)c->r.zoffset, nl = c->r.depth > 0 ? (uint32_t)c->r.depth : 1;
+    if (im->soft && lv < im->base) { vka_rp_end(); vka_tex_soft_copy(im, lv, g_cb); }   // (a soft texture's left-out level cleared: made whole again first, vka_tex.c "Soft textures")
     if (!vka_img_lv(im, &lv)) return;
     uint32_t all = vka_img_slices(im, lv); int is3d = im->d.target == NVN_TEXTURE_TARGET_3D;
     if (l0 >= all) return; if (l0 + nl > all) nl = all - l0;
@@ -1537,6 +1609,7 @@ static void copy_bt(const p_copy_b2t *c, int to_tex) {
     if (im->samples > 1) { VRED_ONCE("buffer copy of a multisampled texture"); return; }
     const vka_fmt *f = &im->f;
     unsigned lv = c->has_view && c->view.set_levels ? c->view.base_level : 0, l0 = c->has_view && c->view.set_layers ? c->view.min_layer : 0;
+    vka_tex_soft_copy(im, lv, g_cb);   // (a soft texture's left-out level, out of it or into it: made whole again first, vka_tex.c "Soft textures")
     if (!vka_img_lv(im, &lv) || c->r.width <= 0 || c->r.height <= 0) return;
     size_t row = S.copy_stride ? (size_t)S.copy_stride : (size_t)((c->r.width + f->bw - 1) / f->bw) * f->bpb, rows = (size_t)(c->r.height + f->bh - 1) / f->bh;
     size_t img = S.copy_img_stride ? (size_t)S.copy_img_stride : row * rows;
@@ -1621,6 +1694,7 @@ static void copy_t2t(const p_copy_t2t *c) {
     vka_tex_own(d, g_cb);
     unsigned sl = c->has_sv && c->sv.set_levels ? c->sv.base_level : 0, dl = c->has_dv && c->dv.set_levels ? c->dv.base_level : 0;
     unsigned sz0 = c->has_sv && c->sv.set_layers ? c->sv.min_layer : 0, dz0 = c->has_dv && c->dv.set_layers ? c->dv.min_layer : 0;
+    vka_tex_soft_copy(s, sl, g_cb); vka_tex_soft_copy(d, dl, g_cb);   // (a soft texture's left-out level copied from or into: made whole again first, vka_tex.c "Soft textures")
     if (!vka_img_lv(s, &sl) || !vka_img_lv(d, &dl)) return;
     VkImageAspectFlags sa = s->aspect & (s->f.kind >= 3 ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT), da = d->aspect;
     if ((sa == VK_IMAGE_ASPECT_COLOR_BIT) != (da == VK_IMAGE_ASPECT_COLOR_BIT)) { VRED_ONCE("texture copy between a color and a depth texture (formats %#x → %#x)", c->src->d.format, c->dst->d.format); return; }
@@ -1692,6 +1766,7 @@ static void dlss_eval(const p_dlss *o) {
     if ((s->aspect & VK_IMAGE_ASPECT_COLOR_BIT) == 0 || (d->aspect & VK_IMAGE_ASPECT_COLOR_BIT) == 0 || d->f.bw > 1 || d->samples > 1) {
         VRED_ONCE("DLSS stand-in: formats %#x → %#x: no colour input or an output a blit cannot write (compressed, depth or multisampled): the output stays unwritten", ct->d.format, ot->d.format); return; }
     vka_tex_own(d, g_cb);
+    vka_tex_soft_copy(s, 0, g_cb);   // (read at level 0: a soft texture made whole again first, vka_tex.c "Soft textures")
     uint32_t sl = 0, dl = 0; if (!vka_img_lv(s, &sl) || !vka_img_lv(d, &dl)) return;
     int iw = o->iw > 0 ? o->iw : (int)s->w, ih = o->ih > 0 ? o->ih : (int)s->h, ow = o->ow > 0 ? o->ow : (int)d->w, oh = o->oh > 0 ? o->oh : (int)d->h;
     int sx = o->base[DLSS_COLOR][0], sy = o->base[DLSS_COLOR][1], dx = o->base[DLSS_OUTPUT][0], dy = o->base[DLSS_OUTPUT][1];
@@ -1780,6 +1855,21 @@ static void mdx_scan(const uint8_t *p, int mesh, int quads) {
     g_mdx_scan_ep = g_mdx_ep;
     if (nq) vka_mdx_batch(q, nq);
     if (nqq) vka_qdx_batch(qq, nqq);
+}
+// Whether the segment that starts here is dead (g_oq_dead): in replay order (this list, the lists it calls, then the lists that called it), the next samples-passed
+// record is a reset, not a report. The end of the submission, or a long walk, is unknown: counted
+static int oq_dead_scan(const uint8_t *p) {
+    const uint8_t *ret[17]; int nret = g_nxret; memcpy(ret, g_xret, sizeof(ret[0]) * (size_t)nret);
+    for (int guard = 0; guard < 20000; guard++) {
+        op_hdr h; memcpy(&h, p, sizeof h); const void *a = p + 8;
+        if (h.op == OP_END) { if (!nret) return 0; p = ret[--nret]; continue; }
+        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
+        if (h.op == OP_CALL) { if (nret == 17) return 0; ret[nret++] = p + h.size; memcpy(&p, a, 8); continue; }
+        if (h.op == OP_RESET_COUNTER || h.op == OP_REPORT_COUNTER) { uint64_t t; memcpy(&t, a, 8); if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) return h.op == OP_RESET_COUNTER; }
+        if (h.size < 8) return 0;
+        p += h.size;
+    }
+    return 0;
 }
 static void mdx_before_draw(const uint8_t *p, const p_draw *d) {
     int mesh = V.mesh && VKA_ENV("DM_VK_MESH_IND", 1), quads = vka_qdx_on();
@@ -1872,7 +1962,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             }
             break;
         case OP_REPORT_COUNTER: { uint64_t t, ad; memcpy(&t, a, 8); memcpy(&ad, (const uint8_t *)a + 8, 8);
-            if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED && oq_report(ad, (uint32_t)t)) { if (DM_GAME_RENDER_COND) rc_note(ad, 3); }   // counted (Occlusion queries)
+            if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED && (g_oq_dead = 0, oq_report(ad, (uint32_t)t))) { g_oq_dead = oq_dead_scan(p + h.size); if (DM_GAME_RENDER_COND) rc_note(ad, 3); }   // counted (Occlusion queries)
             else {
                 uint32_t q = 0;
                 if (g_sqp && g_cb && g_sq_n < SEGQ && (t == NVN_COUNTER_TYPE_TIMESTAMP || t == NVN_COUNTER_TYPE_TIMESTAMP_TOP)) {
@@ -1889,7 +1979,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             break; }
         case OP_FENCE_SYNC: { sync_t *s; memcpy(&s, a, 8); s->fence = g_cur_fence ? g_cur_fence : vka_fence_last() + 1; s->fenced = 1; break; }   // the fence this submission commits with
         case OP_RENDER_COND: S.rc_skip = rc_eval(a); break;
-        case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8); if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) oq_reset(); break; }
+        case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8); if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) { oq_reset(); g_oq_dead = g_oq == 1 && oq_dead_scan(p + h.size); } break; }
         case OP_CLEAR_BUF: mdx_write(); if (g_cb) { const p_clear_buf *cb = a; buf_fill(cb->addr, cb->size, cb->value); vka_barrier(g_cb); } break;
         case OP_COPY_B2B: mdx_write(); if (g_cb) { uint64_t s_, d, n; memcpy(&s_, a, 8); memcpy(&d, (const uint8_t *)a + 8, 8); memcpy(&n, (const uint8_t *)a + 16, 8); buf_copy(s_, d, n); vka_barrier(g_cb); } break;
         case OP_UPDATE_UB: mdx_write(); g_n_ub++;

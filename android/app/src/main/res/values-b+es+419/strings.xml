@@ -771,9 +771,11 @@
     <string name="s2_gfx_stretch">Estirar a la pantalla</string>
     <string name="s2_gfx_restart">Se aplica en el próximo inicio</string>
     <string name="s2_gfx_ram_saver">Ahorro de RAM (usa almacenamiento)</string>
-    <string name="s2_gfx_ram_saver_note">Mantiene los grandes grupos de texturas en archivos de caché para reducir la presión sobre la RAM. Usa almacenamiento libre y escribe al cargar zonas. Se aplica en el próximo inicio.</string>
+    <string name="s2_gfx_ram_saver_note">Mantiene los grandes grupos de texturas en archivos de caché y limita la caché de texturas a una parte de la RAM del teléfono, compilando un shader a la vez. Usa almacenamiento libre y escribe al cargar zonas. Se aplica en el próximo inicio.</string>
     <string name="s2_gfx_gate">Adelantar el siguiente cuadro</string>
     <string name="s2_gfx_gate_note">Prepara el siguiente cuadro mientras la GPU todavía dibuja el anterior. Puede subir los FPS en algunos juegos (activado de forma predeterminada en Ocarina of Time). Desactívalo si un juego se detiene o muestra una imagen incorrecta. Se aplica en el próximo inicio.</string>
+    <string name="s2_gfx_occlusion">Oclusión</string>
+    <string name="s2_gfx_occlusion_note">Activada de forma predeterminada. Desactivarla sube los FPS, pero puede causar fallas gráficas: niebla, luces y efectos pueden aparecer o desvanecerse donde no deberían. Se aplica en el próximo inicio.</string>
     <string name="s2_add_checking_one">Comprobando %1$s…</string>
     <string name="s2_add_checking_many">Comprobando %1$d juegos…</string>
     <string name="s2_add_not_local">Esa carpeta no está en el almacenamiento de este celular. Elige una carpeta del celular (Almacenamiento interno › …).</string>
@@ -854,6 +856,11 @@
     <string name="s2_gfx_foliage_low">Bajo (sin pasto, la mitad de las plantas)</string>
     <string name="s2_gfx_foliage_none">Ninguno</string>
     <string name="s2_gfx_foliage_note">Menos pasto y vegetación para más fotogramas por segundo en campos y bosques. Se aplica al instante.</string>
+    <string name="s2_gfx_tex_detail">Detalle de texturas</string>
+    <string name="s2_gfx_tex_detail_note">Más suave omite el nivel más fino de las texturas grandes para ahorrar memoria; Mínimo omite dos. Se aplica en el próximo inicio.</string>
+    <string name="s2_gfx_tex_full">Completo</string>
+    <string name="s2_gfx_tex_softer">Más suave</string>
+    <string name="s2_gfx_tex_softest">Mínimo</string>
     <string name="s2_gfx_effect_volume_fog">Niebla</string>
     <string name="s2_gfx_effect_note">Desactivado: el efecto no se dibuja, para más fotogramas por segundo. Se aplica al instante.</string>
 </resources>

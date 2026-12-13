@@ -69,7 +69,8 @@ static const char *const g_live[] = {"DM_VK_DRAW", "DM_VK_STATS", "DM_VK_HANG_S"
                                      "DM_VK_NANSCAN_DUMP", "DM_VK_VB_FILTER", "DM_VK_ENC_BATCH", "DM_VK_BAR_KEEP", "DM_VK_BLEND_COPY", "DM_VK_FB_PIN", "DM_VK_DRV_MEMO", "DM_VK_PUSH_DELTA", "DM_VK_UPLOAD_MT", "DM_VK_UPLOAD_MT_MIN",
                                      "DM_VK_NDSR", "DM_VK_NDSR_INPUT", "DM_VK_NDSR_MAP", "DM_VK_NDSR_LOG", "DM_VK_PRESENT_NEAREST", "DM_VK_STRETCH",
                                      "DM_LSFG", "DM_LSFG_MULT", "DM_LSFG_TARGET", "DM_LSFG_FLOW", "DM_VK_POOL_FB_BLIND_EAGER", "DM_VK_POOL_FB_DEAD", "DM_VK_PRUNE_RETIRED", "DM_VK_PRUNE_DRY", "DM_VK_IMG_IDLE", "DM_VK_IMG_CHURN", "DM_VK_DS_PASS", "DM_VK_DISPATCH_ORDER", "DM_VK_BAR_NARROW",
-                                     "DM_VK_RP_SCOPE", "DM_VK_RP_SCOPE_NARROW", "DM_VK_BAR_DEDUP", "DM_VK_MESH_GUEST_BAR", "DM_VK_POOL_SLOT_DEDUP", NULL};
+                                     "DM_VK_RP_SCOPE", "DM_VK_RP_SCOPE_NARROW", "DM_VK_BAR_DEDUP", "DM_VK_MESH_GUEST_BAR", "DM_VK_POOL_SLOT_DEDUP",
+                                     "DM_VK_TEX_SOFT", "DM_VK_TEX_SOFT_LEVELS", "DM_VK_RAM_SAVER", "DM_VK_RAM_BUDGET_MB", "DM_VK_RAM_SAVER_KEEP_FRAMES", "DM_VK_IMG_FB_AVAIL", "DM_VK_IMG_KEEP_FRAMES", NULL};
 static int in(const char *const *t, const char *k) { for (; *t; t++) if (!strcmp(*t, k)) return 1; return 0; }
 
 void dm_gfx_ctl_env(const char *key, const char *val) {   // the control thread
