@@ -660,6 +660,20 @@ Games read this count as a position in their own command memory and size their h
 
 ## NVN entry points
 
+### Comparing texture views
+
+- **Symptom:** `[RED] NVN unimplemented function called: nvnTextureViewCompare`, tens of times a run during scene loads.
+- **Cause:** the generic unimplemented handler answered false for every pair of views, identical ones included.
+- **Fix:** general (`hle_nvn.c`): the views compare equal when their state does, every field and the `set_*` flags that tell an explicit property from one taken from the texture, up to the reserved bytes (`SetDefaults` zeroes the whole view, so the padding is equal too).
+- **Found on:** [0100D5B026844000](../../dm/games/0100D5B026844000/README.md) (60-75 calls in a short run) and Kirby Air Riders upstream in Banana Native #936 (MIT), ported 2026-12-12.
+
+### `nvnCommandBufferReportValue` writes a 16-byte counter record
+
+- **Symptom:** a game that brackets GPU work with `ReportValue` reads a GPU time of 0 ms, or stale upper bits of the value, so its dynamic resolution never engages (upstream: DOOM (2016)'s id Tech 6 profiler).
+- **Cause:** libnvn's `CommandBufferReportValue` emits `SET_REPORT_SEMAPHORE_D = 0x0000f002` (four words, report only), the same 16-byte `NVNcounterData {(uint64_t)value, gpu_timestamp}` as `ReportCounter(TIMESTAMP)` with the value as payload. The host lowered it to a 4-byte event write, so the upper half and the timestamp were never written.
+- **Fix:** general (`hle_nvn.c`, `nvn_obj.h`, `vka_exec.c`): `ReportValue` keeps the event record, with the host-private mode `NVN_EVENT_SIGNAL_MODE_REPORT16`. Every reader of the event path (the queue scheduler's waits, captures, the Metal replay) takes it as a write of the low word, as before. The Vulkan replay's completion (`post_run`) writes the whole 16 bytes, the value zero-extended and the completion time. The Metal replay still writes the 32-bit word only.
+- **Found on:** upstream nxnative c7f1b13f7c (DOOM (2016)), MIT, ported 2026-12-12. No game of this fork is known to call it yet.
+
 ### Integer sampler border colours
 
 - **Symptom:** `[RED] NVN unimplemented function called: nvnSamplerBuilderSetBorderColorui` during renderer initialization.

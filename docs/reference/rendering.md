@@ -1622,6 +1622,13 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Check:** POCO F7 Ultra, Ocarina of Time, 891.14, the test app's cache set aside: the warm made 3,227 of 3,613 keys (139 already in the cache, 247 seed keys dropped as in every run) in 986 s with four compiles at once (7 GB available); the game started by itself after it, and its own prewarm went through the 3,613 keys in 4.5 s, with one pipeline made on the frame path. Open: the stutter count of a cold first session with and without the warm, and Turnip (one compile at a time there).
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
 
+### Prewarm records of an earlier shader library read as skipped draws
+
+- **Symptom:** (Android) at the first start after a game update or a new shader library, while the prewarm threads run, the log has `[RED] vk: shader <key> (?): not in the shader library; its draws are skipped`, and no later run has it. Nothing is missing from the picture, but the line reads like a missing draw in a remote tester's log.
+- **Cause:** the device's prewarm list still held pipelines of shaders the update removed. The prewarm thread asked `vka_shader_by_key` for them, and `vka_shader_make` logs every shader it cannot make in the words meant for a draw.
+- **Fix:** general (`vka_pso.c` `pw_absent_key`, `vka_shader.c` `vka_shader_absent`): before it makes any shader of a record, the prewarm thread checks that the game's library has each key. A record with a key it lacks is marked bad (left out at the next save) with `prewarm: a record of an earlier run names shader <key>, which this shader library does not have (...): dropped from the list, nothing drawn is affected` (the first eight). With no library loaded nothing is dropped this way.
+- **Found on:** Pokémon Pokopia upstream in Banana Native #942 (MIT; four 2.0.1 keys on the first start of 3.0.0), ported 2026-12-12.
+
 ### Prewarm made the oldest records first on the Vulkan replay
 
 - **Symptom:** (Android) with a prewarm list of more than 8,192 records (`prewarm list …: N pipeline keys of earlier runs`), the scenes of the latest sessions still make pipelines on the frame path (`[longframe]` lines naming new pipelines; `pipeline made on the frame path …, not in the prewarm list: … the same key (the prewarm threads had not reached it yet)`), and the prewarm line counts `8192 of N`.
