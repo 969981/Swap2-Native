@@ -33,6 +33,7 @@
     <string name="s2g_lsfg_not_dll">该文件不是 Windows DLL</string>
     <string name="s2g_ov_show">在游戏上方显示叠加层</string>
     <string name="s2g_ov_item_fps">帧率和帧时间</string>
+    <string name="s2g_ov_item_low1" formatted="false">1% Low（最近 10 秒内游戏最慢的 1% 帧；默认关闭）</string>
     <string name="s2g_ov_item_throttle">降频指示点（绿 / 黄 / 红）</string>
     <string name="s2g_ov_item_gpu">每帧 GPU 时间</string>
     <string name="s2g_ov_item_cpu">CPU 频率上限</string>

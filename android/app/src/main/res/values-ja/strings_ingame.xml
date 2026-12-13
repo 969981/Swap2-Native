@@ -33,6 +33,7 @@
     <string name="s2g_lsfg_not_dll">このファイルは Windows の DLL ではありません</string>
     <string name="s2g_ov_show">ゲームの上にオーバーレイを表示</string>
     <string name="s2g_ov_item_fps">フレームレートとフレーム時間</string>
+    <string name="s2g_ov_item_low1" formatted="false">1% Low(直近10秒でゲームの最も遅い1%のフレーム、初期設定ではオフ)</string>
     <string name="s2g_ov_item_throttle">サーマル制限の表示(緑 / 黄 / 赤)</string>
     <string name="s2g_ov_item_gpu">1フレームあたりの GPU 時間</string>
     <string name="s2g_ov_item_cpu">CPU クロック上限</string>

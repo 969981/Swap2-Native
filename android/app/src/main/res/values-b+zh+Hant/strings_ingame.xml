@@ -33,6 +33,7 @@
     <string name="s2g_lsfg_not_dll">該檔案不是 Windows DLL</string>
     <string name="s2g_ov_show">在遊戲畫面上顯示效能疊加層</string>
     <string name="s2g_ov_item_fps">影格率與影格時間</string>
+    <string name="s2g_ov_item_low1" formatted="false">1% Low（最近 10 秒內遊戲最慢的 1% 影格；預設關閉）</string>
     <string name="s2g_ov_item_throttle">降頻指示點（綠 / 黃 / 紅）</string>
     <string name="s2g_ov_item_gpu">每個影格的 GPU 時間</string>
     <string name="s2g_ov_item_cpu">CPU 時脈上限</string>

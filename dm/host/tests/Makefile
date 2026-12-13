@@ -74,6 +74,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_bcdec
 	$(B)/t_android_placedkill
 	$(B)/t_android_place
+	$(B)/t_android_low1
 	$(B)/t_android_psogate
 	$(B)/t_android_auto
 	$(B)/t_android_pcdelta
@@ -400,7 +401,7 @@ yield-pace: $(B)/t_yield_pace
 $(B)/t_yield_pace: t_yield_pace.c t_condvar_stub.c ../hle_thread.c ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Wno-format -Wno-unused-function -Wno-unused-variable $(YP_ASIF) -I.. $(GINC) -o $@ t_yield_pace.c -lpthread -lm
 # The Android host's pure parts (dm/host/android): resampler, channel map, SPS size, MediaCodec picture layouts; gamepad / touch / sensor mapping
-run: $(B)/t_android_av $(B)/t_android_input $(B)/t_android_paclift $(B)/t_android_threadname $(B)/t_android_shlib $(B)/t_android_spvpatch $(B)/t_android_imgmem $(B)/t_android_zshare $(B)/t_android_bcdec $(B)/t_android_placedkill $(B)/t_android_place $(B)/t_android_hostmem
+run: $(B)/t_android_av $(B)/t_android_input $(B)/t_android_paclift $(B)/t_android_threadname $(B)/t_android_shlib $(B)/t_android_spvpatch $(B)/t_android_imgmem $(B)/t_android_zshare $(B)/t_android_bcdec $(B)/t_android_placedkill $(B)/t_android_place $(B)/t_android_low1 $(B)/t_android_hostmem
 $(B)/t_android_av: t_android_av.c ../android/av_android.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_av.c
 $(B)/t_android_input: t_android_input.c ../android/input_map.c ../android/input_map.h ../motion_fusion.h ../dm_input.h | $(B)
@@ -439,6 +440,9 @@ $(B)/t_android_bcdec: t_android_bcdec.c $(VKA)/vka_bcdec.h ../../third_party/bcd
 # Large memory pools placed by parts: the range arithmetic (vka_place.h; vka_mem.c mtl_pool_need)
 $(B)/t_android_place: t_android_place.c $(VKA)/vka_place.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_place.c
+# The performance overlay's 1% Low: the slowest 1 % of the game's frames over 10 s, and when its window starts over (vka_low1.h; vka_fps.c)
+$(B)/t_android_low1: t_android_low1.c $(VKA)/vka_low1.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_low1.c -lm
 # A pool's give-back and the host giving the same range back on two threads (vka_pend.h, vka_mem.c vka_mem_release; Peanuts Native 2e6f2186, MIT): the release waits
 # for the give-back. Built with run; android-pend-race builds and runs it
 run: $(B)/t_android_pend_race
