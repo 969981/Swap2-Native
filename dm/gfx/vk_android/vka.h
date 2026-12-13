@@ -507,6 +507,7 @@ int vka_shader_img_retyped(vka_shader *s, const vka_imgrt *rt);              // 
 int vka_shlib_check_all(const vka_shlib *L);   // every module and compute pipeline of L made (DM_VK_SHLIB_CHECK=1): the failures
 int vka_static(VkDeviceSize n, VkDeviceSize align, vka_span *out);   // host-visible memory for the process's life (c1 bytes, the support and zero buffers)
 
+int vka_shader_absent(uint64_t key);        // the game's library loaded and has no shader of key: a prewarm record of an earlier version (vka_shader.c)
 // ---------- Pipelines (vka_pso.c) ----------
 #include "vka_gkey.h"   // Share the exact pipeline-key layout with prewarm serialization and its tests.
 typedef struct { VkPipelineLayout layout; VkDescriptorSetLayout set0; int push; uint32_t ndesc; } vka_layout;

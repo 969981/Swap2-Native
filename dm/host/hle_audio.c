@@ -97,7 +97,9 @@ static void *event_notify(void *p) {
 
 // Take n bytes from the pending queue and hand them to the output side; once a whole block has played, move it to released and notify the ordinary thread.
 // stage_tail: a large device request that ends inside a block copies that block's tail (at most 10 ms) and gives the block back at once, so its producer has until the next
-// callback to refill it even when it keeps only two blocks queued (upstream nxnative 2e86b714: crackle over Bluetooth, whose callbacks are large). The tail plays first next time
+// callback to refill it even when it keeps only two blocks queued (upstream nxnative 2e86b714: crackle over Bluetooth, whose callbacks are large). The tail plays first next time.
+// Every device cadence stages it (upstream nxnative 8db1a3f010, MIT): before 2026-12-12 only a request past 5 ms did, and a shorter callback (Android's low-latency
+// AAudio bursts are often under 5 ms) kept a partly read block one more callback, too little time to refill it (Taiko no Tatsujin's two 320-frame blocks upstream)
 static void pull_pcm(aout *a, uint8_t *dst, uint64_t n, int stage_tail) {
     int released = 0;
     int16_t *s16 = (int16_t *)dst; uint64_t ns = n / 2;
@@ -153,11 +155,11 @@ static unsigned queued_pcm_blocks(aout *a) { return atomic_load_explicit(&a->q_t
 // in blocks through a stack buffer (no allocation in the real-time callback)
 static int device_channels(const aout *a) { return a->ch == 6 ? 2 : a->ch; }
 static void pull_device(aout *a, uint8_t *dst, uint64_t bytes) {
-    if (a->ch != 6) { pull_pcm(a, dst, bytes, a->allow_early_release && bytes > (RATE / 200) * sizeof(int16_t) * (unsigned)a->ch); return; }   // (a request past 5 ms)
+    if (a->ch != 6) { pull_pcm(a, dst, bytes, a->allow_early_release); return; }
     enum { BLOCK = 128, CF = 32768, CC = 23167, CL = 8224, CB = 23167 };
     int16_t scratch[BLOCK * 6], *out = (int16_t *)dst;
     uint64_t frames = bytes / (2 * sizeof *out);
-    int stage_tail = a->allow_early_release && frames > RATE / 200;
+    int stage_tail = a->allow_early_release;
     while (frames) {
         uint64_t n = frames < BLOCK ? frames : BLOCK;
         pull_pcm(a, (uint8_t *)scratch, n * 6 * sizeof *scratch, stage_tail && n == frames);

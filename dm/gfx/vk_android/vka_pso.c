@@ -1869,6 +1869,12 @@ static void pw_purge(void) {
     VLOG("prewarm: the allocator's freed memory %s: resident %llu -> %llu MiB, available %llu -> %llu MiB (%.0f ms)", ok ? "given back" : "not given back (mallopt refused)",
          (unsigned long long)(r0 >> 10), (unsigned long long)(r1 >> 10), (unsigned long long)(a0 >> 10), (unsigned long long)(a1 >> 10), (now_ns() - t0) / 1e6);
 }
+// A shader key of a prewarm record that the game's library does not have (vka_shader_absent), else 0: the record is of an earlier game or shader library version
+static uint64_t pw_absent_key(const pwrec *r) {
+    int n = r->kind == VKA_PW_CS ? 1 : r->kind == VKA_PW_MESH ? 3 : 5;
+    for (int s = 0; s < n; s++) if (r->key[s] && vka_shader_absent(r->key[s])) return r->key[s];
+    return 0;
+}
 static void *pw_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-prewarm"); vka_host_fp("vk-prewarm");
     setpriority(PRIO_PROCESS, 0, 10); t_spec = 1;
@@ -1911,8 +1917,15 @@ static void *pw_main(void *a) {
         atomic_fetch_add(&g_pw_memwait_ns, now_ns() - gate_start);
         pwrec r; memcpy(&r, g_pw_load + offs[i], sizeof r);
         const uint8_t *kb = g_pw_load + offs[i] + sizeof r;
-        vka_shader *sh[VKA_NSTAGE]; memset(sh, 0, sizeof sh); int bad = !vka_pw_rec_ok(&r, kb), skip = 0;
+        vka_shader *sh[VKA_NSTAGE]; memset(sh, 0, sizeof sh); int bad = !vka_pw_rec_ok(&r, kb), skip = 0; uint64_t stale = 0;
         if (bad) {}
+        // A record naming a shader the library does not have (an earlier game or shader library version's list): dropped (marked bad, left out at the next save) with a
+        // line of its own, never asked of vka_shader_by_key, whose [RED] "its draws are skipped" is for a draw (vka_shader_absent; Banana Native #942, MIT)
+        else if ((stale = pw_absent_key(&r)) != 0) {
+            bad = 1;
+            static _Atomic uint32_t nst; if (atomic_fetch_add(&nst, 1) < 8) VLOG("prewarm: a record of an earlier run names shader %016llx, which this shader library does not have (a list of an earlier game or "
+                                                                               "shader library version): dropped from the list, nothing drawn is affected", (unsigned long long)stale);
+        }
         else if (r.kind == VKA_PW_CS) {
             if (!(sh[5] = vka_shader_by_key(r.key[0]))) bad = 1;
             // a task / mesh program's compute record (written before 2026-11-12 by a run that emulated mesh): with native mesh it is no compute pipeline (cs_obtain), and its

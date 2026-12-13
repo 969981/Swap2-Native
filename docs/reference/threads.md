@@ -4,6 +4,13 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 
 ## Thread creation and cores
 
+### A guest thread inherits its creator's floating-point state
+
+- **Symptom:** a game whose worker threads depend on the floating-point mode its main thread set (flush-to-zero, rounding) computes differently in them: upstream, objects stopped falling in Immortals Fenyx Rising when its Havok workers ran with flush-to-zero off.
+- **Cause:** Horizon copies FPCR and FPSR into a thread at `CreateThread`. The host starts each guest thread on a new pthread, whose floating-point state is the host's default, not the creator's guest state.
+- **Fix:** general (`dm/host/hle_thread.c`): `CreateThread` takes FPSR and FPCR from the creator's SVC gate frame (`regs[97]`, `regs[98]`, saved by `entry.S` before the host ran code of its own), only when the frame is the creator's registered SVC frame, and `thread_main` sets them just before `dm_thread_enter`. A thread created from host code keeps the host's state, as before.
+- **Found on:** upstream nxnative b9be94f7b (Immortals Fenyx Rising), through Banana Native #935 (MIT). Ported 2026-12-12; no game of this fork is known to depend on it yet.
+
 ### Concurrent first use of scheduler settings
 
 - **Symptom:** TSan reports races when guest threads first yield, sleep briefly, wait with a short timeout or enter rewritten spin waits together; a concurrent caller could also see `DM_YIELD_BACKOFF`'s default cap before its configured cap and start were parsed.

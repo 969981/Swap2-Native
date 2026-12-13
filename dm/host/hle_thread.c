@@ -89,6 +89,7 @@ typedef struct thr {
     _Atomic int svc_state;
     const uint32_t *whs; int whn;   // WaitSynchronization's handle array (guest memory, valid while the thread waits there): a signal wakes only waiters that hold the signalled object
     int ctx_ok; uint64_t ctx_x[29], ctx_fp, ctx_lr, ctx_sp, ctx_pc; uint32_t ctx_pstate, ctx_fpcr, ctx_fpsr; __uint128_t ctx_v[32];
+    int init_fp; uint32_t init_fpcr, init_fpsr;   // the creator's guest FPCR / FPSR at CreateThread (init_fp: taken from its gate frame), set before the entry (thread_main)
     pthread_cond_t pcv;
     uint32_t woke_by;          // the guest thread whose wake() ended the current wait (its handle; 0 = a host thread or a timeout)
     uint64_t gw_ns, gw_max_ns; uint32_t gw_max_by; int gw_max_kind;
@@ -355,6 +356,9 @@ static void *thread_main(void *p) {
     guest_gate_stack(1);   // the guest runs on its own stack from dm_thread_enter on: this pthread's stack below this frame is where its SVCs run
     pthread_mutex_lock(&G); while (!t->started) pthread_cond_wait(&t->cv, &G); t->entered = 1; pthread_mutex_unlock(&G);
     { char nb[48], hn[64]; snprintf(hn, sizeof hn, "%#x %s", t->handle, thr_name(t, nb, sizeof nb)); plat_thread_set_name(hn); }   // the guest's name (set before StartThread) for sample / Instruments
+#if defined(__aarch64__)
+    if (t->init_fp) __asm__ volatile("msr fpcr, %0\n\tmsr fpsr, %1" :: "r"((uint64_t)t->init_fpcr), "r"((uint64_t)t->init_fpsr) : "memory");   // (CreateThread)
+#endif
     dm_thread_enter(t->entry, t->arg, t->stack_top);   // Does not return: the guest must exit through ExitThread
     die("guest thread entry returned");
 }
@@ -1135,6 +1139,10 @@ static int svc_thread_impl(int num, uint64_t *regs) {
     switch (num) {
     case 0x08: {  // CreateThread(→w1 handle; x1 entry, x2 argument, x3 stack top, w4 priority, w5 core)
         thr_t *t = calloc(1, sizeof *t);
+        // Horizon copies the creator's FPCR and FPSR into the new thread; a host pthread starts with the host's (Banana Native #935 from upstream nxnative b9be94f7b,
+        // MIT: Havok workers in Immortals Fenyx Rising without the guest's flush-to-zero). Taken from the gate frame the creator's SVC saved (+776 FPSR, +784 FPCR),
+        // before the host ran code of its own; a creator that is not a guest thread in this SVC leaves the host's state, as before
+        { thr_t *cr = pthread_getspecific(g_keythr); if (cr && atomic_load(&cr->svc_regs) == regs) { t->init_fpsr = (uint32_t)regs[97]; t->init_fpcr = (uint32_t)regs[98]; t->init_fp = 1; } }
         wait_cv_init(&t->cv); wait_cv_init(&t->pcv);   // (WAIT_CLOCK)
         t->entry = regs[1]; t->arg = regs[2]; t->stack_top = regs[3] & ~0xFull;
         // Core -2 (IdealCoreUseProcessValue) = the process's ideal core (proc_cores_init: the NPDM's), with an affinity mask of just that core - as in the Horizon kernel. It used to be recorded as -2 and GetCurrentProcessorNumber answered -2;

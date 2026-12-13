@@ -114,6 +114,10 @@ enum {
     OP_SRATE_IMG, OP_SRATE_PAL,   // NVN2's shading rate image and a viewport's palette (p_srate_img, p_srate_pal; vk_android/vka_vrs.c; recorded on Android only)
     OP_COUNT_
 };
+// OP_SIGNAL_EVENT's mode for nvnCommandBufferReportValue (host-private, after NVN's WRITE 0 and ADD 1): the 32-bit word is written as WRITE writes it, so every reader
+// of the event path (the queue scheduler's waits, captures, the Metal replay) takes it as a write; the Vulkan replay's completion also writes the rest of the 16-byte
+// NVNcounterData {(uint64_t)value, timestamp} (vka_exec.c post_run) that libnvn's SET_REPORT_SEMAPHORE_D 0x0000f002 (FOUR_WORDS, REPORT_ONLY) writes
+enum { NVN_EVENT_SIGNAL_MODE_REPORT16 = 2 };
 // Payload (immediately follows op_hdr)
 typedef struct { int32_t n; const tex_t *color[8]; view_t cview[8]; uint8_t has_cview[8]; const tex_t *depth; view_t dview; uint8_t has_dview; } p_set_rt;
 typedef struct { int32_t index, mask; float rgba[4]; } p_clear_color;
