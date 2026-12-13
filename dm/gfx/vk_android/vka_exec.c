@@ -671,6 +671,8 @@ static void post_run(void *ops_, int n) {   // the completion thread, in submiss
         if (ops[i].kind == 8) { atomic_store(&g_tk_post[(ops[i].q0 - 1) % NSLOT], now_ns()); continue; }   // this slot's completion processed now (tick_sample)
         if (ops[i].kind == 9) { ((void (*)(uint64_t))(uintptr_t)ops[i].addr)(ops[i].q0); continue; }   // vka_rp_post_done
         if (ops[i].kind >= 4 && ops[i].kind <= 7) { oq_done(&ops[i], ticks, &oqb); continue; }   // a counted samples-passed report, queries given back (Occlusion queries)
+        if (ops[i].kind == 1 && ops[i].mode == NVN_EVENT_SIGNAL_MODE_REPORT16) {   // ReportValue: the 16-byte {(uint64_t)value, timestamp} (nvn_obj.h)
+            uint64_t rec[2] = {ops[i].v, ticks}; memcpy((void *)(uintptr_t)ops[i].addr, rec, sizeof rec); vka_qtrace(QT_LAND, 0, vka_done(), 0, ops[i].mode, ops[i].v, ops[i].v, 0, (void *)(uintptr_t)ops[i].addr); continue; }
         if (ops[i].kind == 1) { volatile uint32_t *v = (volatile uint32_t *)(uintptr_t)ops[i].addr; if (ops[i].mode == NVN_EVENT_SIGNAL_MODE_ADD) *v += ops[i].v; else *v = ops[i].v;
                                 vka_qtrace(QT_LAND, 0, vka_done(), 0, ops[i].mode, ops[i].v, *v, 0, v); }
         else {

@@ -849,6 +849,13 @@ vka_shader *vka_shader_by_key(uint64_t key) {
 
 // Every shader of a library through the device's compiler: each module made, each stage's set-0 layout made, each compute shader's pipeline built (graphics pipelines need
 // a pair and state, so vertex and pixel shaders stop at the module and layout). DM_VK_SHLIB_CHECK=1 runs it when the game's library loads; the selftest runs it on DM_VK_SHLIB.
+// key names no shader this run can make: the game's library loaded and has no entry of key. The prewarm threads ask before vka_shader_by_key, so a record of an earlier
+// game or shader library version is dropped with a line saying so, instead of vka_shader_make's [RED] "its draws are skipped", which is for a draw (Banana Native #942,
+// MIT: Pokemon Pokopia's first start after its 3.0.0 update read four 2.0.1 keys of the list as skipped draws). No library loaded: never absent (nothing to compare with)
+int vka_shader_absent(uint64_t key) {
+    pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu);
+    return ok && !vka_shlib_find(&g_lib, key);
+}
 // Returns the number of failures; one log line per failure kind and a summary
 int vka_shlib_check_all(const vka_shlib *L) {
     // Standalone checks must use the same subgroup plan as normal library loading.
