@@ -704,6 +704,11 @@ NVN(nvnTextureBuilderGetSparseTileLayout, void, const NVNtextureBuilder *b, NVNt
 // (tfu_key: mode 2 ignores it). Other hosts: mode 0
 __attribute__((weak)) int nvn_tex_follow(void) { return 0; }
 __attribute__((weak)) void mtl_tex_flushed(const tex_t *t) { mtl_tex_cpu_written(t); }
+// A WriteTexels region (write_texels): Android's replay copies just the region into the image (vka_tex.c mtl_tex_write_region; Banana Native 818f6317, MIT); other hosts
+// mark the whole texture CPU-written, as before
+__attribute__((weak)) void mtl_tex_write_region(const tex_t *t, unsigned level, unsigned layer0, const NVNcopyRegion *r, const uint8_t *src, size_t row, size_t img) {
+    (void)level; (void)layer0; (void)r; (void)src; (void)row; (void)img; mtl_tex_cpu_written(t);
+}
 __attribute__((weak)) void vka_tex_follow_line(unsigned long long frame) { (void)frame; }   // the rule's per-window line (Android vka_tex.c)
 __attribute__((weak)) void nvn_tex_follow_counts(uint64_t *c) { memset(c, 0, NVN_TF_N * sizeof *c); }   // its cumulative decisions (vka_texfollow.h VKA_TF_*)
 static int tfu_key(void) { return DM_GAME_TEX_FLUSH_UPLOAD && nvn_tex_follow() < 2; }
@@ -1316,6 +1321,9 @@ NVN(nvnCommandBufferAddCommandMemory, void, NVNcommandBuffer *c, const NVNmemory
     if (!pl || n < 64) { if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.hostseg++; pthread_mutex_unlock(&g_cs_mu); } size_t sz = hostseg_size(CB(c), !pl, n); cmd_new_segment(CB(c), hostseg_take(CB(c), sz, NULL, 0), sz); return; }
     if (!pl->mem) { LOG("[RED] AddCommandMemory: pool has no CPU storage"); return; }
     hostseg_release((uintptr_t)(pl->mem + off), (uintptr_t)(pl->mem + off + n));
+    // The host records into the granted memory: its pages unprotected (and stamped) at once, not by a fault per page when a texture tracked beside it protected them
+    // (Banana Native 818f6317, MIT)
+    dm_guest_write_prepare(pl->mem + off, n);
     if (cs_on()) { pthread_mutex_lock(&g_cs_mu); g_cs.grants++; g_cs.grant_bytes += n; if (!g_cs.grant_min || n < g_cs.grant_min) g_cs.grant_min = n; if (n > g_cs.grant_max) g_cs.grant_max = n; pthread_mutex_unlock(&g_cs_mu); }
     { static int cblog = -1; if (cblog < 0) cblog = getenv("DM_NVN_CBLOG") != NULL; static uint64_t ng; if (cblog && (++ng <= 60 || ng % 500 == 0)) LOG("[nvn] AddCommandMemory #%llu cmd=%p pool %p +%#lx length %#zx (recording %d)", (unsigned long long)ng, (void *)c, (const void *)pl, (long)off, n, CB(c)->recording); }
     cmd_new_segment(CB(c), pl->mem + off, n);
@@ -3537,6 +3545,7 @@ static int write_region_bl(const tex_t *t, unsigned level, unsigned layer, const
         }
     return 0;
 }
+static int mirror_prepare(const tex_t *t, unsigned level, unsigned layer);
 static void write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r, const uint8_t *src, size_t row, size_t img) {
     if (!t->mem) { LOG("[RED] WriteTexels: texture has no storage"); return; }
     int bw, bh, bpb = nvn_fmt_bpb(t->d.format, &bw, &bh);
@@ -3554,10 +3563,13 @@ static void write_texels(const tex_t *t, const view_t *v, const NVNcopyRegion *r
     if (!r->width || !r->height) return;
     if (!is3d) {
         size_t wb0 = (size_t)((r->width + bw - 1) / bw) * bpb, row0 = row ? row : wb0, img0 = img ? img : row0 * (size_t)((r->height + bh - 1) / bh);
-        dm_guest_write_prepare(t->mem, t->L.size);
+        // Only the written level of each layer is unprotected and stamped (Banana Native 818f6317, MIT), not the whole storage: the other levels' pages stay clean for the
+        // dirty tracker (a whole range only when a level's cannot be worked out, as before)
+        for (int z = 0; z < nz; z++) if (mirror_prepare(t, level, layer0 + (unsigned)(r->zoffset + z))) { dm_guest_write_prepare(t->mem, t->L.size); break; }
         int ok = 1;
         for (int z = 0; z < nz && ok; z++) ok = !write_region_bl(t, level, layer0 + (unsigned)(r->zoffset + z), r, src + (size_t)z * img0, row0, bw, bh, bpb);
-        if (ok) { mtl_tex_cpu_written(t); return; }
+        // The region's texels to the replay (the Vulkan one copies just them into the image: vka_tex.c mtl_tex_write_region), not the whole texture marked CPU-written
+        if (ok) { mtl_tex_write_region(t, level, layer0, r, src, row0, img0); return; }
     }
     size_t lp = (size_t)((lw + bw - 1) / bw) * bpb, lr = (lh + bh - 1) / bh;
     size_t wb = (size_t)((r->width + bw - 1) / bw) * bpb, hb = (size_t)(r->height + bh - 1) / bh;

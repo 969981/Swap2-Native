@@ -23,8 +23,8 @@ final class Prefs {
     static boolean overlay(Context c) { return of(c).getBoolean("overlay", true); }
     static void overlay(Context c, boolean on) { of(c).edit().putBoolean("overlay", on).commit(); }
 
-    /** One item of the overlay (Overlay.ITEMS); all on by default, shown only while the overlay is on */
-    static boolean overlayItem(Context c, String key) { return of(c).getBoolean("overlay_" + key, !"tag".equals(key)); }   // the build name is off unless asked for (2026-11-08)
+    /** One item of the overlay (Overlay.ITEMS); on by default but the build name and the 1% Low, shown only while the overlay is on */
+    static boolean overlayItem(Context c, String key) { return of(c).getBoolean("overlay_" + key, !"tag".equals(key) && !"low1".equals(key)); }   // the build name is off unless asked for (2026-11-08); the 1% Low too (2026-12-13: saved settings keep it off)
     static void overlayItem(Context c, String key, boolean on) { of(c).edit().putBoolean("overlay_" + key, on).commit(); }
     /**
      * The performance overlay's style (PerformanceOverlay): 0 compact (default), 1 detailed, 2 the frame rate alone. Kept as overlay_detail with overlay_fps_only over

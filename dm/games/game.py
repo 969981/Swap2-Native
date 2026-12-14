@@ -150,6 +150,8 @@ def header(g):
     if tdu not in ('on', 'off') or (tdu == 'on' and tfu != 'on'): sys.exit(f'{g.id}: tex_dirty_upload must be on or off, and needs tex_flush_upload on: {tdu}')
     tds = g.get('tex_dyn_slots', 'off')   # shaders whose texture handle the translator could not trace to one slot: slot indices in c2, the bound slots in the fallback arrays (nvn_mtl.m): on / off
     if tds not in ('on', 'off'): sys.exit(f'{g.id}: tex_dyn_slots must be on or off: {tds}')
+    tsf = g.get('tex_soft', 'off')   # Android: large packaged block-compressed textures made without their finest level (vka_tex.c "Soft textures"; DM_VK_TEX_SOFT overrides): on / off
+    if tsf not in ('on', 'off'): sys.exit(f'{g.id}: tex_soft must be on or off: {tsf}')
     vcr = g.get('vconv_range', 'off')   # vertex attributes converted on the CPU only over the vertices each draw reads (nvn_mtl.m vc_draw_range): on / off
     if vcr not in ('on', 'off'): sys.exit(f'{g.id}: vconv_range must be on or off: {vcr}')
     tenv = ' '.join(g.get('turnip_env', '').split())   # Android, a custom (Mesa) driver: Mesa's own variables for this game (vka_driver.c turnip_env; the environment's win): NAME=value ...
@@ -252,6 +254,7 @@ def header(g):
          f'#define DM_GAME_RENDER_COND {int(rcd == "on")}',
          f'#define DM_GAME_TEX_DIRTY_UPLOAD {int(tdu == "on")}',
          f'#define DM_GAME_TEX_DYN_SLOTS {int(tds == "on")}',
+         f'#define DM_GAME_TEX_SOFT {int(tsf == "on")}',
          f'#define DM_GAME_GPU_TS_SEGMENT {int(gts == "segment")}',
          f'#define DM_GAME_VCONV_RANGE {int(vcr == "on")}',
          f'#define DM_GAME_TURNIP_ENV {q(tenv)}',
@@ -269,7 +272,7 @@ RUNTIME_LISTS = {'MODULES': 'MODULE', 'DISPLAY_VERSIONS': 'DISPLAY_VERSION', 'WI
 # for one game until rt/game_profile.h reads it and the Vulkan replay copies a staged upload's bytes, DM_COPY_SNAPSHOT)
 RUNTIME_NOT_READ = ('TEX_COPY_STAGING_BUILD', 'TEX_COPY_STAGING_PC')
 # Optional rows game_rt.c reads when they are there (0 = not set): written only when set, so a pack of a profile without them still starts on a host from before them
-RUNTIME_UNSET_OMITTED = ('LOW_RAM_PLACE_PART_MB', 'LOW_RAM_IMG_CACHE_MAX_MB')
+RUNTIME_UNSET_OMITTED = ('LOW_RAM_PLACE_PART_MB', 'LOW_RAM_IMG_CACHE_MAX_MB', 'TEX_SOFT')
 _Q = r'"((?:[^"\\]|\\.)*)"'   # a C string literal as header() writes it
 
 

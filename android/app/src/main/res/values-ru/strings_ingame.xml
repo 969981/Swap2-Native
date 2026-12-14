@@ -33,6 +33,7 @@
     <string name="s2g_lsfg_not_dll">этот файл не является DLL Windows</string>
     <string name="s2g_ov_show">Показывать оверлей поверх игры</string>
     <string name="s2g_ov_item_fps">Частота и время кадра</string>
+    <string name="s2g_ov_item_low1" formatted="false">1% Low: 1% самых медленных кадров игры за 10 с (по умолчанию выкл.)</string>
     <string name="s2g_ov_item_throttle">Индикатор троттлинга (зелёный / жёлтый / красный)</string>
     <string name="s2g_ov_item_gpu">Время GPU на кадр</string>
     <string name="s2g_ov_item_cpu">Ограничения частоты CPU</string>

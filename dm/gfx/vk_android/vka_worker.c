@@ -158,6 +158,21 @@ void vka_qtrace_dump(void) {
         default: break;
         }
     }
+    // The waits handed to the GPU by submissions not done (held at once, or released after a park), against their event words now: a stall with the GPU idle and no
+    // reset (Ocarina of Time's Kokiri on the POCO F7, Swap2-Turnip, 2026-12-11: a queue-5 compute submission never done, its waits all passed by the replay) is a GPU
+    // wait whose word never holds its value; an == wait whose word went past its value never holds again
+    uint64_t done = vka_done(); uint32_t shown = 0, ok = 0;
+    for (uint64_t i = n; i-- > 0 && shown < 16;) {
+        const qt_t *e = &c[i]; if ((e->kind != QT_PASS && e->kind != QT_RELEASE) || !e->w || e->f <= done) continue;
+        uint32_t mode = e->kind == QT_PASS ? e->a >> 4 : e->a, v = e->b, now_v = *(const volatile uint32_t *)e->w;
+        int dup = 0; for (uint64_t j = i + 1; j < n && !dup; j++) dup = (c[j].kind == QT_PASS || c[j].kind == QT_RELEASE) && c[j].w == e->w && c[j].b == v && c[j].f == e->f;
+        if (dup) continue;
+        if (mode ? (int32_t)(now_v - v) >= 0 : now_v == v) { ok++; continue; }
+        VRED("GPU hang: queue %llu submission %llu waits on the GPU for event %p %s %u, which holds %u now%s", (unsigned long long)e->q, (unsigned long long)e->f, (const void *)e->w,
+             qt_op(mode), v, now_v, !mode && (int32_t)(now_v - v) > 0 ? " (past it: an == wait that cannot hold again)" : "");
+        shown++;
+    }
+    VRED("GPU hang: %u of the traced GPU waits of submissions not done (past fence %llu) do not hold now, %u hold", shown, (unsigned long long)done, ok);
     free(c);
 }
 // A park, a release, a wait that held at once: what the replay sees and from where (a queued signal: by which submission; 0 = the word in memory)

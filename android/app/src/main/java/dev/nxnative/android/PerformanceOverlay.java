@@ -15,7 +15,7 @@ import java.util.Locale;
 /**
  * Movable performance panel. Charts contain 500ms aggregate samples, not individual frame timings. Three styles (Prefs.overlayStyle; a double tap goes detailed >
  * compact > frame rate only): the detailed panel, the compact line (the items switched off leave it: Overlay.ITEMS' fps, memory and battery), and the frame rate
- * alone. The panels' alpha follows Prefs.overlayBackground (the text keeps its own; below 35 % the text is outlined in black to read over the game), and the frame
+ * alone. The 1% Low (its own item, off by default): a sixth field after the frame time in the compact line, the FPS chart's top right in the detailed panel. The panels' alpha follows Prefs.overlayBackground (the text keeps its own; below 35 % the text is outlined in black to read over the game), and the frame
  * rate can be coloured against the frame rate cap in effect (Prefs.overlayFpsColor). Ported from BOTWRecompAndroid's perf_overlay.mm (2026-12-11, a Discord ask:
  * too many numbers, a transparent background or the frame rate alone).
  */
@@ -42,10 +42,12 @@ final class PerformanceOverlay extends View {
     // badgeLabel: the short name by its VkDriverId (TURNIP, PANVK, RADV...; null = the phone's own driver), driverFull the detailed view's name
     private String badgeLabel, driverFull = "";
     // The compact line's fields, each as wide as its text or its template (digits as 0, so the panel does not change width with the numbers), a gap between them
-    private static final String[] COMPACT_TEMPLATE = {"00.0 FPS", "00.0 ms", "RAM 0000 MB", "SoC 00.0°", "BAT 00.0°"};
-    private static final float[] COMPACT_SIZE = {15, 13, 13, 13, 13};
-    // Each field's item (Overlay.ITEMS): a field whose item is off leaves the line, which shrinks, where the detailed panel shows --
-    private static final String[] COMPACT_ITEM = {"fps", "fps", "memory", "battery", "battery"};
+    private static final String[] COMPACT_TEMPLATE = {"00.0 FPS", "00.0 ms", "1% LOW 00.0", "RAM 0000 MB", "SoC 00.0°", "BAT 00.0°"};
+    private static final float[] COMPACT_SIZE = {15, 13, 13, 13, 13, 13};
+    // Each field's item (Overlay.ITEMS): a field whose item is off leaves the line, which shrinks, where the detailed panel shows --. The 1% Low (off by default, 2026-12-13)
+    // is the sixth, after the frame time
+    private static final String[] COMPACT_ITEM = {"fps", "fps", "low1", "memory", "battery", "battery"};
+    private static final int LOW1_COLOR = 0xFFFFCE78;
     private final boolean[] compactOn = new boolean[COMPACT_TEMPLATE.length];
     private boolean compactEmpty;   // no field and no driver badge: nothing is drawn
     private static final float COMPACT_GAP = 12, COMPACT_PAD = 12, BADGE_TEXT = 10;
@@ -155,7 +157,7 @@ final class PerformanceOverlay extends View {
     /** The frame-rate-only panel: as wide as its text, at least "88.8 FPS" (so it does not change width with the numbers) */
     private float fpsWidth() { return Math.max(measure(fps()+" FPS", 17), measure("88.8 FPS", 17)) + 20; }
     private String[] compactTexts() {
-        return new String[] {fps()+" FPS", number(data.ms)+" ms", "RAM "+(data.rss<0?"--":String.format(Locale.ROOT,"%.0f MB",data.rss/1048576f)), "SoC "+number(data.soc)+"°", "BAT "+number(data.battery)+"°"};
+        return new String[] {fps()+" FPS", number(data.ms)+" ms", low1(), "RAM "+(data.rss<0?"--":String.format(Locale.ROOT,"%.0f MB",data.rss/1048576f)), "SoC "+number(data.soc)+"°", "BAT "+number(data.battery)+"°"};
     }
     private float measure(String s, float size) { paint.setTextSize(size); paint.setTypeface(FACE); return paint.measureText(s); }
     /** The badge's short and long names by VkDriverId (Vulkan's numbering), else the driver name's first word in capitals (at most 10 letters) */
@@ -210,6 +212,8 @@ final class PerformanceOverlay extends View {
         return f >= t * .95f ? 0xFF5BE37D : f >= t * .8f ? 0xFFFFD25A : 0xFFFF6B6B;
     }
     private static String number(float n) { return Float.isFinite(n) ? String.format(Locale.ROOT,"%.1f",n) : "--"; }
+    /** The 1% Low (Overlay.Sample.low1): "--" until the window has 100 frames */
+    private String low1() { return "1% LOW "+number(data.low1); }
     private String fps() { return number(data.fps)+(Float.isFinite(data.presented) && data.presented > data.fps+1 ? " > "+number(data.presented) : ""); }
     @Override protected void onDraw(Canvas raw) {
         super.onDraw(raw);
@@ -225,7 +229,7 @@ final class PerformanceOverlay extends View {
         fill(c,0,8,3,detail?278:26,2,0xFF50DBEB);
         if (!detail) {
             String[] t=compactTexts();
-            int[] colors={fpsColor(0xFF6DE6EF),0xFFFFFFFF,0xFFE3EAF5,0xFFFFD477,0xFFFFD477};
+            int[] colors={fpsColor(0xFF6DE6EF),0xFFFFFFFF,LOW1_COLOR,0xFFE3EAF5,0xFFFFD477,0xFFFFD477};
             for (int i=0;i<t.length;i++) if (compactOn[i]) text(c,t[i],compactX[i],23,COMPACT_SIZE[i],colors[i]);
             if (badgeLabel != null) badge(c,badgeLabel,compactX[t.length],7,badgeWidth(),0xFF4A2A12,0xFFFF9F43);
         } else {
@@ -236,7 +240,9 @@ final class PerformanceOverlay extends View {
             String title=gpu; paint.setTextSize(12);while(title.length()>1 && paint.measureText(title)>245) title=title.substring(0,title.length()-1);
             text(c,title,12,47,12,0xFFFFFFFF);
             text(c,fps()+" FPS",12,72,19,fpsColor(0xFF6DE6EF));text(c,number(data.ms)+" ms",175,72,15,0xFFFFFFFF);
-            chart(c,0,82,0xFF50DBEB,"FPS"); chart(c,1,123,0xFFFFCE78,"ms"); chart(c,2,164,0xFFA699FF,"RAM MB");
+            chart(c,0,82,0xFF50DBEB,"FPS");
+            if (data.low1On) { String l = low1(); text(c,l,253-measure(l,9),82+11,9,LOW1_COLOR); }   // the 1% Low: the FPS chart's top right
+            chart(c,1,123,0xFFFFCE78,"ms"); chart(c,2,164,0xFFA699FF,"RAM MB");
             text(c,"GPU "+number(data.gpuMs)+" ms"+(data.gpuLoad>=0?" "+data.gpuLoad+"%":"")+(data.gpuMHz>0?" "+data.gpuMHz+" MHz":"")+"  |  RAM "+(data.rss<0?"--":String.format(Locale.ROOT,"%.0f MB",data.rss/1048576f)),12,212,11,0xFFE3EAF5);
             text(c,getContext().getString(R.string.s2g_pov_cpu_cap,data.cpu+(badgeLabel != null ? "  |  "+(driverFull.length() > 26 ? driverFull.substring(0,25)+"…" : driverFull) : "")),12,229,10,badgeLabel != null ? 0xFFFF9F43 : 0xFFE3EAF5);
             text(c,"SoC "+number(data.soc)+"°  BAT "+number(data.battery)+"°  "+(data.batteryLevel<0?"--":data.batteryLevel+"%"),12,246,11,0xFFFFD477);
@@ -245,11 +251,13 @@ final class PerformanceOverlay extends View {
         }
         raw.restore();
     }
+    /** A chart: its labels (the name at the left, the 1% Low at the right of the FPS one) take the top band to y+13, and the line is drawn below it (y+15 at the
+     *  highest value to y+32), so it never runs through them */
     private void chart(Canvas c,int metric,int y,int color,String label) {
         fill(c,12,y,258,y+34,4,0xFF1B293D);
         float max=1;for(int i=0;i<count;i++) {float v=history[metric][i];if(Float.isFinite(v))max=Math.max(max,v);}
         path.reset(); boolean connected=false;
-        for(int i=0;i<count;i++) {float v=history[metric][(next-count+i+96)%96];if(!Float.isFinite(v)){connected=false;continue;}float x=14+242*i/95f, py=y+32-28*v/max;if(connected)path.lineTo(x,py);else path.moveTo(x,py);connected=true;}
+        for(int i=0;i<count;i++) {float v=history[metric][(next-count+i+96)%96];if(!Float.isFinite(v)){connected=false;continue;}float x=14+242*i/95f, py=y+32-17*v/max;if(connected)path.lineTo(x,py);else path.moveTo(x,py);connected=true;}
         paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.3f);paint.setColor(color);c.drawPath(path,paint);paint.setStyle(Paint.Style.FILL);text(c,label,17,y+11,8,0xFFAFC0D6);
     }
 }

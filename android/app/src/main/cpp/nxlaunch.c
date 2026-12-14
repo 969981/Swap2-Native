@@ -45,6 +45,7 @@ int nxhost_main(int argc, char **argv);
 #pragma weak nxhost_audio_interrupt
 #pragma weak nxhost_audio_route_changed
 #pragma weak nxhost_fps
+#pragma weak nxhost_low1_set
 #pragma weak nxhost_framegen_set
 #pragma weak nxhost_framegen_quality
 #pragma weak nxhost_framegen_status
@@ -333,14 +334,17 @@ JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_paused(JNIEnv *env, jcla
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioInterrupt(JNIEnv *env, jclass cls, jboolean on) { (void)env; (void)cls; if (nxhost_audio_interrupt) nxhost_audio_interrupt(on); }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_audioRouteChanged(JNIEnv *env, jclass cls) { (void)env; (void)cls; if (nxhost_audio_route_changed) nxhost_audio_route_changed(); }
 
-// The overlay's frame rate (nxhost_fps): fills out (base fps, output fps, frame time ms, frame generation state, images per game frame, GPU ms a frame or -1); false = stale or not in this host
+// The overlay's frame rate (nxhost_fps): fills out (base fps, output fps, frame time ms, frame generation state, images per game frame, GPU ms a frame or -1, 1% Low or NaN);
+// false = stale or not in this host. A host from before the 1% Low writes 6: the 7th stays NaN
 JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_fps(JNIEnv *env, jclass cls, jfloatArray out) {
     (void)cls; if (!nxhost_fps || !out) return JNI_FALSE;
-    float v[6] = {0, 0, 0, 0, 0, -1}; int n = (*env)->GetArrayLength(env, out); if (n > 6) n = 6;
+    float v[7] = {0, 0, 0, 0, 0, -1, __builtin_nanf("")}; int n = (*env)->GetArrayLength(env, out); if (n > 7) n = 7;
     int r = nxhost_fps(v, n);
     (*env)->SetFloatArrayRegion(env, out, 0, n, v);
     return r ? JNI_TRUE : JNI_FALSE;
 }
+// The 1% Low's state (nxhost_low1_set): 0 off, 1 counting, 2 held; a host without it shows none
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_low1(JNIEnv *env, jclass cls, jint state) { (void)env; (void)cls; if (nxhost_low1_set) nxhost_low1_set(state); }
 
 // Frame generation (nxhost_framegen_set / _status): the in-game settings, and the state with its reason as "<state> <reason>" (state 0 off, 1 generating, 2 on and not
 // generating, -1 unavailable; "-2 ..." when this host has no frame generation)

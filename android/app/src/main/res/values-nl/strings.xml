@@ -766,9 +766,11 @@
     <string name="s2_gfx_stretch">Uitrekken tot scherm</string>
     <string name="s2_gfx_restart">Geldt bij de volgende start</string>
     <string name="s2_gfx_ram_saver">RAM-besparing (gebruikt opslag)</string>
-    <string name="s2_gfx_ram_saver_note">Bewaart grote texture pools in cachebestanden om de RAM-druk te verlagen. Gebruikt vrije opslag en schrijft bij het laden van gebieden. Geldt bij de volgende start.</string>
+    <string name="s2_gfx_ram_saver_note">Bewaart grote texture pools in cachebestanden en houdt de texturecache binnen een deel van het RAM van de telefoon, met één shader tegelijk gecompileerd. Gebruikt vrije opslag en schrijft bij het laden van gebieden. Geldt bij de volgende start.</string>
     <string name="s2_gfx_gate">Volgende beeld eerder voorbereiden</string>
     <string name="s2_gfx_gate_note">Bereidt het volgende beeld voor terwijl de GPU het vorige nog tekent. Kan de beeldsnelheid in sommige games verhogen (standaard aan in Ocarina of Time). Zet dit uit als een game stopt of een verkeerd beeld toont. Geldt vanaf de volgende start.</string>
+    <string name="s2_gfx_occlusion">Occlusie</string>
+    <string name="s2_gfx_occlusion_note">Standaard aan. Uitzetten verhoogt de framerate, maar kan grafische fouten geven: mist, lichten en effecten kunnen verschijnen of vervagen waar dat niet hoort. Geldt bij de volgende start.</string>
     <string name="s2_add_checking_one">%1$s controleren…</string>
     <string name="s2_add_checking_many">%1$d games controleren…</string>
     <string name="s2_add_not_local">Die map staat niet in de opslag van deze telefoon. Kies een map van de telefoon (Interne opslag › …).</string>
@@ -849,6 +851,11 @@
     <string name="s2_gfx_foliage_low">Laag (geen gras, de helft van de planten)</string>
     <string name="s2_gfx_foliage_none">Geen</string>
     <string name="s2_gfx_foliage_note">Minder gras en begroeiing voor meer frames per seconde in velden en bossen. Direct toegepast.</string>
+    <string name="s2_gfx_tex_detail">Textuurdetail</string>
+    <string name="s2_gfx_tex_detail_note">Zachter laat het fijnste niveau van grote texturen weg om geheugen te sparen; Zachtst laat er twee weg. Geldt bij de volgende start.</string>
+    <string name="s2_gfx_tex_full">Volledig</string>
+    <string name="s2_gfx_tex_softer">Zachter</string>
+    <string name="s2_gfx_tex_softest">Zachtst</string>
     <string name="s2_gfx_effect_volume_fog">Mist</string>
     <string name="s2_gfx_effect_note">Uit: het effect wordt niet getekend, voor meer frames per seconde. Direct toegepast.</string>
 </resources>

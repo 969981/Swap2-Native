@@ -33,6 +33,7 @@
     <string name="s2g_lsfg_not_dll">esse ficheiro não é uma DLL do Windows</string>
     <string name="s2g_ov_show">Mostrar a sobreposição por cima do jogo</string>
     <string name="s2g_ov_item_fps">Taxa de fotogramas e tempo de fotograma</string>
+    <string name="s2g_ov_item_low1" formatted="false">1% Low: os 1% de fotogramas mais lentos do jogo nos últimos 10 s (desativado por predefinição)</string>
     <string name="s2g_ov_item_throttle">Indicador de limitação (verde / amarelo / vermelho)</string>
     <string name="s2g_ov_item_gpu">Tempo de GPU por fotograma</string>
     <string name="s2g_ov_item_cpu">Limites de frequência da CPU</string>

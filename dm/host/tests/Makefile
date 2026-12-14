@@ -70,23 +70,32 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_threadname
 	$(B)/t_android_shlib
 	$(B)/t_android_imgmem
+	$(B)/t_android_imgdrain
 	$(B)/t_android_zshare
 	$(B)/t_android_bcdec
 	$(B)/t_android_placedkill
 	$(B)/t_android_place
+	$(B)/t_android_low1
 	$(B)/t_android_psogate
 	$(B)/t_android_auto
 	$(B)/t_android_pcdelta
 	$(B)/t_android_vrs
 	$(B)/t_android_deadly
+	$(B)/t_android_meshpred
 	$(B)/t_android_rtown
 	$(B)/t_android_hostmem
 	$(B)/t_android_gbar
 	$(B)/t_android_ubq
 	$(B)/t_android_rcix
+	$(B)/t_android_oqflush
+	$(B)/t_android_addrmap
 	$(B)/t_android_smap
 	$(B)/t_android_lowram
+	$(B)/t_android_texlimit
+	$(B)/t_android_softtex
+	$(B)/t_android_texregion
 	$(B)/t_android_meshpack
+	$(B)/t_android_meshpay
 	$(B)/t_android_dlss
 	$(B)/t_android_dloop
 	$(B)/t_android_tsr_cam
@@ -400,7 +409,7 @@ yield-pace: $(B)/t_yield_pace
 $(B)/t_yield_pace: t_yield_pace.c t_condvar_stub.c ../hle_thread.c ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Wno-format -Wno-unused-function -Wno-unused-variable $(YP_ASIF) -I.. $(GINC) -o $@ t_yield_pace.c -lpthread -lm
 # The Android host's pure parts (dm/host/android): resampler, channel map, SPS size, MediaCodec picture layouts; gamepad / touch / sensor mapping
-run: $(B)/t_android_av $(B)/t_android_input $(B)/t_android_paclift $(B)/t_android_threadname $(B)/t_android_shlib $(B)/t_android_spvpatch $(B)/t_android_imgmem $(B)/t_android_zshare $(B)/t_android_bcdec $(B)/t_android_placedkill $(B)/t_android_place $(B)/t_android_hostmem
+run: $(B)/t_android_av $(B)/t_android_input $(B)/t_android_paclift $(B)/t_android_threadname $(B)/t_android_shlib $(B)/t_android_spvpatch $(B)/t_android_imgmem $(B)/t_android_zshare $(B)/t_android_bcdec $(B)/t_android_placedkill $(B)/t_android_place $(B)/t_android_low1 $(B)/t_android_hostmem
 $(B)/t_android_av: t_android_av.c ../android/av_android.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_av.c
 $(B)/t_android_input: t_android_input.c ../android/input_map.c ../android/input_map.h ../motion_fusion.h ../dm_input.h | $(B)
@@ -418,6 +427,11 @@ $(B)/t_android_shlib: t_android_shlib.c $(VKA)/vka_shlib.c $(VKA)/vka_shlib.h $(
 # The image memory blocks' extent allocator (vka_extents.h, vka_imgmem.c)
 $(B)/t_android_imgmem: t_android_imgmem.c $(VKA)/vka_extents.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_imgmem.c
+# Draining image memory blocks: which blocks a pass empties, and the fullest-first block choice with avoided blocks (vka_imgdrain.h; vka_tex.c img_drain_blocks, vka_imgmem.c take_any;
+# the idea from Asterwake 1.0.13, GPL-3.0: our own code)
+run: $(B)/t_android_imgdrain
+$(B)/t_android_imgdrain: t_android_imgdrain.c $(VKA)/vka_imgdrain.h $(VKA)/vka_extents.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_imgdrain.c
 # Zero-shared image memory's bookkeeping (vka_zshare.h; vka_imgmem.c vka_imem_bind_zero, vka_tex.c img_own)
 $(B)/t_android_zshare: t_android_zshare.c $(VKA)/vka_zshare.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_zshare.c
@@ -439,6 +453,9 @@ $(B)/t_android_bcdec: t_android_bcdec.c $(VKA)/vka_bcdec.h ../../third_party/bcd
 # Large memory pools placed by parts: the range arithmetic (vka_place.h; vka_mem.c mtl_pool_need)
 $(B)/t_android_place: t_android_place.c $(VKA)/vka_place.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_place.c
+# The performance overlay's 1% Low: the slowest 1 % of the game's frames over 10 s, and when its window starts over (vka_low1.h; vka_fps.c)
+$(B)/t_android_low1: t_android_low1.c $(VKA)/vka_low1.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_low1.c -lm
 # A pool's give-back and the host giving the same range back on two threads (vka_pend.h, vka_mem.c vka_mem_release; Peanuts Native 2e6f2186, MIT): the release waits
 # for the give-back. Built with run; android-pend-race builds and runs it
 run: $(B)/t_android_pend_race
@@ -467,6 +484,11 @@ $(B)/t_android_pcdelta: t_android_pcdelta.c $(VKA)/vka_pcdelta.h | $(B)
 run: $(B)/t_android_deadly
 $(B)/t_android_deadly: t_android_deadly.c $(VKA)/vka_deadly.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_deadly.c
+# The task/mesh fallback's compute pipelines made ahead: the plan's filters and reasons, its order, duplicates, the per-start compile budget, the frame path's reasons
+# (vka_meshpred.h; vka_pso.c mp_*)
+run: $(B)/t_android_meshpred
+$(B)/t_android_meshpred: t_android_meshpred.c $(VKA)/vka_meshpred.h ../../gfx/nvn/dmsh_abi_vk.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_meshpred.c
 # The game's barriers between compute dispatches: the barrier chosen for each, checked against NVN's ordering over every short sequence (vka_gbar.h; vka_gbar.c)
 run: $(B)/t_android_gbar
 $(B)/t_android_gbar: t_android_gbar.c $(VKA)/vka_gbar.h | $(B)
@@ -481,6 +503,15 @@ $(B)/t_android_ubq: t_android_ubq.c $(VKA)/vka_ubq.h | $(B)
 run: $(B)/t_android_rcix
 $(B)/t_android_rcix: t_android_rcix.c $(VKA)/vka_rcix.h $(VKA)/vka_oqbatch.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_rcix.c
+# Occlusion queries handed back at each submission's end: a model of the replay and completion threads with carried commits, the reports' counts against NVN's with and
+# without the flush, and the queries in flight (vka_oqflush.h; vka_exec.c oq_flush, DM_VK_OQ_RETIRE)
+run: $(B)/t_android_oqflush
+$(B)/t_android_oqflush: t_android_oqflush.c $(VKA)/vka_oqflush.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_oqflush.c
+# GPU address ranges the driver reports (VK_EXT_device_address_binding_report): what a page fault's address is in, or was in (vka_addrmap.h; vka_dev.c DM_VK_ADDR_REPORT)
+run: $(B)/t_android_addrmap
+$(B)/t_android_addrmap: t_android_addrmap.c $(VKA)/vka_addrmap.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_addrmap.c
 # The texture cache's serial -> image map and early-CPU-write set (vka_smap.h, upstream Banana Native v0.3.13; vka_tex.c "Images by serial": tombstones, live count, bounded table)
 run: $(B)/t_android_smap
 $(B)/t_android_smap: t_android_smap.c $(VKA)/vka_smap.h | $(B)
@@ -497,11 +528,31 @@ $(B)/t_android_cubeview: t_android_cubeview.c $(VKA)/vka_cubeview.h | $(B)
 run: $(B)/t_android_lowram
 $(B)/t_android_lowram: t_android_lowram.c $(VKA)/vka_lowram.h $(VKA)/vka_texlimit.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_lowram.c
+
+# The texture cache's limit and eviction policy, the file-backed pools left out of MemAvailable and the RAM saver's budget (vka_texlimit.h)
+run: $(B)/t_android_texlimit
+$(B)/t_android_texlimit: t_android_texlimit.c $(VKA)/vka_texlimit.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_texlimit.c -lm
+
+# Soft textures: which qualify, the levels left out, views, the storages made whole again (vka_softtex.h)
+run: $(B)/t_android_softtex
+$(B)/t_android_softtex: t_android_softtex.c $(VKA)/vka_softtex.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_softtex.c
+# WriteTexels region copies and band re-uploads (vka_texregion.h; vka_tex.c mtl_tex_write_region, reg_drain, upload_bands_tracked, img_edges_*; Banana Native 818f6317, MIT):
+# the region plan with soft levels and block alignment, overlapping writes, the shared end blocks of a storage, bands and their runs
+run: $(B)/t_android_texregion
+$(B)/t_android_texregion: t_android_texregion.c $(VKA)/vka_texregion.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_texregion.c
 # Two task / mesh compute workgroups a 64-lane subgroup (vka_mesh_pack.h, vka_mesh.inc DM_VK_MESH_PACK): the selftest's fixtures rewritten and refused as they should be,
 # validated by spirv-val when it is on the PATH; DM_MESHPACK_DIR=<folder of <key>_5.spv> adds a library's task / mesh computes
 run: $(B)/t_android_meshpack
 $(B)/t_android_meshpack: t_android_meshpack.c $(VKA)/vka_mesh_pack.h $(VKA)/vka_mesh_test_spv.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_meshpack.c
+# The task payload of indirect task draws (vka_meshpay.h, vka_mesh.inc DM_VK_MESH_PAYLOAD_LEARN, selftest/mesh_control.comp begin): the sizing, the tasks a block
+# holds, the controller's clamp and the overflow rule
+run: $(B)/t_android_meshpay
+$(B)/t_android_meshpay: t_android_meshpay.c $(VKA)/vka_meshpay.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_meshpay.c
 # NVN2's DLSS stand-in's choices (vka_dlss.h, Banana Native eden/v0.3.45; vka_dlss.c, vka_exec.c dlss_eval): GSR2 tune rows, the fallback order, the sRGB handling by NVN formats
 run: $(B)/t_android_dlss
 $(B)/t_android_dlss: t_android_dlss.c $(VKA)/vka_dlss.h | $(B)

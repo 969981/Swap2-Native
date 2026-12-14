@@ -35,6 +35,7 @@
 
     <string name="s2g_ov_show">게임 위에 오버레이 표시</string>
     <string name="s2g_ov_item_fps">프레임 레이트와 프레임 시간</string>
+    <string name="s2g_ov_item_low1" formatted="false">1% Low (최근 10초 동안 게임의 가장 느린 1% 프레임, 기본값은 끔)</string>
     <string name="s2g_ov_item_throttle">스로틀링 표시 (초록 / 노랑 / 빨강)</string>
     <string name="s2g_ov_item_gpu">프레임당 GPU 시간</string>
     <string name="s2g_ov_item_cpu">CPU 클럭 제한</string>

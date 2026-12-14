@@ -33,6 +33,7 @@
     <string name="s2g_lsfg_not_dll">diese Datei ist keine Windows-DLL</string>
     <string name="s2g_ov_show">Overlay über dem Spiel anzeigen</string>
     <string name="s2g_ov_item_fps">Bildrate und Bildzeit</string>
+    <string name="s2g_ov_item_low1" formatted="false">1% Low: die langsamsten 1 % der Bilder des Spiels der letzten 10 s (standardmäßig aus)</string>
     <string name="s2g_ov_item_throttle">Drosselungspunkt (grün / gelb / rot)</string>
     <string name="s2g_ov_item_gpu">GPU-Zeit pro Bild</string>
     <string name="s2g_ov_item_cpu">CPU-Taktgrenzen</string>

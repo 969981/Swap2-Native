@@ -33,6 +33,7 @@
     <string name="s2g_lsfg_not_dll">ese archivo no es una DLL de Windows</string>
     <string name="s2g_ov_show">Mostrar el overlay sobre el juego</string>
     <string name="s2g_ov_item_fps">FPS y tiempo de fotograma</string>
+    <string name="s2g_ov_item_low1" formatted="false">1% Low: el 1% de fotogramas más lentos del juego en los últimos 10 s (desactivado por defecto)</string>
     <string name="s2g_ov_item_throttle">Punto de limitación térmica (verde / amarillo / rojo)</string>
     <string name="s2g_ov_item_gpu">Tiempo de GPU por fotograma</string>
     <string name="s2g_ov_item_cpu">Límites de frecuencia de la CPU</string>

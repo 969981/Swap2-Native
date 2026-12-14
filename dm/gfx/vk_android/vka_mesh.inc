@@ -4,10 +4,12 @@
 #include "vka_mesh_control_spv.h"
 #include "vka_mesh_compact_spv.h"
 #include "vka_mesh_pack.h"
+#include "vka_meshpay.h"
 #include <errno.h>
 #include <sys/stat.h>   // (mkdir: DM_VK_MESH_DUMP)
-// The fallback's info block (scratch of the draw): the controller's records and the host's parameters (mesh_emulate); words 0-19 are the report (its copy: 80 bytes),
-// 20-22 the dispatch of a packed module (DM_VK_MESH_PACK: half the workgroups, rounded up, selftest/mesh_control.comp)
+// The fallback's info block (scratch of the draw): the controller's records and the host's parameters (mesh_emulate); words 0-19 are the report, 20-22 the dispatch of a
+// packed module (DM_VK_MESH_PACK: half the workgroups, rounded up, selftest/mesh_control.comp), 23 the task count the record asked for before the payload's clamp
+// (DM_VK_MESH_PAYLOAD_LEARN). The report's copy is the whole block
 enum { MESH_INFO = 96 };
 void *vka_static_block(VkDeviceSize n, vka_span *out);   // vka_shader.c: a host-visible block of its own
 void vka_static_block_free(void *h);
@@ -63,8 +65,9 @@ static void mesh_crumb_done(void *h) { VLOG("task/mesh fallback draw %d: its sub
 // tasks: the most task workgroups this draw can have (its count when direct, 65535 when the GPU reads it). DM_VK_MESH_PAYLOAD_FIT (live, default 1): the payload is a block
 // of its own sized for the draw (at least 1 MiB), grown when a draw needs more and given back down to the draw's size once no draw needed more than a quarter of it for
 // DM_VK_MESH_PAYLOAD_IDLE frames (live, default 1200; 0 = never); a superseded block is freed after the last submission that may use it. Ocarina of Time's direct task draws
-// (64-word payloads, 1 to 13 tasks) then take 1 MiB, not 16; its indirect 1024-word ones still take 256 MiB while they are drawn. 0 = the old sizing: 65535 tasks always,
-// from vka_static, every superseded block kept for the process's life (about 336 MiB once both widths ran)
+// (64-word payloads, 1 to 13 tasks) then take 1 MiB, not 16; its indirect 1024-word ones took 256 MiB while they were drawn, until DM_VK_MESH_PAYLOAD_LEARN (mesh_pay_plan)
+// sized them for the counts their reports show. 0 = the old sizing: 65535 tasks always, from vka_static, every superseded block kept for the process's life (about
+// 336 MiB once both widths ran)
 static int mesh_buffers(uint32_t payload_words, uint32_t tasks) {
     if (!g_mesh_output.buf) {
         VkDeviceSize n = 64u << 20;
@@ -94,6 +97,7 @@ static int mesh_buffers(uint32_t payload_words, uint32_t tasks) {
         if (need > g_mesh_payload_size || shrink) {
             VkDeviceSize n = need < MESH_PAYLOAD_MIN ? MESH_PAYLOAD_MIN : need;
             vka_span s; void *h = vka_static_block(n, &s); if (!h) return 0;
+            { char w[64]; snprintf(w, sizeof w, "the task/mesh payload block (%u words x %u tasks, frame %llu)", payload_words, tasks, (unsigned long long)f); vka_static_block_label(h, w); }
             if (VKA_ENV("DM_VK_MESH_LOG", 0)) VLOG("task/mesh payload block: %llu KiB -> %llu KiB (%u words x %u tasks)", (unsigned long long)(g_mesh_payload_size >> 10), (unsigned long long)(n >> 10), payload_words, tasks);
             if (g_mesh_payload_h) vka_after(vka_fence_last() + 1, mesh_block_free, g_mesh_payload_h);
             g_mesh_payload = s; g_mesh_payload_size = n; g_mesh_payload_h = h; g_mesh_payload_used = f;
@@ -112,7 +116,7 @@ static int mesh_control_init(void) {
     VkDescriptorSetLayoutCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         .flags = l->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0, .bindingCount = 4, .pBindings = bindings};
     if (vk.vkCreateDescriptorSetLayout(V.dev, &di, NULL, &l->set0)) return 0;
-    VkPushConstantRange push = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 12};   // phase, batch base, keep (selftest/mesh_control.comp)
+    VkPushConstantRange push = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};   // phase, batch base, keep, tasks_max (selftest/mesh_control.comp)
     VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &l->set0,
         .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
     if (vk.vkCreatePipelineLayout(V.dev, &pi, NULL, &l->layout)) return 0;
@@ -156,6 +160,7 @@ void vka_mesh_stats(char *b, size_t n, double frames) {
 // tips ("The compute form of a mesh program was not exact", shaders.md). All three switches are live. Not a fix: a trade of picture for frame rate, which the
 // player chooses. Native mesh draws (DM_VK_MESH=1) are not cut (open)
 static uint32_t g_mesh_keep = 1;   // (the controller's keep for the draw being recorded: 1 = all)
+static uint32_t g_mesh_tasks_max;  // (the controller's tasks_max for the draw being recorded: the tasks its payload block holds; 0 = no task shader. mesh_emulate)
 static uint64_t g_mesh_foliage_cut[2];   // draws left out and halved
 static int foliage_keys(const char *name, uint64_t *keys, int max) {
     char s[64 * 17 + 1]; int n = 0;
@@ -209,7 +214,7 @@ static int mesh_control(uint32_t phase, uint32_t base, const VkDescriptorBufferI
         vk.vkCmdBindDescriptorSets(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, l->layout, 0, 1, &set, 0, NULL);
     }
     g_pd[1].n = 0;   // (set 0 replaced by the control pass's own: the draws' last compute push is gone, vka_draw.c push_same)
-    uint32_t push[3] = {phase, base, g_mesh_keep};
+    uint32_t push[4] = {phase, base, g_mesh_keep, g_mesh_tasks_max};
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_mesh_control_pipeline);
     vk.vkCmdPushConstants(g_cb, l->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof push, push);
     vk.vkCmdDispatch(g_cb, 1, 1, 1); mesh_barrier();
@@ -515,8 +520,9 @@ static void mesh_check_pass(uint32_t mode, const vka_span *target, VkDeviceSize 
 
 static void mesh_report(void *arg) {
     const uint32_t *p = arg;
-    if (p[17]) VRED("task/mesh fallback refused unsupported count (flags %#x, %u tasks, %u requested mesh workgroups)", p[17], p[10], p[18]);
-    if (VKA_ENV("DM_VK_MESH_LOG", 0)) VLOG("task/mesh completed: %u tasks, %u generated mesh groups, flags %#x, diagnostic loop counter %u", p[10], p[18], p[17], p[3]);
+    // (flags bit 4, a task count clamped to its payload, is not a refusal: mesh_report_rec reports it)
+    if (p[17] & (VKA_MESHPAY_REFUSED | VKA_MESHPAY_GROUPS)) VRED("task/mesh fallback refused unsupported count (flags %#x, %u tasks, %u requested mesh workgroups)", p[17], p[10], p[18]);
+    if (VKA_ENV("DM_VK_MESH_LOG", 0)) VLOG("task/mesh completed: %u tasks (%u asked), %u generated mesh groups, flags %#x, diagnostic loop counter %u", p[10], p[23], p[18], p[17], p[3]);
     if (VKA_ENV("DM_VK_MESH_TRACE_GLOBAL", 0) && p[8]) VLOG("task/mesh diagnostic raw misses %u, first guest address %#llx", p[8], (unsigned long long)p[6] | (unsigned long long)p[7]<<32);
 
 }
@@ -528,14 +534,15 @@ static void mesh_probe_report(void *arg) { mesh_probe *p = arg; mesh_probe_print
 
 // ---------- The draw's own record for its report ----------
 // g_mesh_info is scratch of the submission being recorded, and vka_fence_last() + 1 can name a later submission than this one (the worker reserves fences before replay):
-// a report read there could see the span already reused, a spurious or a missed "refused" line. DM_VK_MESH_REPORT_COPY (live, default 1): the GPU copies the 80 bytes into a
-// ring slot of the fallback's own, which stays the draw's until its report has read it (a late report reads the right bytes). 0 = the old read of the scratch span
+// a report read there could see the span already reused, a spurious or a missed "refused" line. DM_VK_MESH_REPORT_COPY (live, default 1): the GPU copies the info block
+// (MESH_INFO bytes: the report and word 23, the task count asked for) into a ring slot of the fallback's own, which stays the draw's until its report has read it (a late
+// report reads the right bytes). 0 = the old read of the scratch span
 enum { MESH_NREP = 1024 };
 static vka_span g_mesh_rep;
 static _Atomic uint8_t g_mesh_rep_busy[MESH_NREP];
 static unsigned g_mesh_rep_next;
 static int mesh_rep_take(void) {
-    if (!g_mesh_rep.buf && !vka_static((VkDeviceSize)MESH_NREP * 80, V.sb_align, &g_mesh_rep)) { VRED_ONCE("task/mesh fallback: no report ring; the draws are not reported (and keep the full batch range)"); return -1; }
+    if (!g_mesh_rep.buf && !vka_static((VkDeviceSize)MESH_NREP * MESH_INFO, V.sb_align, &g_mesh_rep)) { VRED_ONCE("task/mesh fallback: no report ring; the draws are not reported (and keep the full batch range)"); return -1; }
     for (unsigned k = 0; k < MESH_NREP; k++) {
         unsigned i = (g_mesh_rep_next + k) % MESH_NREP;
         if (!atomic_exchange(&g_mesh_rep_busy[i], 1)) { g_mesh_rep_next = i + 1; return (int)i; }
@@ -545,10 +552,10 @@ static int mesh_rep_take(void) {
 }
 static void mesh_rep_give(int slot) { if (slot >= 0) atomic_store_explicit(&g_mesh_rep_busy[slot], 0, memory_order_release); }
 static void mesh_rep_copy(int slot) {   // outside a pass, after the controller's barrier
-    VkBufferCopy cp = {g_mesh_info.off, g_mesh_rep.off + (VkDeviceSize)slot * 80, 80};
+    VkBufferCopy cp = {g_mesh_info.off, g_mesh_rep.off + (VkDeviceSize)slot * MESH_INFO, MESH_INFO};
     vk.vkCmdCopyBuffer(g_cb, g_mesh_info.buf, g_mesh_rep.buf, 1, &cp);
     VkBufferMemoryBarrier hb = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = g_mesh_rep.buf, .offset = cp.dstOffset, .size = 80};
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = g_mesh_rep.buf, .offset = cp.dstOffset, .size = MESH_INFO};
     vk.vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &hb, 0, NULL);
 }
 
@@ -581,13 +588,46 @@ static uint32_t mesh_plan(uint64_t key) {   // the groups a GPU-counted draw is 
     pthread_mutex_unlock(&g_mesh_seen_mu);
     return cover;
 }
-typedef struct { int slot, trace, learn; uint32_t cover; uint64_t key, tkey, mkey; } mesh_rec;
+// ---------- The task payload of an indirect task draw (DM_VK_MESH_PAYLOAD_LEARN, live, default 1) ----------
+// A task draw whose count the GPU reads was sized for 65535 tasks (mesh_buffers): with Ocarina of Time's 1,024-word task payloads that is 256 MiB of host-visible memory
+// while its indirect task draws are drawn (draw 17, task 99280b7b8aae78df), whatever the count. Found while comparing with Asterwake 1.0.13's shared mesh arena. Now the
+// largest count each task shader's indirect draws asked for (the controller's info[23], read from the report) is learned as mesh_plan learns group totals, and its later
+// indirect draws are sized for 4 times that (vka_meshpay.h; at least the 1 MiB block). The first draw of a shader, every draw without a report slot, and every draw of a
+// shader once one of its draws asked for more than its block held stay at 65535. The payload is one GPU buffer the task compute writes at workgroup x words, so a count
+// over the block would write past the binding: the controller clamps every task draw's dispatch to the tasks the bound block holds (tasks_max, a push constant; a no-op
+// at 65535 or for a direct count, whose block fits it) and sets flags bit 4; the tasks past it are not drawn, logged in red once per shader, and that shader is sized for
+// 65535 for good. The block given back: mesh_buffers' DM_VK_MESH_PAYLOAD_IDLE frames after the last draw that needed over a quarter of it. 0 = 65535 for every indirect
+// task draw, as before
+static uint64_t mesh_pay_key(uint64_t task) { return task * 0xC2B2AE3D27D4EB4Full ^ 0x7061796c6f6164ull; }   // (its own entries in g_mesh_seen, apart from the pairs')
+static uint32_t mesh_pay_plan(uint64_t key) {   // the tasks an indirect draw of the task shader is sized for
+    pthread_mutex_lock(&g_mesh_seen_mu);
+    mesh_seen *e = mesh_seen_at(key, 1);
+    uint32_t n = e ? vka_meshpay_plan(e->set, e->full, e->max) : VKA_MESHPAY_ALL;
+    pthread_mutex_unlock(&g_mesh_seen_mu);
+    return n;
+}
+typedef struct { int slot, trace, learn, pay; uint32_t cover, tasks_max; uint64_t key, tkey, mkey, pkey; } mesh_rec;
 static void mesh_report_rec(void *arg) {   // the completion thread, once the draw's submission is done
-    mesh_rec *r = arg; uint32_t p[20];
-    memcpy(p, g_mesh_rep.ptr + (size_t)r->slot * 80, 80); mesh_rep_give(r->slot);
+    mesh_rec *r = arg; uint32_t p[MESH_INFO / 4];
+    memcpy(p, g_mesh_rep.ptr + (size_t)r->slot * MESH_INFO, MESH_INFO); mesh_rep_give(r->slot);
     mesh_report(p);
     if (r->trace) mesh_probe_print(p, r->mkey);
-    if (r->learn) {
+    if (r->pay) {
+        int v = 0; uint32_t max = 0;
+        pthread_mutex_lock(&g_mesh_seen_mu);
+        mesh_seen *e = mesh_seen_at(r->pkey, 0);
+        if (e) { v = vka_meshpay_learn(&e->max, &e->set, &e->full, p[17], p[23]); max = e->max; }
+        pthread_mutex_unlock(&g_mesh_seen_mu);
+        if (v == VKA_MESHPAY_OVER)
+            VRED("task/mesh fallback: %u tasks over the %u its payload was sized for (task %016llx): the rest were not drawn; sized for 65535 from now on", p[23], r->tasks_max, (unsigned long long)r->tkey);
+        else if (v == VKA_MESHPAY_FIRST) {
+            static _Atomic int nl;
+            if (atomic_fetch_add(&nl, 1) < 64) VLOG("task/mesh payload: task %016llx asked for %u tasks in an indirect draw; its indirect draws sized for %u from now on, not 65535 (DM_VK_MESH_PAYLOAD_LEARN)",
+                                                     (unsigned long long)r->tkey, max, vka_meshpay_plan(1, 0, max));
+        }
+    }
+    // (a clamped task count leaves the mesh-group total short: not learned from)
+    if (r->learn && !(p[17] & VKA_MESHPAY_CLAMPED)) {
         int over = 0; uint32_t total = p[18];
         pthread_mutex_lock(&g_mesh_seen_mu);
         mesh_seen *e = mesh_seen_at(r->key, 0);
@@ -801,6 +841,10 @@ static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_s
     uint32_t pw = ms->e->reserved & 65535, tpw = ts ? ts->e->reserved & 65535 : 0;
     if (tpw > pw) pw = tpw;
     uint32_t tasks = dw->ind || dw->count < 0 ? 65535 : (uint32_t)dw->count;
+    // DM_VK_MESH_PAYLOAD_LEARN: an indirect task draw sized for its task shader's learned count (mesh_pay_plan; it needs the report's copy to learn and to see a clamp)
+    int pay = ts && dw->ind && VKA_ENV("DM_VK_MESH_PAYLOAD_LEARN", 1) && VKA_ENV("DM_VK_MESH_REPORT_COPY", 1);
+    uint64_t pkey = ts ? mesh_pay_key(ts->key) : 0;
+    if (pay) tasks = mesh_pay_plan(pkey);
     if (!stride || !prims || !mesh_buffers(pw, tasks) || !mesh_control_init() || !vka_scratch(MESH_INFO, V.sb_align, &g_mesh_info)) return 0;
     uint32_t capacity = (uint32_t)(g_mesh_output_size / stride);
     if (capacity > V.props.limits.maxComputeWorkGroupCount[0]) capacity = V.props.limits.maxComputeWorkGroupCount[0];
@@ -856,6 +900,11 @@ static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_s
     // The groups the batches cover: exact for a direct draw without a task shader (a count over 65535 is refused by the controller: no batch), learned for the others
     int copy = VKA_ENV("DM_VK_MESH_REPORT_COPY", 1), late = trace_mesh || VKA_ENV("DM_VK_MESH_TRACE_GLOBAL", 0);
     int slot = copy ? mesh_rep_take() : -1, learn = 0, copied = 0, reported = 0;
+    // A learned payload without a report slot (the ring full): no clamp would be seen, so 65535 again. The block is bound only by the controller below: growing it here
+    // is in time. Then the tasks the bound block holds, which the controller clamps every task draw's dispatch to (a no-op for a block sized for 65535 or the direct count)
+    if (pay && slot < 0) { pay = 0; if (tasks < VKA_MESHPAY_ALL && !mesh_buffers(pw, VKA_MESHPAY_ALL)) return 0; }
+    g_mesh_tasks_max = ts ? vka_meshpay_capacity(g_mesh_payload_size, pw) : 0;
+    if (ts && !g_mesh_tasks_max) { mesh_rep_give(slot); return 0; }   // (cannot happen: the block holds the tasks it was sized for, at least one)
     uint64_t pair = ms->key ^ (ts ? ts->key * 0x9E3779B97F4A7C15ull : 0) ^ (dw->ind ? 0x5bd1e995ull : 0);
     uint32_t cover = 65535;
     if (fit && !ts && !dw->ind) cover = dw->count > 65535 ? 0 : (uint32_t)dw->count;
@@ -867,7 +916,7 @@ static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_s
     VkBufferMemoryBarrier host = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
         .srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,.dstAccessMask=VK_ACCESS_HOST_READ_BIT,
         .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
-        .buffer=g_mesh_info.buf,.offset=g_mesh_info.off,.size=80};
+        .buffer=g_mesh_info.buf,.offset=g_mesh_info.off,.size=MESH_INFO};
     // DM_VK_MESH_FUSE (live, default 1): a draw without a task shader runs the controller's three phases for its first batch (the count, the groups, the batch's dispatch and
     // draw records) in one dispatch, phase 3 (selftest/mesh_control.comp), with one barrier after it instead of three: no task compute runs between them, so nothing else
     // reads or writes the fallback's buffers in between. Ocarina of Time's Kokiri Forest: 135 emulated draws a frame by the scarecrow, 538 fallback dispatches, 17.9 of the
@@ -933,8 +982,9 @@ out:
     if (slot >= 0) {
         if (reported && !copied) { vka_rp_end(); mesh_barrier(); mesh_rep_copy(slot); copied = 1; }
         mesh_rec *r = copied ? malloc(sizeof *r) : NULL;
-        if (r) { *r = (mesh_rec){slot, trace_mesh, learn, cover, pair, ts ? ts->key : 0, ms->key}; vka_after(vka_fence_last() + 1, mesh_report_rec, r); }
+        if (r) { *r = (mesh_rec){.slot = slot, .trace = trace_mesh, .learn = learn, .pay = pay, .cover = cover, .tasks_max = g_mesh_tasks_max, .key = pair,
+                                 .tkey = ts ? ts->key : 0, .mkey = ms->key, .pkey = pkey}; vka_after(vka_fence_last() + 1, mesh_report_rec, r); }
         else mesh_rep_give(slot);   // (a copy recorded without its report: the slot is only rewritten by a later copy, after this one in queue order)
     }
-    g_mesh_aux = 0; g_mesh_pull = g_mesh_fragment = NULL; g_mesh_compact_on = 0; g_mesh_keep = 1; return ok;
+    g_mesh_aux = 0; g_mesh_pull = g_mesh_fragment = NULL; g_mesh_compact_on = 0; g_mesh_keep = 1; g_mesh_tasks_max = 0; return ok;
 }

@@ -29,7 +29,7 @@ import java.util.concurrent.Executors;
  * The overlay's top-right text over the game (GameActivity polls it twice a second while the overlay is on; nothing is read while it is off): the frame rate and frame
  * time (nxhost_fps), the throttle dot, the GPU's time a frame (nxhost_fps), the CPU clock caps, the battery and the memory (MemText: the game process's VmRSS and
  * the phone's RAM in use, read every 2 s on a thread of its own). Android text only, no GPU work. Each item has its own
- * switch (Prefs.overlayItem), all on by default, under the master switch (Prefs.overlay). The build tag top left is not one of them: it is always shown (GameActivity),
+ * switch (Prefs.overlayItem), all on by default but the 1% Low, under the master switch (Prefs.overlay). The build tag top left is not one of them: it is always shown (GameActivity),
  * so every screenshot and recording names its build.
  *
  * <p>The throttle dot, worst of three readings:
@@ -47,6 +47,7 @@ final class Overlay {
     /** The items: the Prefs key and the switch's label (English; LABELS has the label shown, in the player's language) */
     static final String[][] ITEMS = {
             {"fps", "Frame rate and frame time"},
+            {"low1", "1% Low: the slowest 1% of the game's frames over 10 s (off by default)"},
             {"throttle", "Throttle dot (green / yellow / red)"},
             {"gpu", "GPU time a frame"},
             {"cpu", "CPU clock caps"},
@@ -55,7 +56,7 @@ final class Overlay {
             {"tag", "Build name (top left; off by default)"},
     };
     /** The switch's label of each item of ITEMS, in the same order */
-    static final int[] LABELS = {R.string.s2g_ov_item_fps, R.string.s2g_ov_item_throttle, R.string.s2g_ov_item_gpu, R.string.s2g_ov_item_cpu,
+    static final int[] LABELS = {R.string.s2g_ov_item_fps, R.string.s2g_ov_item_low1, R.string.s2g_ov_item_throttle, R.string.s2g_ov_item_gpu, R.string.s2g_ov_item_cpu,
             R.string.s2g_ov_item_battery, R.string.s2g_ov_item_memory, R.string.s2g_ov_item_tag};
 
     /** The master switch and, below it, one switch per item (main screen dialog, in-game settings) */
@@ -129,7 +130,7 @@ final class Overlay {
     private float headroom = Float.NaN, batTemp = Float.NaN;
     private boolean charging;
     private long notedAt;
-    private final float[] rate = new float[6];
+    private final float[] rate = new float[7];
 
     // The memory, read every 2 s on a thread of its own (ActivityManager.getMemoryInfo is a call into the system server; the UI thread only formats what it last read)
     private static ExecutorService memThread;
@@ -145,6 +146,8 @@ final class Overlay {
 
     static final class Sample {
         float fps = Float.NaN, presented = Float.NaN, ms = Float.NaN, gpuMs = Float.NaN, soc = Float.NaN, battery = Float.NaN, headroom = Float.NaN;
+        float low1 = Float.NaN;   // the 1% Low (nxhost_fps out[6]): NaN shows "--" (under 100 frames, or the window just started over)
+        boolean low1On;           // its item: shown only when on
         long rss = -1, total, available;
         int thermal = -1, batteryLevel = -1, gpuLoad = -1, gpuMHz = -1;
         int target;   // the frame rate cap in effect, for the coloured frame rate (Prefs.overlayFpsColor); 0: none (the colour is off, or the game picks its own rate)
@@ -154,6 +157,8 @@ final class Overlay {
     Sample sample() {
         Sample s = new Sample();
         if (freshRate && fpsOn()) { s.fps = rate[0]; s.presented = rate[1]; s.ms = rate[2]; }
+        s.low1On = Prefs.overlayItem(ctx, "low1");
+        if (freshRate && s.low1On) s.low1 = rate[6];
         if (Prefs.overlayFpsColor(ctx)) try { s.target = Math.max(0, Integer.parseInt(Native.fpsCapStatus().split(" ")[0])); } catch (RuntimeException e) { s.target = 0; }
         if (freshRate && Prefs.overlayItem(ctx, "gpu") && rate[5] >= 0) s.gpuMs = rate[5];
         if (Prefs.overlayItem(ctx, "gpu")) { s.gpuLoad = gpuLoad; s.gpuMHz = gpuMHz; }
@@ -345,12 +350,13 @@ final class Overlay {
     CharSequence tick() {
         ticks++;
         boolean fps = fpsOn(), dot = Prefs.overlayItem(ctx, "throttle"), gpu = Prefs.overlayItem(ctx, "gpu"),
-                cpu = Prefs.overlayItem(ctx, "cpu"), bat = Prefs.overlayItem(ctx, "battery"), mem = Prefs.overlayItem(ctx, "memory");
-        if (!fps && !dot && !gpu && !cpu && !bat && !mem) return null;
+                cpu = Prefs.overlayItem(ctx, "cpu"), bat = Prefs.overlayItem(ctx, "battery"), mem = Prefs.overlayItem(ctx, "memory"),
+                low1 = Prefs.overlayItem(ctx, "low1");
+        if (!fps && !dot && !gpu && !cpu && !bat && !mem && !low1) return null;
         if (mem || dot || cpu || bat || gpu) askMemory();
         if (dot) { readThermal(); level = level(); note(); }
         if (bat) readBattery();
-        boolean fresh = (fps || gpu) && Native.fps(rate);
+        boolean fresh = (fps || gpu || low1) && Native.fps(rate);
         freshRate = fresh;
 
         // One short item a line, so that the block fits in the black bar right of the game's 16:9 picture on a wide phone and stays off the game's own HUD

@@ -16,6 +16,8 @@
 #else
 #include <sys/auxv.h>        // getauxval(AT_EXECFN) (user_va_end)
 #endif
+// hle_lifecycle.c's graceful exit (svcExitProcess below); the fixtures that include this file alone still end the process cleanly (upstream nxnative 79c22ce40b, MIT)
+__attribute__((weak)) void dm_host_shutdown(const char *why) { (void)why; _exit(0); }
 
 // Reserve one whole block of guest address space, partitioned the Horizon way (address values are the real addresses returned by the host's mmap).
 // It only takes address space, not memory.
@@ -979,6 +981,16 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         dm_backtrace(regs[29]);
         if (regs[0] & 0x80000000ull) return 0;   // notification only, can continue
         _exit(42);
+    }
+    case 0x07: {  // ExitProcess(): no arguments; the SDK's exit / _exit path (__nnmusl_ProcessExit → nnosExitProcess) ends with it and does not expect it to return
+        // Answered success by the placeholder, the exit path went on into nn::diag::Abort with an empty message, and a game quitting by itself (Portal 2's Plat_ExitProcess)
+        // ended as a crash. The guest's own exit ends the process cleanly: dm_host_shutdown's drain and _exit(0), which the Android launcher takes as a normal end
+        // (ExitNotice: exit reason EXIT_SELF, status 0, "graceful exit" in the log). From upstream nxnative 79c22ce40b (MIT)
+        module_t *mm = module_of((void *)regs[30]);
+        LOG("svcExitProcess: the game ended its process (return address %s+%#llx)", mm ? mm->name : "?",
+            mm ? (unsigned long long)((uint8_t *)(uintptr_t)regs[30] - mm->base) : (unsigned long long)regs[30]);
+        dm_host_shutdown("svcExitProcess");
+        for (;;) pause();   // dm_host_shutdown does not return (a second caller waits here for the first one's _exit)
     }
     case 0x1E: guest_clock_read_wait(); regs[0] = 0; regs[1] = guest_ticks(); return 0;   // GetSystemTick
     case 0x27: {  // OutputDebugString(str, len)

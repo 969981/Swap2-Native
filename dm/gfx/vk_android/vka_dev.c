@@ -97,6 +97,74 @@ static int placed_kill_check(int forget, int threshold, int asked) {
     return r.use_alias;
 }
 #include "vka_validation.inc"
+// ---------- GPU address ranges (DM_VK_ADDR_REPORT, restart, default 1) ----------
+// A KGSL page fault gives an address (vka_kgsl_fault_report) and the placed segments name only the guest's pools: Ocarina of Time's Kokiri runs on the POCO F7 Ultra
+// (Swap2-Turnip, 2026-12-11) faulted on writes in a 4 MiB band no segment held ("an image, a freed segment or the driver's memory"). Where the instance has
+// VK_EXT_debug_utils and the device VK_EXT_device_address_binding_report (Turnip: every memory object bound and unbound, its own internal ones under the device, every
+// buffer and image bind), a messenger keeps the ranges (vka_addrmap.h) and the fault report names what holds the address or held it and how long ago it went. 0: no
+// messenger, the report as before. The callback runs on the thread that binds or frees, under its own lock; nothing else waits on it
+#include "vka_addrmap.h"
+#include <stdarg.h>
+static vkam_map *g_am; static pthread_mutex_t g_am_mu = PTHREAD_MUTEX_INITIALIZER;
+static VkDebugUtilsMessengerEXT g_am_msgr; static int g_am_inst;
+// Labels (vka_am_label): what the replay made a memory object, buffer or image for (a texture's serial and shape, an image memory block, a static block, the task/mesh
+// fallback's payload block), kept in a ring of the last AM_NLBL after the object goes, so a fault's address that an object freed long ago held is named. A handle the
+// driver gives again after a destroy can carry two labels: an unbound range takes the latest one made before it was unbound, a live one the latest of all
+enum { AM_NLBL = 8192 };
+typedef struct { uint64_t handle, t; char s[80]; } am_lbl;
+static am_lbl *g_am_lbl; static unsigned g_am_nlbl; static pthread_mutex_t g_am_lmu = PTHREAD_MUTEX_INITIALIZER;
+void vka_am_label(uint64_t handle, const char *fmt, ...) {
+    if (!g_am_lbl || !handle) return;
+    uint64_t now_ns(void); am_lbl l = {handle, now_ns(), ""};
+    va_list ap; va_start(ap, fmt); vsnprintf(l.s, sizeof l.s, fmt, ap); va_end(ap);
+    pthread_mutex_lock(&g_am_lmu); g_am_lbl[g_am_nlbl++ % AM_NLBL] = l; pthread_mutex_unlock(&g_am_lmu);
+}
+static void am_name(uint32_t otype, uint64_t handle, uint64_t gone, char *out, size_t n) {   // (vkam_namer; called under g_am_mu)
+    out[0] = 0;
+    if (g_am_lbl) {
+        pthread_mutex_lock(&g_am_lmu);
+        unsigned tot = g_am_nlbl < AM_NLBL ? g_am_nlbl : AM_NLBL;
+        for (unsigned k = 0; k < tot; k++) { const am_lbl *l = &g_am_lbl[(g_am_nlbl - 1 - k) % AM_NLBL];
+            if (l->handle == handle && (!gone || l->t <= gone)) { snprintf(out, n, "%s", l->s); break; } }
+        pthread_mutex_unlock(&g_am_lmu);
+    }
+    if (!gone) { void vka_mem_name_handle(uint32_t otype, uint64_t handle, char *out, size_t n);   // a live placed segment: its guest range and references now
+        size_t o = strlen(out); if (o + 4 < n) { char seg[160] = ""; vka_mem_name_handle(otype, handle, seg, sizeof seg); if (*seg) snprintf(out + o, n - o, "%s%s", o ? "; " : "", seg); } }
+}
+static VKAPI_ATTR VkBool32 VKAPI_CALL am_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT types, const VkDebugUtilsMessengerCallbackDataEXT *d, void *u) {
+    (void)sev; (void)u;
+    if (!(types & VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT) || !d || !g_am) return VK_FALSE;
+    const VkDeviceAddressBindingCallbackDataEXT *b = NULL;
+    for (const VkBaseInStructure *s = d->pNext; s; s = s->pNext) if (s->sType == VK_STRUCTURE_TYPE_DEVICE_ADDRESS_BINDING_CALLBACK_DATA_EXT) { b = (const void *)s; break; }
+    if (!b) return VK_FALSE;
+    uint32_t ot = d->objectCount ? (uint32_t)d->pObjects[0].objectType : 0; uint64_t h = d->objectCount ? d->pObjects[0].objectHandle : 0;
+    int internal = (b->flags & VK_DEVICE_ADDRESS_BINDING_INTERNAL_OBJECT_BIT_EXT) != 0; uint64_t now_ns(void); uint64_t t = now_ns();
+    int bind = b->bindingType == VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT, was = 0;
+    pthread_mutex_lock(&g_am_mu);
+    if (bind) vkam_bind(g_am, b->baseAddress, b->size, ot, h, internal, t);
+    else was = vkam_unbind(g_am, b->baseAddress, b->size, ot, h, internal, t);
+    pthread_mutex_unlock(&g_am_mu);
+    // The driver's own large BOs as they come and go (its shaders' private memory, the visibility stream, command streams): few, and the GPU writes some of them,
+    // so a write fault on an address one of them held earlier reads against these lines. The first unbind is the first reference let go (Turnip reports one a reference)
+    static _Atomic unsigned n_big;
+    if (ot == 3 && b->size >= VKAM_BIG && (bind || was) && atomic_fetch_add_explicit(&n_big, 1, memory_order_relaxed) < 2000)
+        VLOG("the driver's own memory %s [%#llx, +%llu KiB)", bind ? "bound" : "unbound (a first reference let go)", (unsigned long long)b->baseAddress, (unsigned long long)(b->size >> 10));
+    return VK_FALSE;
+}
+static void am_start(void) {   // after vkCreateInstance, with VK_EXT_debug_utils enabled
+    PFN_vkCreateDebugUtilsMessengerEXT cm = (PFN_vkCreateDebugUtilsMessengerEXT)vk.vkGetInstanceProcAddr(V.inst, "vkCreateDebugUtilsMessengerEXT");
+    if (!cm || !(g_am = calloc(1, sizeof *g_am)) || !(g_am_lbl = calloc(AM_NLBL, sizeof *g_am_lbl))) { free(g_am); g_am = NULL; VLOG("GPU address ranges: no messenger (%s)", cm ? "no memory" : "vkCreateDebugUtilsMessengerEXT missing"); return; }
+    VkDebugUtilsMessengerCreateInfoEXT ci = {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT, .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT,
+        .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_DEVICE_ADDRESS_BINDING_BIT_EXT, .pfnUserCallback = am_cb};
+    VkResult r = cm(V.inst, &ci, NULL, &g_am_msgr);
+    if (r) { VLOG("GPU address ranges: messenger not made (%d)", r); free(g_am); g_am = NULL; free(g_am_lbl); g_am_lbl = NULL; }
+}
+// (vka_kgsl_fault_report) what the driver's ranges say of a fault's address; "" without the messenger or the device's report
+static void am_describe(uint64_t va, char *out, size_t n) {
+    out[0] = 0; if (!g_am || !g_am->nbind) return;
+    uint64_t now_ns(void);
+    pthread_mutex_lock(&g_am_mu); vkam_describe(g_am, va, now_ns(), am_name, out, n); pthread_mutex_unlock(&g_am_mu);
+}
 // DM_VK_DESC_LOCK: descriptor writes one thread at a time on Qualcomm's own driver before 512.800 (Peanuts Native 6ea3acb0, MIT; docs/reference/rendering.md "Two
 // threads writing descriptors at once on Qualcomm's driver before 512.800"). The encoder thread (vka_enc.c) makes the replay's vkCmdPushDescriptorSetKHR calls while
 // the replay thread goes on with its own vkUpdateDescriptorSets (the texture pool's set, layouts past maxPushDescriptors, the presenter's). Vulkan allows that: the
@@ -146,7 +214,8 @@ static int init_once(void) {
     if (api < VK_API_VERSION_1_3) { VRED("Vulkan instance %u.%u: the replay needs 1.3", VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api)); return 0; }
     uint32_t ne = 0; vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, NULL);
     VkExtensionProperties *ie = calloc(ne ? ne : 1, sizeof *ie); vk.vkEnumerateInstanceExtensionProperties(NULL, &ne, ie);
-    const char *iext[4]; uint32_t niext = 0;
+    const char *iext[6]; uint32_t niext = 0;
+    if (VKA_ENV("DM_VK_ADDR_REPORT", 1) && has_ext(ie, ne, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) { iext[niext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME; g_am_inst = 1; }   // (GPU address ranges, above)
     if (has_ext(ie, ne, VK_KHR_SURFACE_EXTENSION_NAME) && has_ext(ie, ne, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) { iext[niext++] = VK_KHR_SURFACE_EXTENSION_NAME; iext[niext++] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME; V.has_android_surface = 1; }
     if(val_layer && has_ext(ie,ne,VK_EXT_DEBUG_REPORT_EXTENSION_NAME))iext[niext++]=VK_EXT_DEBUG_REPORT_EXTENSION_NAME;
     free(ie);
@@ -174,6 +243,7 @@ static int init_once(void) {
 #define I(f) vk.f = (PFN_##f)vk.vkGetInstanceProcAddr(V.inst, #f);
     VKA_INSTANCE_FNS(I)
 #undef I
+    if (g_am_inst) am_start();
     uint32_t npd = 1; VkPhysicalDevice pd[1];
     if (vk.vkEnumeratePhysicalDevices(V.inst, &npd, pd) < 0 || !npd) { VRED("no Vulkan physical device"); return 0; }
     V.pd = pd[0];
@@ -300,6 +370,8 @@ static int init_once(void) {
     if (x_fsr) dext[ndext++] = VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME;
     int x_mr = mr_want(de, nde);   // DM_VK_MEMREPORT=1 (vka_memreport.h)
     if (x_mr) dext[ndext++] = VK_EXT_DEVICE_MEMORY_REPORT_EXTENSION_NAME;
+    int x_abr = g_am && has_ext(de, nde, VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME);   // DM_VK_ADDR_REPORT (GPU address ranges, above)
+    if (x_abr) dext[ndext++] = VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME;
     free(de);
 
     // Every feature the device has, but robustness and capture-replay (they cost and nothing needs them); the shader side takes what it needs from the same device
@@ -314,10 +386,11 @@ static int init_once(void) {
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR fpexec = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
     VkPhysicalDeviceFragmentShadingRateFeaturesKHR ffsr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT feds3 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
+    VkPhysicalDeviceAddressBindingReportFeaturesEXT fabr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT};
     void *chain = placed ? &fmp : NULL;
 #define LINK(on, st) if (on) { (st).pNext = chain; chain = &(st); }
     struct { VkStructureType sType; void *pNext; VkBool32 queuePerfHint; } fph = {(VkStructureType)1000302001};   // VkPhysicalDeviceQueuePerfHintFeaturesQCOM (not in the NDK's headers yet)
-    LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_pexec, fpexec) LINK(x_fsr, ffsr) LINK(x_eds3, feds3)
+    LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_pexec, fpexec) LINK(x_fsr, ffsr) LINK(x_eds3, feds3) LINK(x_abr, fabr)
 #undef LINK
     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = chain};
     VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
@@ -387,6 +460,8 @@ static int init_once(void) {
       vk.vkGetPhysicalDeviceProperties2(V.pd, &ppa);
       const VkAllocationCallbacks *vka_hostmem_device_callbacks(int driver_id);
       if ((r = vk.vkCreateDevice(V.pd, &dci, vka_hostmem_device_callbacks((int)dpa.driverID), &V.dev))) { VRED("vkCreateDevice %d", r); return 0; } }
+    if (g_am) VLOG("GPU address ranges: %s (DM_VK_ADDR_REPORT=0 off)", x_abr && fabr.reportAddressBinding ? "the driver reports its binds; a GPU page fault names what holds its address or held it"
+                   : x_abr ? "the device has the extension but not reportAddressBinding: page faults name the placed segments only" : "no VK_EXT_device_address_binding_report: page faults name the placed segments only");
 #define D(f) vk.f = (PFN_##f)vk.vkGetDeviceProcAddr(V.dev, #f);
     VKA_DEVICE_FNS(D)
 #undef D
@@ -886,6 +961,14 @@ void vka_gate_hang_report(void) {
          (const char *[]){"its event", "a CPU wait", "its time"}[atomic_load(&g_gate_last_why) % 3], lt && now > lt ? (now - lt) / 1e6 : -1.0,
          locked ? "" : "; the gate lock is held (read without it)", call ? "; an opening is inside the driver's vkSetEvent / vkSignalSemaphore" : "");
     if (call && now > call) VRED("GPU hang: that opening has been in the driver for %.1f ms", (now - call) / 1e6);
+    // Hold mode: what the host still holds and what the driver was given (a stall with nothing held is the driver's or the GPU's; one with the stuck fence still held is
+    // a gate that did not hand its submissions over). Read without the queue lock: the hang may hold it
+    if (vka_gate_hold_mode()) {
+        uint64_t in = g_held_in, out = g_held_out; const held_t *h = in != out ? &g_held[out % NHELD] : NULL;
+        VRED("GPU hang: held submissions: %llu (the first behind gate %llu, %u waits%s), gates opened to %llu; the main timeline's last value given to the driver %llu, %llu counted as handed over",
+             (unsigned long long)(in - out), h ? (unsigned long long)h->gate : 0ull, h ? h->nw : 0u, h && h->fence ? ", a fence of its own" : "",
+             (unsigned long long)atomic_load(&g_gate_open_v), (unsigned long long)g_tl_sent, (unsigned long long)__atomic_load_n(&V.tl_queued, __ATOMIC_ACQUIRE));
+    }
     for (uint64_t i = g_gate_out, n = 0; i < g_gate_in && n < 4; i++, n++) {
         const gate_t *x = &g_gate[i % NGATE]; int ban = 0; for (int b = 0; b < g_ngban; b++) ban |= g_gban[b] == x->w;   // (vka_gate_banned takes the lock)
         VRED("GPU hang: gate %llu (submission %llu) pending: its event %p wants %s %u and holds %u; made %.1f ms before; the GPU had done the work before it (fence %llu, done %llu) %s%.1f ms; "
@@ -1792,6 +1875,44 @@ struct kg_pfault { uint64_t addr, rsv[2]; uint32_t type, pad; };
 #define KGSL_IOCTL_DEVICE_GETPROPERTY _IOWR(0x09, 0x02, struct kg_gp2)
 #define KGSL_IOCTL_GET_FAULT_REPORT _IOWR(0x09, 0x5E, struct kg_freport)
 static int kg_call(int fd, unsigned long req, void *a) { int r; do r = ioctl(fd, req, a); while (r < 0 && (errno == EINTR || errno == EAGAIN)); return r < 0 ? -errno : 0; }
+// What the kernel has at a faulting GPU address (the process's KGSL allocations; the driver's reports miss its dma-buf imports, and the kernel's own guard pages,
+// read-only past an allocation when KGSL_MEMFLAGS_GUARD_PAGE, are no allocation at all): IOCTL_KGSL_GPUMEM_GET_INFO finds the allocation holding an address,
+// IOCTL_KGSL_GPUOBJ_INFO gives its 64-bit flags and the virtual range it takes (va_len, guard included). Without one holding it, the nearest below within 4 MiB
+struct kg_ginfo { unsigned long gpuaddr; unsigned int id, flags; size_t size, mmapsize; unsigned long useraddr, pad[4]; };
+struct kg_oinfo { uint64_t gpuaddr, flags, size, va_len, va_addr; unsigned int id; };
+#define KGSL_IOCTL_GPUMEM_GET_INFO _IOWR(0x09, 0x36, struct kg_ginfo)
+#define KGSL_IOCTL_GPUOBJ_INFO _IOWR(0x09, 0x47, struct kg_oinfo)
+static int kg_flags_str(uint64_t f, char *o, size_t n) {
+    static const char *const um[] = {"kernel memory", "pmem", "ashmem", "user memory (ADDR)", "dma-buf", "?", "?", "?"};
+    return snprintf(o, n, "%s%s%s%s%s%s%s%s, memtype %u, align 2^%u, cache mode %u", um[(f >> 5) & 7], f & (1ull << 24) ? ", GPU read-only" : "", f & (1ull << 25) ? ", GPU write-only" : "",
+                    f & (1ull << 33) ? ", guard page" : "", f & (1ull << 34) ? (f & (1ull << 35) ? ", VBO (unbound pages unmapped)" : ", VBO (unbound pages read the zero page)") : "",
+                    f & (1ull << 28) ? ", CPU-mapped address" : "", f & (1ull << 3) ? ", secure" : "", f & (1ull << 31) ? ", IO-coherent" : "",
+                    (unsigned)((f >> 8) & 0xff), (unsigned)((f >> 16) & 0xff), (unsigned)((f >> 26) & 3));
+}
+static int kg_alloc_at(int fd, uint64_t va, struct kg_ginfo *g, struct kg_oinfo *o) {
+    *g = (struct kg_ginfo){.gpuaddr = (unsigned long)va}; *o = (struct kg_oinfo){0};
+    if (kg_call(fd, KGSL_IOCTL_GPUMEM_GET_INFO, g)) return 0;
+    o->id = g->id; if (kg_call(fd, KGSL_IOCTL_GPUOBJ_INFO, o)) { o->flags = g->flags; o->size = g->size; o->gpuaddr = g->gpuaddr; o->va_len = 0; }
+    return 1;
+}
+static void kg_name_addr(int fd, uint64_t va, char *out, size_t n) {
+    struct kg_ginfo g; struct kg_oinfo o; char f[200]; *out = 0;
+    if (kg_alloc_at(fd, va, &g, &o)) {
+        kg_flags_str(o.flags, f, sizeof f);
+        snprintf(out, n, "allocation %u [%#llx, +%#llx), %#llx in; virtual range %#llx; %s; CPU %#lx", o.id, (unsigned long long)o.gpuaddr, (unsigned long long)o.size,
+                 (unsigned long long)(va - o.gpuaddr), (unsigned long long)o.va_len, f, g.useraddr);
+        return;
+    }
+    for (uint64_t d = 0x1000; d <= 0x400000 && d < va; d += 0x1000)
+        if (kg_alloc_at(fd, va - d, &g, &o)) {
+            kg_flags_str(o.flags, f, sizeof f); uint64_t end = o.gpuaddr + o.size;
+            snprintf(out, n, "no allocation holds it; below: allocation %u [%#llx, +%#llx) ends %#llx before, virtual range %#llx%s; %s; CPU %#lx", o.id,
+                     (unsigned long long)o.gpuaddr, (unsigned long long)o.size, (unsigned long long)(va - end), (unsigned long long)o.va_len,
+                     o.va_len && o.gpuaddr + o.va_len > va ? " (it takes the address: its guard or padding)" : "", f, g.useraddr);
+            return;
+        }
+    snprintf(out, n, "no allocation holds it or ends within 4 MiB below");
+}
 void vka_kgsl_fault_report(void) {
     if (!g_kg_n) { VLOG("GPU fault (KGSL): no kernel context of the queue's known"); return; }
     for (int k = 0; k < g_kg_n; k++) {
@@ -1826,6 +1947,10 @@ void vka_kgsl_fault_report(void) {
                 vka_mem_describe_gpu(pf[i][j].addr, d, sizeof d);
                 VRED("GPU page fault (KGSL): context %u address %#llx, %s%s%s%s%s%s(type %#x): %s", id, (unsigned long long)pf[i][j].addr,
                      t & 1 ? "read " : "", t & 2 ? "write " : "", t & 4 ? "translation " : "", t & 8 ? "permission " : "", t & 16 ? "external " : "", t & 32 ? "stalled " : "", t, d);
+                char a[1024]; am_describe(pf[i][j].addr, a, sizeof a);   // (the driver's ranges: DM_VK_ADDR_REPORT)
+                if (*a) VRED("GPU page fault (KGSL): address %#llx, the driver's ranges: %s", (unsigned long long)pf[i][j].addr, a);
+                kg_name_addr(fd, pf[i][j].addr, a, sizeof a);
+                if (*a) VRED("GPU page fault (KGSL): address %#llx, the kernel: %s", (unsigned long long)pf[i][j].addr, a);
             }
     }
 }

@@ -766,9 +766,11 @@
     <string name="s2_gfx_stretch">Stretch to screen</string>
     <string name="s2_gfx_restart">Applies at next start</string>
     <string name="s2_gfx_ram_saver">RAM saver (uses storage)</string>
-    <string name="s2_gfx_ram_saver_note">Keeps large texture pools in cache files to reduce RAM pressure. Uses free storage and writes at area loads. Applies on the next launch.</string>
+    <string name="s2_gfx_ram_saver_note">Keeps large texture pools in cache files and holds the texture cache to a share of the phone\'s RAM, compiling one shader at a time. Uses free storage and writes at area loads. Applies on the next launch.</string>
     <string name="s2_gfx_gate">Prepare the next frame early</string>
     <string name="s2_gfx_gate_note">Prepares the next frame while the GPU is still drawing the last one. It can raise the frame rate in some games (on by default in Ocarina of Time). Turn it off if a game stops or shows a wrong picture. Applies on the next launch.</string>
+    <string name="s2_gfx_occlusion">Occlusion culling</string>
+    <string name="s2_gfx_occlusion_note">On by default. Turning it off raises the frame rate, but it can cause graphical glitches: fog, lights and effects may show or fade where they should not. Applies on the next launch.</string>
     <string name="s2_add_checking_one">Checking %1$s…</string>
     <string name="s2_add_checking_many">Checking %1$d games…</string>
     <string name="s2_add_not_local">That folder is not on this phone\'s storage. Pick a folder of the phone (Internal storage › …).</string>
@@ -849,6 +851,11 @@
     <string name="s2_gfx_foliage_low">Low (no grass, half the plants)</string>
     <string name="s2_gfx_foliage_none">None</string>
     <string name="s2_gfx_foliage_note">Less grass and vegetation for more frames per second in fields and forests. Applies at once.</string>
+    <string name="s2_gfx_tex_detail">Texture detail</string>
+    <string name="s2_gfx_tex_detail_note">Softer leaves out the finest level of large textures to save memory; Softest leaves out two. Applies at next start.</string>
+    <string name="s2_gfx_tex_full">Full</string>
+    <string name="s2_gfx_tex_softer">Softer</string>
+    <string name="s2_gfx_tex_softest">Softest</string>
     <string name="s2_gfx_effect_volume_fog">Fog</string>
     <string name="s2_gfx_effect_note">Off: the effect is not drawn, for more frames per second. Applies at once.</string>
 </resources>

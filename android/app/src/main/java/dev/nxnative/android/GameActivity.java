@@ -124,7 +124,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         stats = new Overlay(this);
         panel = new SidePanel(this, (ctx, box) -> controls.controlRows(ctx, box));   // the panel's themed context (its Controls tab)
         // an open panel takes every pad key: it must never open under the curtain (the guide button, Back, the controls' settings), so the curtain leaves first
-        panel.onVisibility = open -> { if (open) curtainEnd(true); controls.setSuspended(open); };
+        panel.onVisibility = open -> { if (open) curtainEnd(true); controls.setSuspended(open); low1Sync(); };
         root.addView(panel, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         controls.openSettings = panel::open;
         // The layout editor needs the whole screen: the panel closes, and Paused (over the controls: its first tap would continue the game) hides while it is open;
@@ -210,12 +210,26 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     /** The overlay, twice a second: top right the frame rate and the other items that are on (Overlay); nothing is read while it is off */
     private void fpsTick() {
-        if (stopped || paused) { ui.postDelayed(this::fpsTick, 2000); return; }   // nothing to show: no readings (thermal, battery, the host's counters) while suspended
+        if (stopped || paused) { low1Sync(); ui.postDelayed(this::fpsTick, 2000); return; }   // nothing to show: no readings (thermal, battery, the host's counters) while suspended
         boolean on = overlayOn();
         CharSequence t = on ? stats.tick() : null;
         fps.setVisibility(t != null ? View.VISIBLE : View.GONE);
+        low1Sync();
         if (t != null) fps.update(stats.sample());
         ui.postDelayed(this::fpsTick, 500);
+    }
+
+    private int low1State = -1;
+    /**
+     * The overlay's 1% Low (Native.low1, vka_fps.c): 0 while its item or the overlay is off (nothing kept), 2 held while the game is paused, in the background, under the
+     * in-game panel or the overlay is not drawn, else 1 counting. Each change starts its window over in the host, so frames across a pause, a time hidden or the panel
+     * never count. Called on each of those changes and with the overlay's tick (twice a second)
+     */
+    private void low1Sync() {
+        if (!started || fps == null) return;
+        int s = !overlayOn() || !Prefs.overlayItem(this, "low1") ? 0
+                : paused || stopped || panel != null && panel.isOpen() || fps.getVisibility() != View.VISIBLE ? 2 : 1;
+        if (s != low1State) { low1State = s; Native.low1(s); }
     }
 
     private String saveHow = "new", saveNote;
@@ -964,12 +978,14 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         Native.lifecycle(4);
         Native.motionStop();
         pausedView.setVisibility(View.VISIBLE);
+        low1Sync();
     }
 
     private void unpause() {
         if (!paused) return;
         paused = false;
         pausedView.setVisibility(View.GONE);
+        low1Sync();   // (before the game runs again: held -> counting starts the window over, so the paused time is not a frame)
         Native.lifecycle(5);
         if (resumedNow) Native.motionStart();
     }
@@ -985,6 +1001,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (paused) curtainEnd(true);   // a suspended game draws no first frame: Paused must be reachable
         stopped = false;
         hostInBackground = false;
+        low1Sync();
         Native.lifecycle(2);
     }
     @Override protected void onResume() {
@@ -1005,7 +1022,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         super.onPause();
     }
     @Override protected void onStop() {
-        if (started) { stopped = true; if (!isChangingConfigurations()) hostInBackground = true; Native.lifecycle(1); }
+        if (started) { stopped = true; if (!isChangingConfigurations()) hostInBackground = true; Native.lifecycle(1); low1Sync(); }
         super.onStop();
     }
     @Override public void onConfigurationChanged(Configuration c) {
