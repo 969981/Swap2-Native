@@ -251,11 +251,13 @@ final class PerformanceOverlay extends View {
         }
         raw.restore();
     }
+    /** A chart: its labels (the name at the left, the 1% Low at the right of the FPS one) take the top band to y+13, and the line is drawn below it (y+15 at the
+     *  highest value to y+32), so it never runs through them */
     private void chart(Canvas c,int metric,int y,int color,String label) {
         fill(c,12,y,258,y+34,4,0xFF1B293D);
         float max=1;for(int i=0;i<count;i++) {float v=history[metric][i];if(Float.isFinite(v))max=Math.max(max,v);}
         path.reset(); boolean connected=false;
-        for(int i=0;i<count;i++) {float v=history[metric][(next-count+i+96)%96];if(!Float.isFinite(v)){connected=false;continue;}float x=14+242*i/95f, py=y+32-28*v/max;if(connected)path.lineTo(x,py);else path.moveTo(x,py);connected=true;}
+        for(int i=0;i<count;i++) {float v=history[metric][(next-count+i+96)%96];if(!Float.isFinite(v)){connected=false;continue;}float x=14+242*i/95f, py=y+32-17*v/max;if(connected)path.lineTo(x,py);else path.moveTo(x,py);connected=true;}
         paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.3f);paint.setColor(color);c.drawPath(path,paint);paint.setStyle(Paint.Style.FILL);text(c,label,17,y+11,8,0xFFAFC0D6);
     }
 }
