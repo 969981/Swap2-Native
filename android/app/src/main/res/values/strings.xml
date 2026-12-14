@@ -239,6 +239,7 @@
     <string name="s2_prep_status_details">Tap to read the full preparation status</string>
     <!-- Brand v6 and the rich library (docs/SWAP2-NATIVE-CONSOLE-REVISAO-v6.md): the opening, the theme choice, the action shelf and the lower dock -->
     <string name="s2_wordmark" translatable="false">Swap2-Native</string>
+    <string name="s2_discord" translatable="false">Discord</string>
     <string name="s2_intro_skip">Swap2-Native. Tap to skip.</string>
     <string name="s2_theme">Theme</string>
     <string name="s2_theme_system">System</string>
