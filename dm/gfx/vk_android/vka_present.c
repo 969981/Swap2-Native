@@ -14,11 +14,13 @@
 #include "../nvn/nvn_mtl.h"
 #include "vka_present_rot.h"
 #include "vka_present_fsr.h"
+#include "vka_present_bicubic.h"
 #include <android/native_window.h>
 #include <dlfcn.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 
@@ -62,7 +64,7 @@ static int g_recreate;
 static struct { uint64_t n; double t; } g_pres[PRING];
 static VkSurfaceTransformFlagBitsKHR g_pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;   // the swapchain's preTransform
 static VkImageView g_sview[MAXIMG];   // the swapchain images as colour attachments (pre-rotation and FSR only)
-static int g_sview_fsr;   // this swapchain made its views for FSR: a missing view then failed, and a new swapchain would not have it either
+static int g_sview_draw;   // this swapchain made its views for FSR or Bicubic (draw_wanted): a missing view then failed, and a new swapchain would not have it either
 static int g_fps_set; static unsigned g_refresh_n;
 static _Atomic int g_place_x = 5000, g_place_y = 5000;   // nxhost_picture_place, in 1/10000 of the free space
 void nxhost_picture_place(float x, float y) {
@@ -74,7 +76,8 @@ void nxhost_picture_place(float x, float y) {
 #define ROT_FNS(X) X(vkCreateShaderModule) X(vkDestroyShaderModule) X(vkCreatePipelineLayout) X(vkCreateGraphicsPipelines) X(vkDestroyPipeline) \
     X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdDraw)
 static struct { ROT_FNS(VKA_DECL) } rk;   // loaded here: the replay's table (vka.h) does not need them
-static struct { int state; VkFormat fmt; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkDescriptorPool pool; VkDescriptorSet set[NFRAME]; VkSampler samp[2]; } g_rot;
+static struct { int state, base; VkFormat fmt; VkPipeline pipe; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkDescriptorPool pool; VkDescriptorSet set[NFRAME]; VkSampler samp[2]; } g_rot;
+static struct { int state; VkFormat fmt; VkPipeline pipe; } g_bic;   // the Bicubic scaling's pipeline (vka_present_bicubic.h), on g_rot's layout and sets
 static int rot_rotates(VkSurfaceTransformFlagBitsKHR t) { return t == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || t == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR || t == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR; }
 static int rot_quarter(VkSurfaceTransformFlagBitsKHR t) { return t == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || t == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR; }
 static int rot_wanted(void) { return VKA_ENV("DM_VK_PRETRANSFORM", 1) != 0; }   // live: a change makes a new swapchain (present_one)
@@ -90,35 +93,38 @@ static int rk_load(void) {
     if (vk.vkCreateGraphicsPipelines) rk.vkCreateGraphicsPipelines = vk.vkCreateGraphicsPipelines;
     return ok = 1;
 }
-// The pipeline for one swapchain format: 1 = ready. A failure is logged once and leaves the rotation to the compositor
-static int rot_ready(VkFormat fmt) {
-    if (g_rot.state > 0 && g_rot.fmt == fmt) return 1;
-    if (g_rot.state < 0) return 0;
-    if (!g_rot.state) {
-        if (!rk_load()) { g_rot.state = -1; return 0; }
-        VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
-        VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
-        VkPushConstantRange pc = {VK_SHADER_STAGE_VERTEX_BIT, 0, 6 * sizeof(float)};
-        VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NFRAME};
-        VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = NFRAME, .poolSizeCount = 1, .pPoolSizes = &ps};
-        VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                                  .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0.25f};
-        VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &g_rot.dsl);
-        VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_rot.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
-        if (!r) r = rk.vkCreatePipelineLayout(V.dev, &li, NULL, &g_rot.lay);
-        if (!r) r = vk.vkCreateDescriptorPool(V.dev, &pi, NULL, &g_rot.pool);
-        VkDescriptorSetLayout dsls[NFRAME]; for (int i = 0; i < NFRAME; i++) dsls[i] = g_rot.dsl;
-        VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = g_rot.pool, .descriptorSetCount = NFRAME, .pSetLayouts = dsls};
-        if (!r) r = vk.vkAllocateDescriptorSets(V.dev, &ai, g_rot.set);
-        if (!r) r = vk.vkCreateSampler(V.dev, &si, NULL, &g_rot.samp[0]);   // nearest
-        si.magFilter = si.minFilter = VK_FILTER_LINEAR;
-        if (!r) r = vk.vkCreateSampler(V.dev, &si, NULL, &g_rot.samp[1]);
-        if (r) { VRED("pre-rotation: descriptor set, layout or sampler: %d", r); g_rot.state = -1; return 0; }
-    }
-    if (g_rot.pipe) { vka_queue_idle(); rk.vkDestroyPipeline(V.dev, g_rot.pipe, NULL); g_rot.pipe = VK_NULL_HANDLE; }   // a new swapchain format: no copy in flight
+// The layout, descriptor sets and samplers the rotated copy and the Bicubic scaling share, once: 1 = ready. The layout's push constants: the vertex shader's map (24 bytes)
+// and, at 32, the Bicubic fragment shader's crop
+static int rot_base(void) {
+    if (g_rot.base) return g_rot.base > 0;
+    if (!rk_load()) { g_rot.base = -1; return 0; }
+    VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
+    VkPushConstantRange pc[2] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, 6 * sizeof(float)}, {VK_SHADER_STAGE_FRAGMENT_BIT, 32, 4 * sizeof(float)}};
+    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NFRAME};
+    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = NFRAME, .poolSizeCount = 1, .pPoolSizes = &ps};
+    VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                              .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .maxLod = 0.25f};
+    VkResult r = vk.vkCreateDescriptorSetLayout(V.dev, &dl, NULL, &g_rot.dsl);
+    VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &g_rot.dsl, .pushConstantRangeCount = 2, .pPushConstantRanges = pc};
+    if (!r) r = rk.vkCreatePipelineLayout(V.dev, &li, NULL, &g_rot.lay);
+    if (!r) r = vk.vkCreateDescriptorPool(V.dev, &pi, NULL, &g_rot.pool);
+    VkDescriptorSetLayout dsls[NFRAME]; for (int i = 0; i < NFRAME; i++) dsls[i] = g_rot.dsl;
+    VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = g_rot.pool, .descriptorSetCount = NFRAME, .pSetLayouts = dsls};
+    if (!r) r = vk.vkAllocateDescriptorSets(V.dev, &ai, g_rot.set);
+    if (!r) r = vk.vkCreateSampler(V.dev, &si, NULL, &g_rot.samp[0]);   // nearest
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    if (!r) r = vk.vkCreateSampler(V.dev, &si, NULL, &g_rot.samp[1]);
+    if (r) { VRED("pre-rotation / bicubic: descriptor set, layout or sampler: %d", r); g_rot.base = -1; return 0; }
+    g_rot.base = 1;
+    return 1;
+}
+// A pipeline of rot.vert and a fragment shader on g_rot's layout for swapchain format fmt (VK_NULL_HANDLE and r set on failure)
+static VkPipeline rot_pipe(const uint32_t *frag, size_t fsize, VkFormat fmt, VkResult *r_out) {
+    VkPipeline p = VK_NULL_HANDLE;
     VkShaderModule sm[2] = {0};
     VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_rot_vert, .pCode = vka_rot_vert}, mf = mv;
-    mf.codeSize = sizeof vka_rot_frag; mf.pCode = vka_rot_frag;
+    mf.codeSize = fsize; mf.pCode = frag;
     VkResult r = rk.vkCreateShaderModule(V.dev, &mv, NULL, &sm[0]);
     if (!r) r = rk.vkCreateShaderModule(V.dev, &mf, NULL, &sm[1]);
     VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = sm[0], .pName = "main"},
@@ -135,17 +141,40 @@ static int rot_ready(VkFormat fmt) {
     VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &fmt};
     VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &rci, .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
         .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pColorBlendState = &cb, .pDynamicState = &ds, .layout = g_rot.lay};
-    if (!r) r = rk.vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &g_rot.pipe);
+    if (!r) r = rk.vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &p);
     for (int i = 0; i < 2; i++) if (sm[i]) rk.vkDestroyShaderModule(V.dev, sm[i], NULL);
-    if (r) { VRED("pre-rotation: pipeline for format %d: %d; the compositor rotates", fmt, r); g_rot.state = -1; return 0; }
+    *r_out = r;
+    return r ? VK_NULL_HANDLE : p;
+}
+// The pipeline for one swapchain format: 1 = ready. A failure is logged once and leaves the rotation to the compositor
+static int rot_ready(VkFormat fmt) {
+    if (g_rot.state > 0 && g_rot.fmt == fmt) return 1;
+    if (g_rot.state < 0) return 0;
+    if (!rot_base()) { g_rot.state = -1; return 0; }
+    if (g_rot.pipe) { vka_queue_idle(); rk.vkDestroyPipeline(V.dev, g_rot.pipe, NULL); g_rot.pipe = VK_NULL_HANDLE; }   // a new swapchain format: no copy in flight
+    VkResult r;
+    if (!(g_rot.pipe = rot_pipe(vka_rot_frag, sizeof vka_rot_frag, fmt, &r))) { VRED("pre-rotation: pipeline for format %d: %d; the compositor rotates", fmt, r); g_rot.state = -1; return 0; }
     g_rot.state = 1; g_rot.fmt = fmt;
+    return 1;
+}
+// The Bicubic scaling's pipeline for one swapchain format, made at its first use: 1 = ready. A failure is logged once and leaves the bilinear blit or rotated copy
+static int bic_ready(VkFormat fmt) {
+    if (g_bic.state > 0 && g_bic.fmt == fmt) return 1;
+    if (g_bic.state < 0) return 0;
+    if (!rot_base()) { g_bic.state = -1; return 0; }
+    if (g_bic.pipe) { vka_queue_idle(); rk.vkDestroyPipeline(V.dev, g_bic.pipe, NULL); g_bic.pipe = VK_NULL_HANDLE; }   // a new swapchain format: no draw in flight
+    VkResult r;
+    if (!(g_bic.pipe = rot_pipe(vka_bic_frag, sizeof vka_bic_frag, fmt, &r))) { VRED("bicubic: pipeline for format %d: %d; the picture is scaled bilinearly", fmt, r); g_bic.state = -1; return 0; }
+    g_bic.state = 1; g_bic.fmt = fmt;
+    VLOG("bicubic present ready (format %d)", fmt);
     return 1;
 }
 // The letterboxed picture [dx, dx + dw) x [dy, dy + dh) of the display (what the user sees, g_ext turned back by g_pre) from the texture's crop, drawn into swapchain image idx
 // turned by g_pre: the preTransform is the turn applied to the content before presentation, so ROTATE_90 draws the picture a quarter turn clockwise, and the display's
 // (u, v) lands on the image's (s, t) = (1 - v, u); ROTATE_180 on (1 - u, 1 - v), ROTATE_270 on (v, 1 - u). The vertex shader maps the viewport's own (0..1) position to
-// texture coordinates with m and t
-static void rot_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, int ok, int cx, int cy, int cw, int ch, int dx, int dy, int dw, int dh, int linear) {
+// texture coordinates with m and t. bic: the Bicubic scaling's fragment shader (bic_ready) in place of the plain sample, for a plain swapchain (g_pre identity) as well,
+// its reads kept inside the crop
+static void rot_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, int ok, int cx, int cy, int cw, int ch, int dx, int dy, int dw, int dh, int linear, int bic) {
     vka_img_barrier(cb, g_simg[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = g_sview[idx], .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .clearValue = {.color = {{0, 0, 0, 1}}}};
@@ -153,7 +182,7 @@ static void rot_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, 
     vk.vkCmdBeginRendering(cb, &ri);
     VkImageView view = ok ? vka_view(im, im->f.vk, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1, NULL) : VK_NULL_HANDLE;
     if (view) {
-        VkDescriptorImageInfo ii = {g_rot.samp[linear], view, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo ii = {g_rot.samp[linear || bic], view, VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = g_rot.set[k], .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
         vk.vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
         float W = (float)g_ext.width, H = (float)g_ext.height;   // the image; the display is H x W for a quarter turn
@@ -171,9 +200,11 @@ static void rot_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, 
         if (vka_origin_ll()) { sv = -sv; ov = (cy + ch) / th; }
         float pc[6] = {su * a, su * b, sv * c, sv * d, ou + su * e, ov + sv * f};
         VkRect2D sc = {{0, 0}, g_ext};
-        rk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_rot.pipe);
+        rk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, bic ? g_bic.pipe : g_rot.pipe);
         rk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_rot.lay, 0, 1, &g_rot.set[k], 0, NULL);
         rk.vkCmdPushConstants(cb, g_rot.lay, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
+        if (bic) { float crop[4] = {(float)cx, (float)cy, (float)(cx + cw), (float)(cy + ch)};   // (rows cy .. cy + ch for either origin: the map turns them over)
+                   rk.vkCmdPushConstants(cb, g_rot.lay, VK_SHADER_STAGE_FRAGMENT_BIT, 32, sizeof crop, crop); }
         rk.vkCmdSetViewport(cb, 0, 1, &v);
         rk.vkCmdSetScissor(cb, 0, 1, &sc);
         rk.vkCmdDraw(cb, 3, 1, 0, 0);
@@ -188,7 +219,29 @@ static void rot_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, 
 // docs/reference/rendering.md). The intermediate image has the picture's size on the window, one per frame in flight
 static struct { int state, full; VkFormat fmt; VkPipeline easu, rcas; VkPipelineLayout lay; VkDescriptorSetLayout dsl; VkDescriptorPool pool; VkDescriptorSet set[NFRAME][2]; VkSampler samp;
                 VkImage mid[NFRAME]; VkDeviceMemory mem[NFRAME]; VkImageView view[NFRAME]; uint32_t mw[NFRAME], mh[NFRAME]; } g_fsr;
-static int fsr_wanted(void) { return VKA_ENV("DM_VK_FSR", 0) != 0; }
+// The scaling filter (present thread): DM_VK_PRESENT_FILTER=nearest|bilinear|bicubic|fsr1 (live). Unset or empty, the older switches decide as before: DM_VK_FSR=1 FSR 1,
+// DM_VK_PRESENT_NEAREST=1 nearest, else bilinear; set, it wins over both. Bicubic and FSR 1 act only on a picture scaled up (smaller than its place on the window); a
+// picture shown 1:1 or scaled down is blitted bilinearly. Nearest acts at any scale. Bicubic: vka_present_bicubic.h through the rotated copy's draw (rot_copy), pre-rotated
+// or not; an unknown value is bilinear, with a red line
+enum { PF_NEAREST, PF_BILINEAR, PF_BICUBIC, PF_FSR1 };
+static const char *const pf_name[] = {"nearest", "bilinear", "bicubic", "fsr1"};
+static int present_filter(void) {
+    static uint32_t gen; static int f = PF_BILINEAR;
+    uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_acquire);
+    if (g == gen) return f;
+    gen = g;
+    char s[32]; int was = f;
+    if (vka_env_str("DM_VK_PRESENT_FILTER", s, sizeof s)) {
+        f = -1;
+        for (int i = 0; i < 4; i++) if (!strcasecmp(s, pf_name[i])) f = i;
+        if (f < 0) { VRED("DM_VK_PRESENT_FILTER=%s: not nearest, bilinear, bicubic or fsr1; bilinear", s); f = PF_BILINEAR; }
+    } else f = VKA_ENV("DM_VK_FSR", 0) ? PF_FSR1 : VKA_ENV("DM_VK_PRESENT_NEAREST", 0) ? PF_NEAREST : PF_BILINEAR;
+    if (f != was) VLOG("present scaling filter: %s", pf_name[f]);
+    return f;
+}
+static int fsr_wanted(void) { return present_filter() == PF_FSR1; }
+// The present draws into the swapchain image (attachment views): FSR 1 and Bicubic, as the rotated copy
+static int draw_wanted(void) { int f = present_filter(); return f == PF_FSR1 || f == PF_BICUBIC; }
 static VkPipeline fsr_pipe(const uint32_t *frag, size_t fsize, VkFormat fmt, const VkSpecializationInfo *spec) {
     VkShaderModule sm[2] = {0}; VkPipeline p = VK_NULL_HANDLE;
     VkShaderModuleCreateInfo mv = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof vka_fsr_vert, .pCode = vka_fsr_vert}, mf = mv;
@@ -345,6 +398,43 @@ static int fsr_copy(VkCommandBuffer cb, unsigned k, uint32_t idx, vka_img *im, i
     return 1;
 }
 
+// ---------- The scaling's GPU time (DM_VK_PRESENT_GPUTIME=1: diagnostic, live, off) ----------
+// A timestamp before the game frame's copy into the swapchain image and one after it, both at ALL_COMMANDS (so the first waits for the work queued before it: the frame
+// itself), read back when the slot's fence is next waited for. Every 300 timed frames of one filter and size, one log line with the average and the longest: the cost of
+// the scaling filter alone (the bars' clear included), for A/B runs of DM_VK_PRESENT_FILTER. A new crop (a dynamic resolution) keeps the window: the line names the last
+static struct { int ok; VkQueryPool qp; PFN_vkCmdResetQueryPool reset; PFN_vkCmdWriteTimestamp write; PFN_vkGetQueryPoolResults get; double tick;
+                int timed[NFRAME], key[NFRAME][5]; int cur[5]; unsigned n; double sum, max; } g_pt;
+static int pt_ok(void) {
+    if (g_pt.ok) return g_pt.ok > 0;
+    g_pt.ok = -1;
+    PFN_vkCreateQueryPool create = (PFN_vkCreateQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCreateQueryPool");
+    g_pt.reset = (PFN_vkCmdResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkCmdResetQueryPool");
+    g_pt.write = (PFN_vkCmdWriteTimestamp)vk.vkGetDeviceProcAddr(V.dev, "vkCmdWriteTimestamp");
+    g_pt.get = (PFN_vkGetQueryPoolResults)vk.vkGetDeviceProcAddr(V.dev, "vkGetQueryPoolResults");
+    VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2 * NFRAME};
+    if (!create || !g_pt.reset || !g_pt.write || !g_pt.get || V.props.limits.timestampPeriod <= 0 || create(V.dev, &ci, NULL, &g_pt.qp)) { VRED("present GPU time: no timestamps"); return 0; }
+    double vka_ts_tick_ns(void); g_pt.tick = vka_ts_tick_ns();   // (the tick measured against the host clock where the driver's period is off: vka_exec.c)
+    if (!(g_pt.tick > 0)) g_pt.tick = V.props.limits.timestampPeriod;
+    g_pt.ok = 1;
+    return 1;
+}
+static void pt_take(unsigned k) {   // frame k's fence is signalled
+    if (!g_pt.timed[k]) return;
+    g_pt.timed[k] = 0;
+    uint64_t t[2];
+    if (g_pt.get(V.dev, g_pt.qp, 2 * k, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) || t[1] < t[0]) return;
+    const int *nk = g_pt.key[k];   // another filter or window size starts over; a new crop (a dynamic resolution) does not, the line names the last
+    if (nk[0] != g_pt.cur[0] || nk[3] != g_pt.cur[3] || nk[4] != g_pt.cur[4]) { g_pt.n = 0; g_pt.sum = g_pt.max = 0; }
+    memcpy(g_pt.cur, nk, sizeof g_pt.cur);
+    double ms = (double)(t[1] - t[0]) * g_pt.tick / 1e6;
+    g_pt.n++; g_pt.sum += ms; if (ms > g_pt.max) g_pt.max = ms;
+    if (g_pt.n == 300) {
+        const int *c = g_pt.cur;
+        VLOG("present GPU time: %s %dx%d -> %dx%d, %.3f ms a frame on average (%.3f at most) over 300 frames", pf_name[c[0]], c[1], c[2], c[3], c[4], g_pt.sum / g_pt.n, g_pt.max);
+        g_pt.n = 0; g_pt.sum = g_pt.max = 0;
+    }
+}
+
 static void swap_destroy(int surface_too) {
     if (!V.dev) return;
     vka_queue_idle();
@@ -395,12 +485,12 @@ static int swap_create(void) {
         g_nimg = 0; vk.vkDestroySwapchainKHR(V.dev, old, NULL); g_swap = VK_NULL_HANDLE;
     }
     if (r) { VRED("vkCreateSwapchainKHR %ux%u format %d: %d", ext.width, ext.height, pick.format, r); return 0; }
-    g_swap = sw; g_swap_fmt = pick.format; g_ext = ext; g_pre = pre; g_sview_fsr = fsr_wanted();
+    g_swap = sw; g_swap_fmt = pick.format; g_ext = ext; g_pre = pre; g_sview_draw = draw_wanted();
     g_nimg = MAXIMG; vk.vkGetSwapchainImagesKHR(V.dev, sw, &g_nimg, g_simg);
     VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     for (uint32_t i = 0; i < g_nimg; i++) {
         vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_sdone[i]);
-        if (rot_rotates(pre) || fsr_wanted()) {   // the rotated copy and the FSR passes draw into the swapchain image
+        if (rot_rotates(pre) || draw_wanted()) {   // the rotated copy, the FSR passes and the Bicubic draw draw into the swapchain image
             VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_simg[i], .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = pick.format, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
             if ((r = vk.vkCreateImageView(V.dev, &vi, NULL, &g_sview[i]))) { VRED("swapchain image view %u: %d", i, r); g_sview[i] = VK_NULL_HANDLE; }
         }
@@ -570,6 +660,7 @@ static int present_one(const pq_item *it) {
     for (VkResult w; !vka_hung() && (w = vk.vkWaitForFences(V.dev, 1, &g_fr[k].fence, VK_TRUE, 100000000ull)) == VK_TIMEOUT;) {}
     if (vka_hung()) { VRED_ONCE("GPU hang: nothing more is presented"); vka_tex_drop(im); return 0; }
     if (g_fr[k].held) { vka_tex_drop(g_fr[k].held); g_fr[k].held = NULL; }
+    pt_take(k);
     if (g_fsr.mid[k] && !fsr_wanted()) fsr_free(k);   // FSR switched off live: frame k's fence is signalled, so its intermediate image is no longer read
     uint32_t idx; uint64_t t0 = now_ns();
     VkResult r = vk.vkAcquireNextImageKHR(V.dev, g_swap, 1000000000ull, g_fr[k].acq, VK_NULL_HANDLE, &idx);
@@ -581,6 +672,8 @@ static int present_one(const pq_item *it) {
     VkCommandBuffer cb = g_fr[k].cb; vk.vkResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     vk.vkBeginCommandBuffer(cb, &bi);
+    int timed = !it->src && im && VKA_ENV("DM_VK_PRESENT_GPUTIME", 0) && pt_ok();   // (the game's own frames)
+    if (timed) g_pt.reset(cb, g_pt.qp, 2 * k, 2);
     // DM_VK_PRESENT_ORDER (live, on; 0 as before): the copy waits for its frame by the queue's order alone (one queue: every submission of the frame is already on it, vka_present_fill),
     // a barrier making their writes visible, instead of a wait for its timeline value. That wait (on the CPU first, DM_VK_PRESENT_PREWAIT) let the next frame's work reach the
     // queue ahead of the copy, so each frame waited for the next one's GPU work before it was shown (upstream Banana Native #604: latency 96 -> 50 ms)
@@ -602,24 +695,32 @@ static int present_one(const pq_item *it) {
         fp = s_last_fp;
     }
     int blit = im && im->inited && im->aspect == VK_IMAGE_ASPECT_COLOR_BIT && im->f.kind == 0 && im->samples == 1 && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT);
-    // FSR in place of the blit or the rotated copy for a picture scaled up; switched on live, the swapchain has no attachment views yet: blitted once, and the next swapchain has them.
-    // A view that failed on a swapchain made for FSR is not asked for again: each present would make a new swapchain (a queue idle) and fail the same way
-    int fsr = blit > 0 && fsr_wanted() && (dw > cw || dh > ch) && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT)
-              && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
-    if (fsr && !g_sview[idx]) {
-        if (!g_sview_fsr) g_recreate = 1;
-        else VRED_ONCE("FSR: swapchain image %u has no attachment view: blitted", idx);
-        fsr = 0;
+    if (timed) g_pt.write(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, g_pt.qp, 2 * k);
+    // The scaling filter (present_filter). FSR or Bicubic in place of the blit or the rotated copy for a picture scaled up; switched on live, the swapchain has no attachment
+    // views yet: blitted once, and the next swapchain has them. A view that failed on a swapchain made for them is not asked for again: each present would make a new
+    // swapchain (a queue idle) and fail the same way
+    int filter = present_filter(), linear = !!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+    int drawn = blit > 0 && (filter == PF_FSR1 || filter == PF_BICUBIC) && (dw > cw || dh > ch) && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT) && linear ? filter : -1;
+    if (drawn >= 0 && !g_sview[idx]) {
+        if (!g_sview_draw) g_recreate = 1;
+        else VRED_ONCE("%s: swapchain image %u has no attachment view: blitted", drawn == PF_FSR1 ? "FSR" : "bicubic", idx);
+        drawn = -1;
     }
-    if (fsr && fsr_ready(g_swap_fmt) && fsr_mid(k, (uint32_t)dw, (uint32_t)dh) && fsr_copy(cb, k, idx, im, cx, cy, cw, ch, dx, dy, dw, dh)) {
-        blit = -1;
-    } else if (rot_rotates(g_pre)) {
+    if (drawn == PF_BICUBIC && !bic_ready(g_swap_fmt)) drawn = -1;
+    int used = linear && filter != PF_NEAREST ? PF_BILINEAR : PF_NEAREST;   // what scales this frame (the log line below)
+    if (drawn == PF_FSR1 && fsr_ready(g_swap_fmt) && fsr_mid(k, (uint32_t)dw, (uint32_t)dh) && fsr_copy(cb, k, idx, im, cx, cy, cw, ch, dx, dy, dw, dh)) {
+        blit = -1; used = PF_FSR1;
+    } else if (drawn == PF_BICUBIC || rot_rotates(g_pre)) {   // (Bicubic on a plain swapchain too: rot_copy with no turn)
         int ok = im && im->inited && im->aspect == VK_IMAGE_ASPECT_COLOR_BIT && im->f.kind == 0 && im->samples == 1 && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT) && g_sview[idx];
         if (ok) vka_barrier(cb);   // the replay's writes to the window texture (earlier submissions, in submission order)
         else if (im) VRED_ONCE("window texture serial %llu (format %#x) cannot be sampled for the rotated copy: presented black", (unsigned long long)im->serial, im->d.format);
-        rot_copy(cb, k, idx, im, ok, cx, cy, cw, ch, dx, dy, dw, dh, !VKA_ENV("DM_VK_PRESENT_NEAREST", 0) && !!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT));
+        rot_copy(cb, k, idx, im, ok, cx, cy, cw, ch, dx, dy, dw, dh, used == PF_BILINEAR, drawn == PF_BICUBIC);
+        if (drawn == PF_BICUBIC) used = PF_BICUBIC;
         blit = -1;
     } else vka_img_barrier(cb, g_simg[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    {   static int last = -1;   // a line when the scaling of the game's own frames changes (not at each crop change: a dynamic resolution moves it every frame)
+        if (im && !it->src && used != last) { VLOG("present: %dx%d -> %dx%d: %s%s", cw, ch, dw, dh, pf_name[used], dw > cw || dh > ch ? "" : " (not scaled up)"); last = used; }
+    }
     if (blit < 0) {}
     else if (!blit || dw < ew || dh < eh) {   // the bars: dx or dy is 0 for a picture against an edge
         VkClearColorValue black = {{0, 0, 0, 1}}; VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -631,9 +732,13 @@ static int present_one(const pq_item *it) {
         int y0 = cy, y1 = cy + ch; if (vka_origin_ll()) { y0 = cy + ch; y1 = cy; }   // lower-left origin: the window texture is stored bottom-up
         VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, y0, 0}, {cx + cw, y1, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{dx, dy, 0}, {dx + dw, dy + dh, 1}}};
         vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, g_simg[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
-                          !VKA_ENV("DM_VK_PRESENT_NEAREST", 0) && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+                          used == PF_BILINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     } else if (im && !blit) VRED_ONCE("window texture serial %llu (format %#x) cannot be blitted to the swapchain: presented black", (unsigned long long)im->serial, im->d.format);
     if (blit >= 0) vka_img_barrier(cb, g_simg[idx], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    if (timed) {
+        g_pt.write(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, g_pt.qp, 2 * k + 1);
+        g_pt.timed[k] = 1; memcpy(g_pt.key[k], (int[5]){used, cw, ch, dw, dh}, sizeof g_pt.key[k]);
+    }
     if (!it->src) vka_ctl_shot_record(cb, im, cx, cy, cw, ch);   // the game's own frames only
     vk.vkEndCommandBuffer(cb);
     VkSemaphore ws[2] = {g_fr[k].acq, V.tl}; uint64_t wv[2] = {0, fence}; VkPipelineStageFlags st[2] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};   // the image's first barrier is ALL_COMMANDS

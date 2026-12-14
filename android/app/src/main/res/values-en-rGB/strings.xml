@@ -754,6 +754,12 @@
     <string name="s2_gfx_scaling_note">Scales the picture to the screen and replaces supported neural upscalers. Native keeps the game network.</string>
     <string name="s2_gfx_sharp">Sharpness</string>
     <string name="s2_gfx_sharp_note">How much the upscaler sharpens the enlarged picture.</string>
+    <string name="s2_gfx_filter">Scaling filter</string>
+    <string name="s2_gfx_filter_auto">Automatic (FSR 1 with an upscaler, else Bilinear)</string>
+    <string name="s2_gfx_bicubic">Bicubic (sharper)</string>
+    <string name="s2_gfx_filter_fsr1">AMD FSR 1 (sharpest)</string>
+    <string name="s2_gfx_filter_note">How the finished picture (scene and HUD) is enlarged when Game resolution is smaller than the screen. Bicubic and AMD FSR 1 are sharper and take more GPU time. Applies at once.</string>
+    <string name="s2_gfx_filter_full">Not used: Game resolution already fills this screen. The choice is kept.</string>
     <string name="s2_gfx_async">Background pipelines</string>
     <string name="s2_gfx_async_note">Applies at next start. Compiles in the background and waits when needed to preserve effects.</string>
     <string name="s2_gfx_timing">GPU timing</string>

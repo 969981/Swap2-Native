@@ -759,6 +759,12 @@
     <string name="s2_gfx_scaling_note">Ajusta a imagem ao ecrã e substitui os métodos de ampliação neurais suportados. Nativo mantém a rede do jogo.</string>
     <string name="s2_gfx_sharp">Nitidez</string>
     <string name="s2_gfx_sharp_note">Quanto a ampliação realça a imagem.</string>
+    <string name="s2_gfx_filter">Filtro de escala</string>
+    <string name="s2_gfx_filter_auto">Automático (FSR 1 com upscaler, caso contrário Bilinear)</string>
+    <string name="s2_gfx_bicubic">Bicúbico (mais nítido)</string>
+    <string name="s2_gfx_filter_fsr1">AMD FSR 1 (o mais nítido)</string>
+    <string name="s2_gfx_filter_note">Como a imagem final (cena e HUD) é ampliada quando a Resolução do jogo é menor do que o ecrã. Bicúbico e AMD FSR 1 são mais nítidos e usam mais tempo de GPU. Aplica-se de imediato.</string>
+    <string name="s2_gfx_filter_full">Não utilizado: a Resolução do jogo já preenche este ecrã. A escolha fica guardada.</string>
     <string name="s2_gfx_async">Pipelines em segundo plano</string>
     <string name="s2_gfx_async_note">Aplica-se no próximo arranque. Compila em segundo plano e espera quando é preciso para preservar os efeitos.</string>
     <string name="s2_gfx_timing">Tempos da GPU</string>

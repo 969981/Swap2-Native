@@ -764,6 +764,12 @@
     <string name="s2_gfx_scaling_note">Масштабирует изображение под экран и заменяет поддерживаемые нейросетевые апскейлеры. «Исходное» сохраняет нейросеть игры.</string>
     <string name="s2_gfx_sharp">Резкость</string>
     <string name="s2_gfx_sharp_note">Насколько масштабирование повышает резкость увеличенного изображения.</string>
+    <string name="s2_gfx_filter">Фильтр масштабирования</string>
+    <string name="s2_gfx_filter_auto">Автоматически (FSR 1 с апскейлером, иначе билинейный)</string>
+    <string name="s2_gfx_bicubic">Бикубический (чётче)</string>
+    <string name="s2_gfx_filter_fsr1">AMD FSR 1 (самый чёткий)</string>
+    <string name="s2_gfx_filter_note">Как итоговое изображение (сцена и интерфейс) увеличивается, когда разрешение игры меньше экрана. Бикубический и AMD FSR 1 чётче и требуют больше времени GPU. Применяется сразу.</string>
+    <string name="s2_gfx_filter_full">Не используется: разрешение игры уже заполняет этот экран. Выбор сохраняется.</string>
     <string name="s2_gfx_async">Фоновые конвейеры</string>
     <string name="s2_gfx_async_note">Применяется при следующем запуске. Компилирует в фоне и при необходимости ждёт, чтобы сохранить эффекты.</string>
     <string name="s2_gfx_timing">Тайминг GPU</string>
