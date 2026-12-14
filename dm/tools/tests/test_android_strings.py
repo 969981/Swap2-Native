@@ -85,6 +85,11 @@ class Strings(unittest.TestCase):
                 if k[0] == 'string-array' and len(tr) != len(en):
                     problems.append(f'{lang} {k[1]}: {len(tr)} items, English has {len(en)}')
                     continue
+                if e.get('formatted') == 'false':
+                    # not a format string: a % in it is plain text ("1% de", "1 % d'images"), and no formatting call gets it; the translation says so too
+                    if have[k].get('formatted') != 'false':
+                        problems.append(f'{lang} {k[1]}: formatted="false" in English, not here')
+                    continue
                 for q, s in en.items():
                     if placeholders(tr.get(q, '')) != placeholders(s):
                         problems.append(f'{lang} {k[1]}: placeholders {placeholders(tr.get(q, ""))} != {placeholders(s)}')
