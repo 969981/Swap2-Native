@@ -14,8 +14,9 @@ import java.util.List;
 /** BananaNative 0.2.5 graphics choices in Swap2's settings UI, backed by the local renderer. */
 final class GameGraphics {
     private static final String MODE = "graphics_mode", SHARP = "graphics_sharp", ASYNC = "graphics_async", TIMING = "graphics_timing", MEMORY = "graphics_memory", MESH = "graphics_mesh", GATE = "graphics_gate",
-            FOLIAGE = "graphics_foliage", EFFECT = "graphics_effect_", TEX = "graphics_tex_detail", OCCLUSION = "graphics_occlusion";
+            FOLIAGE = "graphics_foliage", EFFECT = "graphics_effect_", TEX = "graphics_tex_detail", OCCLUSION = "graphics_occlusion", FILTER = "graphics_filter";
     private static final int[] MODES = {R.string.s2_up_original, R.string.s2_up_fsr1, R.string.s2_up_sgsr2, R.string.s2_up_fsr3, R.string.s2_up_s2nsr};
+    private static final int[] FILTER_NAMES = {R.string.s2_gfx_filter_auto, R.string.s2_gfx_nearest, R.string.s2_gfx_bilinear, R.string.s2_gfx_bicubic, R.string.s2_gfx_filter_fsr1};
     private static final int[] SHARPS = {R.string.s2_gfx_off, R.string.s2_fsr_sharp_softer, R.string.s2_fsr_sharp_soft, R.string.s2_fsr_sharp_default, R.string.s2_fsr_sharp_max};
     private static String key(String key, String id) { return id == null ? key : Prefs.gameKey(key, id); }
     /** The Upscaler's choice; S2NSR where it is not offered (S2nsr.available: no weights for the game, another phone) is FSR 1 */
@@ -32,6 +33,17 @@ final class GameGraphics {
         return id == null ? (Fsr.on(c) ? "fsr" : "net") : Prefs.ndsr(c, id);
     }
     static float sharp(Context c, String id) { return Prefs.of(c).getFloat(key(SHARP, id), Prefs.of(c).getFloat(SHARP, Fsr.sharp(c))); }
+    /** The Scaling filter (GraphicsMode.FILTERS): the game's own choice, else the general one, else auto */
+    static String filter(Context c, String id) {
+        return GraphicsMode.FILTERS[GraphicsMode.filterIndex(Prefs.of(c).getString(key(FILTER, id), Prefs.of(c).getString(FILTER, "auto")))];
+    }
+    /** Whether the game's picture is enlarged on this phone's screen (GraphicsMode.scaledUp: Game resolution against the screen's full size, Fit or Stretch); null: not known */
+    static Boolean scaledUp(Context c, String id) {
+        try {
+            android.graphics.Rect r = c.getSystemService(android.view.WindowManager.class).getMaximumWindowMetrics().getBounds();
+            return GraphicsMode.scaledUp(id == null ? Prefs.window(c) : Prefs.gameWindow(c, id), Math.max(r.width(), r.height()), Math.min(r.width(), r.height()), stretch(c, id));
+        } catch (RuntimeException e) { return null; }
+    }
     static boolean async(Context c, String id) { return Prefs.of(c).getBoolean(key(ASYNC, id), Prefs.of(c).getBoolean(ASYNC, true)); }
     static boolean stretch(Context c, String id) { return Prefs.of(c).getBoolean(key("graphics_stretch", id), Prefs.of(c).getBoolean("graphics_stretch", false)); }
     /** How the game's memory reaches the GPU: "alias" (the default since 2026-11-14: a shared buffer the host maps at the memory's addresses, DM_VK_ALIAS=prefer)
@@ -115,11 +127,13 @@ final class GameGraphics {
     static void reset(Context c, String id) {
         SharedPreferences.Editor e = Prefs.of(c).edit();
         for (String n : effects(id == null ? null : Profile.of(id))) e.remove(key(EFFECT + n, id));
-        for (String k : new String[] {MODE, SHARP, ASYNC, TIMING, MEMORY, MESH, GATE, FOLIAGE, TEX, OCCLUSION, "graphics_stretch", "graphics_ram_saver"}) e.remove(key(k, id));
+        for (String k : new String[] {MODE, SHARP, FILTER, ASYNC, TIMING, MEMORY, MESH, GATE, FOLIAGE, TEX, OCCLUSION, "graphics_stretch", "graphics_ram_saver"}) e.remove(key(k, id));
         e.commit();
     }
     static void env(Context c, String id, List<String> env) {
         env.addAll(Arrays.asList(GraphicsMode.lines(mode(c, id), sharp(c, id))));
+        String f = GraphicsMode.filterValue(filter(c, id));
+        if (!f.isEmpty()) env.add("DM_VK_PRESENT_FILTER=" + f);   // (auto: nothing, the Upscaler's DM_VK_FSR decides)
         env.add("DM_VK_PSO_ASYNC=" + (async(c, id) ? 2 : 0));
         env.add("DM_VK_STRETCH=" + (stretch(c, id) ? 1 : 0));
         if (!meshDraws(c, id)) env.add("DM_VK_MESH_DRAWS=0");
@@ -175,6 +189,15 @@ final class GameGraphics {
                         n -> Prefs.of(c).edit().putFloat(key(SHARP, id), GraphicsMode.SHARPS[n]).commit(), changed))
                     .value(c.getString(SHARPS[selected]) + " · " + c.getString(R.string.s2_gfx_sharp_note)).chevron(c).view);
         }
+        // Scaling filter: how the finished picture is enlarged to the screen; faded, with the reason, when Game resolution already fills this screen (the choice is kept)
+        final int fi = GraphicsMode.filterIndex(filter(c, id));
+        Boolean up = scaledUp(c, id);
+        Ui.Setting filterRow = new Ui.Setting(c, R.drawable.s2_ic_display, c.getString(R.string.s2_gfx_filter), v ->
+                choose(c, id, FILTER, R.string.s2_gfx_filter, names(c, FILTER_NAMES), fi,
+                    n -> Prefs.of(c).edit().putString(key(FILTER, id), GraphicsMode.FILTERS[n]).commit(), changed))
+                .value(c.getString(FILTER_NAMES[fi]) + " · " + c.getString(Boolean.FALSE.equals(up) ? R.string.s2_gfx_filter_full : R.string.s2_gfx_filter_note)).chevron(c);
+        if (Boolean.FALSE.equals(up)) SidePanel.enable(filterRow, false);
+        box.addView(filterRow.view);
         if (live) return;
         box.addView(new Ui.Setting(c, R.drawable.s2_ic_display, c.getString(R.string.s2_gfx_display), v ->
                 choose(c, id, "graphics_stretch", R.string.s2_gfx_display, names(c, new int[] {R.string.s2_gfx_fit, R.string.s2_gfx_stretch}), stretch(c, id) ? 1 : 0,
@@ -308,6 +331,7 @@ final class GameGraphics {
         if (ext == null) return;
         try (FileWriter w = new FileWriter(new File(ext, "ctl.txt"), true)) {
             for (String line : GraphicsMode.lines(mode(c, id), sharp(c, id))) w.write("env " + line + "\n");
+            w.write("env DM_VK_PRESENT_FILTER=" + GraphicsMode.filterValue(filter(c, id)) + "\n");   // (auto: an empty value clears it)
             w.write("env DM_VK_MESH_DRAWS=" + (meshDraws(c, id) ? 1 : 0) + "\n");
             w.write("env DM_VK_FOLIAGE=" + foliage(c, id) + "\n");   // (live; without the launch's DM_VK_FOLIAGE_GRASS / _PLANTS it changes nothing)
             Profile prof = id == null ? null : Profile.of(id);

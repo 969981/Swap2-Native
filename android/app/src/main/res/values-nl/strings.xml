@@ -754,6 +754,12 @@
     <string name="s2_gfx_scaling_note">Schaalt het beeld naar het scherm en vervangt ondersteunde neurale upscalers. Native behoudt het netwerk van de game.</string>
     <string name="s2_gfx_sharp">Scherpte</string>
     <string name="s2_gfx_sharp_note">Hoeveel de upscaler het vergrote beeld verscherpt.</string>
+    <string name="s2_gfx_filter">Schaalfilter</string>
+    <string name="s2_gfx_filter_auto">Automatisch (FSR 1 met een upscaler, anders Bilineair)</string>
+    <string name="s2_gfx_bicubic">Bicubisch (scherper)</string>
+    <string name="s2_gfx_filter_fsr1">AMD FSR 1 (scherpst)</string>
+    <string name="s2_gfx_filter_note">Hoe het uiteindelijke beeld (scène en HUD) wordt vergroot als de spelresolutie kleiner is dan het scherm. Bicubisch en AMD FSR 1 zijn scherper en kosten meer GPU-tijd. Werkt meteen.</string>
+    <string name="s2_gfx_filter_full">Niet gebruikt: de spelresolutie vult dit scherm al. De keuze blijft bewaard.</string>
     <string name="s2_gfx_async">Pipelines op de achtergrond</string>
     <string name="s2_gfx_async_note">Geldt bij de volgende start. Compileert op de achtergrond en wacht als dat nodig is om effecten te behouden.</string>
     <string name="s2_gfx_timing">GPU-timing</string>

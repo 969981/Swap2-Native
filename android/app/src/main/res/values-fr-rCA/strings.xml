@@ -759,6 +759,12 @@
     <string name="s2_gfx_scaling_note">Met l\'image à l\'échelle de l\'écran et remplace les upscalers neuronaux pris en charge. Natif conserve le réseau du jeu.</string>
     <string name="s2_gfx_sharp">Netteté</string>
     <string name="s2_gfx_sharp_note">L\'accentuation de l\'image agrandie par la mise à l\'échelle.</string>
+    <string name="s2_gfx_filter">Filtre de mise à l\'échelle</string>
+    <string name="s2_gfx_filter_auto">Automatique (FSR 1 avec un upscaler, sinon Bilinéaire)</string>
+    <string name="s2_gfx_bicubic">Bicubique (plus net)</string>
+    <string name="s2_gfx_filter_fsr1">AMD FSR 1 (le plus net)</string>
+    <string name="s2_gfx_filter_note">Comment l\'image finale (scène et HUD) est agrandie quand la résolution du jeu est plus petite que l\'écran. Bicubique et AMD FSR 1 sont plus nets et demandent plus de temps GPU. S\'applique tout de suite.</string>
+    <string name="s2_gfx_filter_full">Non utilisé : la résolution du jeu remplit déjà cet écran. Le choix est conservé.</string>
     <string name="s2_gfx_async">Pipelines en arrière-plan</string>
     <string name="s2_gfx_async_note">S\'applique au prochain lancement. Compile en arrière-plan et attend si nécessaire pour préserver les effets.</string>
     <string name="s2_gfx_timing">Minutage GPU</string>

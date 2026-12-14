@@ -754,6 +754,12 @@
     <string name="s2_gfx_scaling_note">Skaliert das Bild auf den Bildschirm und ersetzt unterstützte neuronale Hochskalierer. „Nativ“ behält das Netz des Spiels.</string>
     <string name="s2_gfx_sharp">Schärfe</string>
     <string name="s2_gfx_sharp_note">Wie stark der Hochskalierer das vergrößerte Bild schärft.</string>
+    <string name="s2_gfx_filter">Skalierungsfilter</string>
+    <string name="s2_gfx_filter_auto">Automatisch (FSR 1 mit Hochskalierer, sonst Bilinear)</string>
+    <string name="s2_gfx_bicubic">Bikubisch (schärfer)</string>
+    <string name="s2_gfx_filter_fsr1">AMD FSR 1 (am schärfsten)</string>
+    <string name="s2_gfx_filter_note">Wie das fertige Bild (Szene und HUD) vergrößert wird, wenn die Spielauflösung kleiner als der Bildschirm ist. Bikubisch und AMD FSR 1 sind schärfer und brauchen mehr GPU-Zeit. Gilt sofort.</string>
+    <string name="s2_gfx_filter_full">Nicht verwendet: Die Spielauflösung füllt diesen Bildschirm bereits. Die Auswahl bleibt erhalten.</string>
     <string name="s2_gfx_async">Pipelines im Hintergrund</string>
     <string name="s2_gfx_async_note">Gilt ab dem nächsten Start. Kompiliert im Hintergrund und wartet bei Bedarf, damit Effekte erhalten bleiben.</string>
     <string name="s2_gfx_timing">GPU-Timing</string>

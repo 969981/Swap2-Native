@@ -749,6 +749,12 @@
     <string name="s2_gfx_scaling_note">映像を画面に合わせて拡大し、対応するニューラルアップスケーラーを置き換えます。「ネイティブ」ではゲームのネットワークを使います。</string>
     <string name="s2_gfx_sharp">シャープネス</string>
     <string name="s2_gfx_sharp_note">アップスケーラーが拡大した画像をどれだけ鮮明にするかです。</string>
+    <string name="s2_gfx_filter">スケーリングフィルター</string>
+    <string name="s2_gfx_filter_auto">自動（アップスケーラー使用時はFSR 1、それ以外はバイリニア）</string>
+    <string name="s2_gfx_bicubic">バイキュービック（よりシャープ）</string>
+    <string name="s2_gfx_filter_fsr1">AMD FSR 1（最もシャープ）</string>
+    <string name="s2_gfx_filter_note">ゲーム解像度が画面より小さいときに、完成した画像（シーンとHUD）を拡大する方法です。バイキュービックとAMD FSR 1はよりシャープですが、GPU時間が増えます。すぐに反映されます。</string>
+    <string name="s2_gfx_filter_full">使用されていません：ゲーム解像度がすでにこの画面を満たしています。選択は保持されます。</string>
     <string name="s2_gfx_async">バックグラウンドパイプライン</string>
     <string name="s2_gfx_async_note">次回の起動から反映されます。バックグラウンドでコンパイルし、エフェクトを保つために必要なときは待ちます。</string>
     <string name="s2_gfx_timing">GPU タイミング</string>
