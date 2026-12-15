@@ -69,8 +69,48 @@ static void playing(void) {
     for (int k = 0; k < MD_RATE_AFTER; k++) { assert(!dm_movie_hz()); HAND(video, vs, 3, 0); }   // times that give no rate: nn::movie's pictures count as 30 after MD_RATE_AFTER
     assert(dm_movie_hz() == 30);
     dm_movie_stopped(&video);
+    // A lower target (30 / 40 fps) is lifted by a 50+ picture video only once the cap starves it (upstream nxnative 69ce536fec, issue #4073; cases from its test)
+    // 1. A time-paced 60 fps video at 30 fps (2 pictures a present, as Mario Kart World's 640x360 in-race screen): never lifts, across a hitch, loops and slow frames
+    uint64_t pres = 1;
+    dm_movie_present(pres, 30);
+    for (int f = 0; f < 30; f++) {
+        test_now += f == 10 ? 150000000 : f >= 20 ? 50000000 : 33333333;
+        dm_movie_present(++pres, 30);
+        int64_t base = (int64_t)((f % 15) * 2) * 16667;   // loops every 30 pictures
+        HAND(other, os, 1, base); HAND(other, os, 1, base + 16667);
+        assert(dm_movie_hz() == 0);
+    }
+    dm_movie_stopped(&other);
+    // 2. A time-paced 60 fps video on its own 60 Hz thread while the game presents at 30: never lifts
+    for (int k = 0; k < 20; k++) { test_now += 16666667; if (k % 2 == 0) dm_movie_present(++pres, 30); HAND(other, os, 1, (int64_t)k * 16667); assert(dm_movie_hz() == 0); }
+    dm_movie_stopped(&other);
+    // 3. A slow decoder (25 ms a picture, no output left) at 30: the decoder is the bottleneck, not the cap
+    atomic_store(&other.dec_last, 25000000);
+    for (int k = 0; k < 20; k++) { test_now += 33333333; dm_movie_present(++pres, 30); HAND(other, os, 1, (int64_t)k * 16667); assert(dm_movie_hz() == 0); }
+    atomic_store(&other.dec_last, 0);
+    dm_movie_stopped(&other);
+    // 4. Presents not advancing (paused): never lifts
+    for (int k = 0; k < 20; k++) { test_now += 33333333; HAND(other, os, 1, (int64_t)k * 16667); assert(dm_movie_hz() == 0); }
+    dm_movie_stopped(&other);
+    // 5. One picture a frame of a 60 fps movie at 30, after a 4-picture burst: 0 during the burst, then 60, held while presents rise
+    atomic_store(&other.dec_last, 2000000);
+    for (int k = 0; k < 4; k++) { test_now += 1000000; HAND(other, os, 1, (int64_t)k * 16667); assert(dm_movie_hz() == 0); }
+    for (int k = 4; k < 4 + MD_RATE_PICS; k++) { test_now += 33333333; dm_movie_present(++pres, 30); HAND(other, os, 1, (int64_t)k * 16667); }
+    assert(dm_movie_hz() == 60);
+    for (int k = 0; k < 12; k++) { test_now += 16666667; dm_movie_present(++pres, 30); HAND(other, os, 1, (int64_t)(4 + MD_RATE_PICS + k) * 16667); assert(dm_movie_hz() == 60); }
+    dm_movie_stopped(&other); assert(dm_movie_hz() == 0);
+    // 6. One picture a frame of a 60 fps movie at 40 (0.67x): lifts
+    for (int k = 0; k < MD_RATE_PICS; k++) { test_now += 25000000; dm_movie_present(++pres, 40); HAND(other, os, 1, (int64_t)k * 16667); }
+    assert(dm_movie_hz() == 60);
+    dm_movie_stopped(&other);
+    // 7. Lowering a higher target stays immediate: a 30 fps movie at 60
+    dm_movie_present(++pres, 60);
+    HAND(video, vs, 3, 0); test_now += 33000000; HAND(video, vs, 3, 33333); assert(dm_movie_hz() == 30);
+    dm_movie_stopped(&video);
+    atomic_store(&other.dec_last, 0);
+    dm_movie_present(0, 0);
 #undef HAND
-    puts("movie signal: the rate of the video pictures handed out in the last half second, the fastest decoder's; audio outputs do not count; a stop ends it");
+    puts("movie signal: the rate of the video pictures handed out in the last half second, the fastest decoder's; audio outputs do not count; a lower target lifts only when starved; a stop ends it");
 }
 // A Flush (a seek, or a movie that loops) must not end the movie's Vorbis sound. A synthetic one-channel stream (both block sizes 64, all-zero residue; no game data), made as the demuxer hands it over:
 // the identification and setup headers, then raw audio packets. Before the fix, stb_vorbis_flush_pushdata left the decoder searching for an Ogg page and it gave no sample again

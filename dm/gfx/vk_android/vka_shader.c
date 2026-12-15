@@ -525,6 +525,21 @@ static void fsum(uint64_t key, int stage, uint32_t **w, size_t *nb) {
     if (k <= 4 || k % 64 == 0) VLOG("float atomic adds summed across the subgroup first (DM_VK_FSUM): %d modules, %lld calls so far (%016llx: %d)", k, all, (unsigned long long)key, nc);
     free(*w); *w = o; *nb = on * 4;
 }
+// DM_VK_ISUM=<rounds> (live: modules made from now on; 0 off): a compute shader's integer atomic adds to workgroup memory whose old value nothing reads are grouped
+// by address across the subgroup, one add per address in each of up to <rounds> rounds, the rest as before (vka_isum.h); needs the device's subgroup arithmetic
+// and ballot in compute
+#include "vka_isum.h"
+static void isum(uint64_t key, int stage, uint32_t **w, size_t *nb) {
+    int rounds = stage == DMSH_VK_STAGE_CS ? (int)VKA_ENV("DM_VK_ISUM", 0) : 0;
+    if (rounds <= 0) return;
+    VkSubgroupFeatureFlags need = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT;
+    if ((V.subgroup_ops & need) != need || !(V.subgroup_stages & VK_SHADER_STAGE_COMPUTE_BIT)) return;
+    size_t on = 0; int ns = 0; uint32_t *o = vka_isum_spv(*w, *nb / 4, rounds, &on, &ns);
+    if (!o) return;
+    static _Atomic int nm; static _Atomic long long nsa; long long all = atomic_fetch_add(&nsa, ns) + ns; int k = atomic_fetch_add(&nm, 1) + 1;
+    if (k <= 4 || k % 64 == 0) VLOG("workgroup integer adds grouped by address across the subgroup (DM_VK_ISUM=%d): %d modules, %lld adds so far (%016llx: %d)", rounds, k, all, (unsigned long long)key, ns);
+    free(*w); *w = o; *nb = on * 4;
+}
 static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn) {
     size_t nb = 0; uint32_t *w = spv_override(key, m->variant, &nb);
     if (!w) w = vka_shlib_spirv(L, m, &nb, err, errn);
@@ -536,6 +551,7 @@ static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, con
     if (m->variant == DMSH_VK_MOD_MESH_COMPUTE) mesh_exact(key, &w, &nb);
     gm_page(key, &w, &nb);
     fsum(key, stage, &w, &nb);
+    isum(key, stage, &w, &nb);
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nb, .pCode = w};
     VkShaderModule mod = VK_NULL_HANDLE; VkResult r = lib_csm(&ci, &mod);
     free(w);

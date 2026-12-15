@@ -31,11 +31,13 @@ final class Profile {
     String fpsHold = "";   // the frame hold (build.gradle fpsHoldOf): the profile's fps_hold row, "on" / "off", or "" (the pack's own); the launcher passes it as DM_FPS_HOLD
     String eventGate = "";   // the CPU gates (build.gradle eventGateOf): the profile's event_gate row, "on" / "off", or "" (off); the launcher passes it as DM_VK_EVENT_GATE
     String imgPark = "", imgSupersede = "";   // the image cache's give-back (build.gradle imgParkOf, imgSupersedeOf): frames, "on" / "off", or "" (the host's default, off); the launcher passes them as DM_VK_IMG_PARK / DM_VK_IMG_SUPERSEDE
+    String eventWait = "";   // the GPU waits across NVN queues (build.gradle eventWaitOf): the profile's event_wait row, "on" / "off", or "" (on); the launcher passes off as DM_VK_EVENT_WAIT=0
     String texSoft = "";   // soft textures (build.gradle texSoftOf): the profile's tex_soft row, "on" / "off", or "" (off); the Texture detail option's game default (GameGraphics)
     String foliage = "";   // the Ground foliage (build.gradle foliageOf): "<level>=<keys, ','>|…" from foliage_off rows, or "" (not offered)
     String grass = "";   // the Foliage option's grass programs (build.gradle meshKeysOf): the grass_mesh rows' mesh program keys, '+' between them, or ""
     String plants = "";   // and its other vegetation: the plant_mesh rows' keys, or "" (the option is offered when either is set)
-    String effects = "";   // the effects Advanced graphics may turn off (build.gradle effectsOf): "<name>:<dispatch|draw>:<keys, ','>|…" from graphics_off rows, or ""
+    String textPatch = "";   // the profile's text_patch rows (build.gradle textPatchOf): "<name>:<module>:<build>:<offset>:<word>:<new word>|…", decimal; the APK's only (code)
+    String effects = "";   // the effects Advanced graphics may turn off (build.gradle effectsOf): "<name>:<dispatch|draw>:<keys, ','>|…" (or "<name>:text:<text_patch names>") from graphics_off rows, or ""
     String release = "";   // the first release date (build.gradle releaseOf): the profile's release row, "YYYY-MM-DD", or "" (none: the library's sort by release date puts it last)
     String deltaFile = "";   // the downloaded shader delta manifest that counts for this game (ProfileFetch.apply; DMSH_VK_MANIFEST for the shader step), "" for the APK's
     String scene = "";   // the Scene resolution (build.gradle sceneOf): "<scale>/<expected original scales, ','>[/<label>=<scale>|…]" from scene_scale_palette and scene_preset, or "" (not offered)
@@ -48,6 +50,7 @@ final class Profile {
         if (!d.imgSupersede.isEmpty()) imgSupersede = d.imgSupersede;
         if (!d.eventGate.isEmpty()) eventGate = d.eventGate;   // (a game.tsv from before the row leaves the APK's)
         if (!d.texSoft.isEmpty()) texSoft = d.texSoft;
+        if (!d.eventWait.isEmpty()) eventWait = d.eventWait;
     }
 
     /** Whether Game resolution does something for this game (its profile has window_fn, res_levels or graphics_scale rows) */
@@ -196,6 +199,8 @@ final class Profile {
             p.imgPark = c.length > 22 && c[22].matches("[0-9]{1,3}") ? c[22] : "";
             p.imgSupersede = c.length > 23 && c[23].matches("on|off") ? c[23] : "";
             p.texSoft = c.length > 24 && c[24].matches("on|off") ? c[24] : "";
+            p.eventWait = c.length > 25 && c[25].matches("on|off") ? c[25] : "";
+            p.textPatch = c.length > 26 && c[26].matches(TEXT_PATCHES) ? c[26] : "";
             out.add(p);
         }
         return Collections.unmodifiableList(out);
@@ -261,7 +266,7 @@ final class Profile {
                 rows.add(c);
             }
         } catch (IOException e) { return null; }
-        String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "", texSoft = "";
+        String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "", texSoft = "", eventWait = "";
         List<String> presets = new ArrayList<>(), foliage = new ArrayList<>(), grass = new ArrayList<>(), plants = new ArrayList<>(), effects = new ArrayList<>();
         List<String> builds = new ArrayList<>(), scale = new ArrayList<>();
         boolean window = false;
@@ -278,6 +283,7 @@ final class Profile {
             if (c[0].equals("img_supersede") && c.length > 1 && c[1].matches("on|off")) imgSupersede = c[1];
             if (c[0].equals("event_gate") && c.length > 1 && c[1].matches("on|off")) eventGate = c[1];
             if (c[0].equals("tex_soft") && c.length > 1 && c[1].matches("on|off")) texSoft = c[1];
+            if (c[0].equals("event_wait") && c.length > 1 && c[1].matches("on|off")) eventWait = c[1];
             if (c[0].equals("foliage_off") && c.length > 2 && c[1].matches("[A-Za-z0-9_]+") && c[2].matches("[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*"))
                 foliage.add(c[1] + "=" + c[2]);
             if (c[0].equals("grass_mesh") || c[0].equals("plant_mesh"))
@@ -314,12 +320,15 @@ final class Profile {
         p.imgPark = imgPark;
         p.imgSupersede = imgSupersede;
         p.texSoft = texSoft;
+        p.eventWait = eventWait;
         p.release = release;
         return p;
     }
 
     /** One effect of Profile.effects, and the whole column */
-    static final String EFFECT = "[a-z0-9_]+:(dispatch|draw):[0-9a-f]{16}(,[0-9a-f]{16})*", EFFECTS = EFFECT + "(\\|" + EFFECT + ")*";
+    static final String TEXT_PATCH = "[a-z0-9_]{1,31}:[a-z0-9_]+:[0-9a-f]{32}:[0-9]+:[0-9]+:[0-9]+", TEXT_PATCHES = TEXT_PATCH + "(\\|" + TEXT_PATCH + ")*";
+    // text: the profile's text_patch names written when the effect is off (DM_TEXT_PATCH, at the next start: the game's own detail settings, Donkey Kong Bananza's shadows)
+    static final String EFFECT = "(?:[a-z0-9_]+:(?:dispatch|draw):[0-9a-f]{16}(?:,[0-9a-f]{16})*|[a-z0-9_]+:text:[a-z0-9_]+(?:,[a-z0-9_]+)*)", EFFECTS = EFFECT + "(\\|" + EFFECT + ")*";
 
     /** This APK's profile of a title ID, null when it has none */
     static Profile of(String titleId) {

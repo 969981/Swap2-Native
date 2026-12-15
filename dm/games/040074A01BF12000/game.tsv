@@ -51,6 +51,18 @@ gpu_timestamps	segment
 # the host writes DM_WINDOW_SIZE's size into them at load (loader.c window_apply; the Android launcher's Game resolution: Phone 1080p = 1920x1080), the game's own 2880x1620 without it (the game note, Window size)
 window_fn	e25c90c1c136638885659fd55bf8a03b	0x5bf770	0x5bf780	2880x1620
 
+# ---- Detail options (DM_TEXT_PATCH=<name>,...; loader.c text_patch_apply; after Ounce2NX's games/bananza patches, MIT; the game note's "Detail options") ----
+# terrain_lod: the voxel terrain's distance LOD on, with the game's own distances (the constructor's strb wzr, [x19, #0xe2] left out; stage play never sets it)
+text_patch	terrain_lod	main	e25c90c1c136638885659fd55bf8a03b	0x1731d8	0x39038a7f	0xd503201f
+# model_lod_half / model_lod_quarter: models with a distance pick step every 25 / 12.5 units, not 50 (movz w9, #0x4248, lsl #16: 50.0)
+text_patch	model_lod_half	main	e25c90c1c136638885659fd55bf8a03b	0x1908138	0x52a84909	0x52a83909
+text_patch	model_lod_quarter	main	e25c90c1c136638885659fd55bf8a03b	0x1908138	0x52a84909	0x52a82909
+# shadow_off: the view's pass setup asks for no cascade pass (b.lt over the loop made a b): the sun's shadow map is drawn empty
+text_patch	shadow_off	main	e25c90c1c136638885659fd55bf8a03b	0x892bc	0x5400014b	b:0x892e4
+# Advanced graphics (the Android launcher): Shadows and Distant detail, on by default; off writes their text_patch rows at the next start. POCO F7 Ultra, mining tunnel
+# (2026-12-15): Shadows off 18.0 -> 20.0 fps, GPU 41 -> 38 ms; Distant detail off 18.1 -> 18.7 fps, GPU 41 -> 40 ms (the tunnel is near; the open levels should gain more)
+graphics_off	shadows	text	shadow_off
+graphics_off	far_detail	text	terrain_lod,model_lod_half
 # ---- Test runs ----
 # DM_FASTBOOT=1: A every 12 presented frames (0.1 s held) from the first present through the boot screen, the title, Continue and the file, a [mark] once 5 frames in a row
 # have 3,000 draws or more (the title has 63, the loading screen 6-9, the first level 5,500 and more) and no presses after it. With the seed save, am start to the first level in 45-50 s on the PNM-N49

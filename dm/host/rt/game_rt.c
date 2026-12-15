@@ -73,6 +73,10 @@ int dm_game_load(const char *path) {
             if (ok && b >= 2 && b <= 255) { dm_game.rlv[dm_game.nrlv++] = v; continue; }   // 2..255 levels: a level is one byte
             LOG("[RED] game profile %s:%d: RES_LEVELS takes 2..255 levels and <offset>:<length> lists of 1..32 bytes", path, lineno); free((void *)v.build); bad = 1; continue;
         }
+        // TEXT_PATCH <name> <module> <build> <offset> <word> <new word> (decimal): loader.c text_patch_apply writes the rows DM_TEXT_PATCH names, each where the word matches
+        if (!strcmp(c[0], "TEXT_PATCH") && nc == 7 && dm_game.ntpt < DM_GAME_RT_MAXTPT && num(c[4], &a) && num(c[5], &b) && num(c[6], &w) && b <= 0xFFFFFFFFu && w <= 0xFFFFFFFFu && !(a & 3)) {
+            dm_game.tpt[dm_game.ntpt++] = (struct dm_game_tpt){strdup(c[1]), strdup(c[2]), strdup(c[3]), a, (uint32_t)b, (uint32_t)w}; continue;
+        }
         if (!strcmp(c[0], "SHARED_FONT_TTF") && nc == 2 && num(c[1], &a)) { dm_game.shared_font_ttf = (int)a; continue; }
         if (!strcmp(c[0], "NVN_API_MAJOR") && nc == 2 && num(c[1], &a)) { dm_game.nvn_api_major = (int)a; continue; }
         if (!strcmp(c[0], "NVN_API_MINOR") && nc == 2 && num(c[1], &a)) { dm_game.nvn_api_minor = (int)a; continue; }

@@ -483,6 +483,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (romfs == null) throw new IOException(Nup.isNup(game) ? getString(R.string.s2g_ga_no_romfs_nup, game.getName(), pack.romfsSelector()) : getString(R.string.s2g_ga_no_romfs, game));
             if (readinessHold(id)) return;   // after the pack's own checks (a missing pack says so first), before the save is locked or anything is written
             PackMemoryUpdate.apply(this, pack);
+            PackTextPatch.apply(pack, Profile.of(id));   // the APK's text_patch rows (Advanced graphics' Shadows, Distant detail) in a pack prepared before them
             // A .nup used where it is (PickedNup): the host gets a descriptor of it, fd:<n>/<name>, wherever it would get the file's path (DM_ROMFS, the add-on links);
             // it stays open for this process's life, and the host duplicates it for each image it opens (nup_image.h)
             int nupFd = PickedNup.is(this, game.getPath()) ? PickedNup.detachedFd(this, game) : -1;

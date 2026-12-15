@@ -209,6 +209,14 @@ Guest threads, their synchronization and how the host schedules them. Each entry
 - **Fix:** `hle_thread.c`: `ArbitrateLock` answers `InvalidHandle` and `lock_acquire_for` answers `InvalidState`, as Horizon does (Banana Native `8258bd80`, from nxnative `99f66ede`, MIT). Test: `t_arbitrate_lock.c` (15 checks, passed on a POCO F7 Ultra 2026-12-04); `t_condvar.c` now gives its second thread a real handle as its tag. What writes such a word in a game is open.
 - **Found on:** upstream (nxnative issue 872); not yet seen in a game here. Applies to every game.
 
+### A log line's arguments ran with stderr's lock held
+
+- **Symptom:** a start hangs, rarely (about one in ten on peanuts-native's side), with one thread in `MapPhysicalMemory` and another in a log line.
+- **Cause:** `LOG` (`dm.h`) took stderr's lock, then evaluated its arguments. An argument that runs guest code which asks the host for a lock (a StandardAllocator line asking the game's allocator for its sizes calls `svcGetInfo`, which takes `g_map_lock`) waited for a thread that held `g_map_lock` and was itself waiting to log.
+- **Fix:** (2026-12-15, from peanuts-native f1f665aa, MIT) `LOG` is one `fprintf` call: its arguments are evaluated before it, and `fprintf` holds the stream's lock for the whole line, so lines still do not mix. Its format must be a string literal.
+- **Check:** every native file of the Android build compiles with it (283, `-fsyntax-only`).
+- **Found on:** no game here (peanuts-native #2314).
+
 ## Yields and spin waits
 
 The yield back-off (`DM_YIELD_BACKOFF`), yield pacing (`DM_YIELD_PACE`) and the rewriter's spin waits (`patch_nso.py` "Spin waits", `dm_spin_wait` in `hle_thread.c`), with their measurements, are in [development.md](../development.md#power) ("Yield loops", "Spin loops").

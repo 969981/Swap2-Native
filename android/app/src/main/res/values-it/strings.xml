@@ -869,4 +869,7 @@
     <string name="s2_gfx_tex_softest">Il più morbido</string>
     <string name="s2_gfx_effect_volume_fog">Nebbia</string>
     <string name="s2_gfx_effect_note">Disattivato: l\'effetto non viene disegnato, per più frame al secondo. Si applica subito.</string>
+    <string name="s2_gfx_effect_note_start">Disattivato: versione più leggera dell\'impostazione del gioco, per più frame al secondo. Si applica al prossimo avvio.</string>
+    <string name="s2_gfx_effect_shadows">Ombre</string>
+    <string name="s2_gfx_effect_far_detail">Dettaglio a distanza</string>
 </resources>

@@ -874,4 +874,7 @@
     <string name="s2_gfx_tex_softest">Мягче всего</string>
     <string name="s2_gfx_effect_volume_fog">Туман</string>
     <string name="s2_gfx_effect_note">Выкл.: эффект не рисуется, ради большего числа кадров в секунду. Применяется сразу.</string>
+    <string name="s2_gfx_effect_note_start">Выкл.: облегчённый вариант собственной настройки игры, ради большего числа кадров в секунду. Применяется при следующем запуске.</string>
+    <string name="s2_gfx_effect_shadows">Тени</string>
+    <string name="s2_gfx_effect_far_detail">Детализация вдали</string>
 </resources>

@@ -764,6 +764,63 @@ static int cpu_read(uint64_t addr, void *out, size_t n) {   // guest bytes as th
     return 1;
 }
 static int rd_cb(void *ctx, uint64_t addr, void *out, size_t n) { (void)ctx; return cpu_read(addr, out, n); }
+// ---------- Indirect arguments at a GPU hang ----------
+// Mario Kart World 1.8.0 loses the device (KGSL: guilty, no page fault) in the first minute of a race, in its queue 6 compute and queue 1 work, with or without the GPU
+// waits, the GPU pipeline libraries or UBWC (2026-12-14). A GPU-produced count (an indirect draw's vertices or instances, an indirect dispatch's groups, an indirect-count
+// draw's count) that came out huge keeps the GPU busy for seconds with no fault. Each indirect draw and dispatch the replay records is kept here (its argument address,
+// count word, maximum and stride, a shader key); a GPU hang's report (vka_exec_hang_report) reads the arguments of the last frames as they are in memory now and names
+// the largest. Only submissions the GPU had not finished: a finished one's scratch records (the mesh fallback's) may hold a later submission's bytes by then.
+// DM_VK_IND_RING=0 (restart) keeps nothing
+typedef struct { uint64_t frame, ind, cnt, key; uint32_t kind, max, stride; const void *hp; uint64_t fence; } ind_rec;   // kind: 0 draw, 1 indexed draw, 2 dispatch, 3 mesh tasks; hp: host memory (the mesh fallback's records) instead of guest address ind
+enum { IND_N = 4096 };
+static ind_rec g_indr[IND_N]; static _Atomic uint64_t g_indn; static int g_ind_on = -1;
+static void ind_put(uint32_t kind, uint64_t ind, const void *hp, uint64_t cnt, uint32_t max, uint32_t stride, uint64_t key) {
+    if (g_ind_on < 0) g_ind_on = VKA_ENV("DM_VK_IND_RING", 1) != 0;
+    if (!g_ind_on || (!ind && !hp)) return;
+    uint64_t i = atomic_load_explicit(&g_indn, memory_order_relaxed);
+    uint64_t vka_rec_fence(void);
+    g_indr[i % IND_N] = (ind_rec){vka_frame(), ind, cnt, key, kind, max, stride, hp, vka_rec_fence()};
+    atomic_store_explicit(&g_indn, i + 1, memory_order_release);
+}
+static void ind_note(uint32_t kind, uint64_t ind, uint64_t cnt, uint32_t max, uint32_t stride, uint64_t key) { ind_put(kind, ind, NULL, cnt, max, stride, key); }
+static void ind_note_host(uint32_t kind, const void *hp, uint64_t key) { ind_put(kind, 0, hp, 0, 1, 0, key); }   // (a scratch record of the submission: kept until its fence)
+static int ind_read(uint64_t addr, void *out, size_t n) {   // (another thread than the replay's: memory only, without the replay's kept updates)
+    if (vka_addr(addr, n, NULL, NULL, NULL)) { memcpy(out, (const void *)(uintptr_t)addr, n); return 1; }
+    return !plat_mem_read(addr, out, n);
+}
+// The work one argument record asks for: vertices or indices x instances, or groups; v holds the record (5 words)
+static uint64_t ind_work(uint32_t kind, const uint32_t *v) { return kind <= 1 ? (uint64_t)v[0] * v[1] : (uint64_t)v[0] * v[1] * v[2]; }
+void vka_ind_dump(void) {
+    static const char *const kn[] = {"draw", "indexed draw", "dispatch", "mesh tasks"};
+    uint64_t end = atomic_load_explicit(&g_indn, memory_order_acquire), n = end < IND_N ? end : IND_N, fmax = 0;
+    if (!n) { VRED("GPU hang: no indirect draws or dispatches recorded (DM_VK_IND_RING)"); return; }
+    for (uint64_t i = end - n; i < end; i++) if (g_indr[i % IND_N].frame > fmax) fmax = g_indr[i % IND_N].frame;
+    unsigned seen = 0, shown = 0, unread = 0, done_n = 0; uint64_t worst = 0, done = vka_done(); ind_rec wr = {0}; uint32_t wv[5] = {0}, wat = 0, wc = 0;
+    for (uint64_t i = end - n; i < end; i++) {
+        const ind_rec r = g_indr[i % IND_N];
+        if (r.frame + 2 < fmax) continue;
+        if (r.fence && r.fence <= done) { done_n++; continue; }   // (finished before the hang)
+        seen++;
+        uint32_t c = 1, rec = r.kind == 1 ? 20 : r.kind == 0 ? 16 : 12, st = r.stride ? r.stride : rec, at = 0, a[5] = {0}; uint64_t big = 0;
+        if (r.cnt) { if (!ind_read(r.cnt, &c, 4)) { unread++; continue; } }
+        uint32_t cv = c; if (r.cnt && c > r.max) c = r.max;
+        for (uint32_t k = 0; k < c && k < 512; k++) {
+            uint32_t v[5] = {0};
+            if (r.hp) memcpy(v, r.hp, rec); else if (!ind_read(r.ind + (uint64_t)k * st, v, rec)) { unread++; break; }
+            uint64_t w = ind_work(r.kind, v); if (w >= big) { big = w; memcpy(a, v, sizeof v); at = k; }
+        }
+        if (big > worst || seen == 1) { worst = big; wr = r; memcpy(wv, a, sizeof a); wat = at; wc = cv; }
+        if (big >= 1u << 24 && shown < 24) {
+            shown++;
+            VRED("GPU hang: frame %llu %s%s %016llx: record %u of %u%s at %#llx: %u %u %u %u %u (%llu of work)", (unsigned long long)r.frame, kn[r.kind & 3], r.hp ? " (mesh fallback)" : "", (unsigned long long)r.key, at, cv,
+                 r.cnt ? " (count word)" : "", (unsigned long long)(r.ind + (uint64_t)at * st), a[0], a[1], a[2], a[3], a[4], (unsigned long long)big);
+        }
+    }
+    VRED("GPU hang: %u indirect draws and dispatches not done in frames %llu-%llu (%u done left out), %u of them asking for 2^24 or more%s; the largest: frame %llu %s%s %016llx record %u of %u at %#llx: %u %u %u %u %u (%llu)",
+         seen, (unsigned long long)(fmax > 2 ? fmax - 2 : 0), (unsigned long long)fmax, done_n, shown, unread ? " (some arguments unreadable)" : "", (unsigned long long)wr.frame, kn[wr.kind & 3], wr.hp ? " (mesh fallback)" : "",
+         (unsigned long long)wr.key, wat, wc, (unsigned long long)(wr.ind + (uint64_t)wat * (wr.stride ? wr.stride : wr.kind == 1 ? 20 : wr.kind == 0 ? 16 : 12)), wv[0], wv[1], wv[2], wv[3], wv[4],
+         (unsigned long long)worst);
+}
 // A uniform buffer: bound in place when Vulkan's offset alignment allows, else a copy of what the CPU sees now (a GPU write earlier in this submission is missed: logged)
 static inline uint64_t ubo_size(uint64_t size) { return !size || size > V.ub_range ? (size ? V.ub_range : 65536 < V.ub_range ? 65536 : V.ub_range) : size; }   // what ubo_desc binds
 // An inline update kept in the open pass over a uniform range (vka_exec.c "Inline uniform updates"): a shadow, the bytes as the GPU will have them after the writes before it
@@ -2330,7 +2387,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
                      (unsigned long long)n, R.area.extent.width, R.area.extent.height, sh[0] ? (unsigned long long)sh[0]->key : 0ull, sh[1] ? (unsigned long long)sh[1]->key : 0ull, (unsigned long long)vka_frame());
         }
     }
-    if (mesh && dw->ind) vk.vkCmdDrawMeshTasksIndirectEXT(g_cb, mi.buf, mi.off, 1, 12);   // the {count, 1, 1} record mesh_ind_args made
+    if (mesh && dw->ind) { ind_note(3, dw->ind, 0, 1, 0, sh[7] ? sh[7]->key : 0); vk.vkCmdDrawMeshTasksIndirectEXT(g_cb, mi.buf, mi.off, 1, 12); }   // the {count, 1, 1} record mesh_ind_args made
     else if (mesh) {   // count workgroups of the task shader, or of the mesh shader without one (the device's limit per dimension: maxTaskWorkGroupCount / maxMeshWorkGroupCount, 65535 on the Adreno 840)
         static uint32_t largest; if ((uint32_t)dw->count > largest) { largest = (uint32_t)dw->count; static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("mesh draw: largest so far %u workgroups (task %016llx mesh %016llx)", largest, sh[6] ? (unsigned long long)sh[6]->key : 0ull, (unsigned long long)sh[7]->key); }
         uint32_t maxg = sh[6] ? V.task_groups : V.mesh_groups;
@@ -2338,7 +2395,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         vk.vkCmdDrawMeshTasksEXT(g_cb, (uint32_t)dw->count, 1, 1);
     } else if (g_mesh_pull) {
         if (g_mesh_compact_on) vk.vkCmdDrawIndirectCount(g_cb, g_mesh_cmds, 16, g_mesh_cmds, 0, g_mesh_compact_max, 16);   // the batch's live groups (vka_mesh.inc mesh_compact)
-        else vk.vkCmdDrawIndirect(g_cb, g_mesh_info.buf, g_mesh_info.off + 24, 1, 16);
+        else { ind_note_host(0, (const uint8_t *)g_mesh_info.ptr + 24, sh[7] ? sh[7]->key : 0); vk.vkCmdDrawIndirect(g_cb, g_mesh_info.buf, g_mesh_info.off + 24, 1, 16); }
     } else if (quad_ind) {   // an indirect quad draw: the converted record over the shared quad indices
         ib_bind(g_qc_ib.buf, g_qc_ib.off, VK_INDEX_TYPE_UINT32);
         vk.vkCmdDrawIndexedIndirect(g_cb, qi.buf, qi.off + 32, 1, 20);
@@ -2357,6 +2414,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         vk.vkCmdDrawIndexed(g_cb, nout, inst, 0, di ? di->base_vertex : 0, binst);
     } else if (dw) {
         if (ind) { VkBuffer b; VkDeviceSize o; if (!addr_need(ind, mdi ? (uint64_t)(mdi_max - 1) * mdi_stride + 16 : 16, &b, &o, "indirect draw arguments") || (o & 3)) SKIP("indirect draw arguments at %#llx are not in placed guest RAM: skipped", (unsigned long long)ind);
+                   ind_note(0, ind, mdi, mdi ? mdi_max : 1, mdi ? mdi_stride : 0, sh[0] ? sh[0]->key : 0);
                    if (mdi) vk.vkCmdDrawIndirectCount(g_cb, b, o, mdi_buffer, mdi_offset, mdi_max, mdi_stride); else vk.vkCmdDrawIndirect(g_cb, b, o, 1, 16); }
         else vk.vkCmdDraw(g_cb, (uint32_t)dw->count, inst, (uint32_t)dw->first, binst);
     } else if (list_restart) {
@@ -2396,6 +2454,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         } else if (!addr_need(di->ibuf, ind ? isz : isz * (uint64_t)(di->count > 0 ? di->count : 1), &ib, &io, "an index buffer") || io % isz) SKIP("index buffer at %#llx is not in placed guest RAM: skipped", (unsigned long long)di->ibuf);
         ib_bind(ib, io, it);
         if (ind) { VkBuffer b; VkDeviceSize o; if (!addr_need(ind, mdi ? (uint64_t)(mdi_max - 1) * mdi_stride + 20 : 20, &b, &o, "indirect draw arguments") || (o & 3)) SKIP("indirect draw arguments at %#llx are not in placed guest RAM: skipped", (unsigned long long)ind);
+                   ind_note(1, ind, mdi, mdi ? mdi_max : 1, mdi ? mdi_stride : 0, sh[0] ? sh[0]->key : 0);
                    if (mdi) vk.vkCmdDrawIndexedIndirectCount(g_cb, b, o, mdi_buffer, mdi_offset, mdi_max, mdi_stride); else vk.vkCmdDrawIndexedIndirect(g_cb, b, o, 1, 20); }
         else vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst);
     }
@@ -2470,6 +2529,79 @@ static void dispatch_off(uint64_t key) {
     }
     vka_barrier(g_cb);
     static _Atomic int said; if (atomic_fetch_add(&said, 1) < 8) VLOG("dispatch of %016llx left out (DM_VK_DISPATCH_OFF): %d storage images cleared to zero", (unsigned long long)key, n);
+}
+// ---------- Watched dispatches (diagnostic) ----------
+// DM_VK_DISPATCH_WATCH=<key>[,<key>...] (restart; at most 8 shader keys, hex, apart by ',' or ';'): before each dispatch of one of these compute shaders, the first 16 bytes of each of its
+// uniform buffers, twice: as the CPU sees them while recording, and as the GPU sees them right before the dispatch (a full barrier, then a copy into a host-visible
+// ring). At a GPU hang (vka_watch_dump, from vka_exec_hang_report) the watched dispatches of the submissions the GPU had not finished are printed with both. Made for
+// Mario Kart World's queue 6 compute cef52ad3a22e91a6 (one invocation; a serial loop whose bound is its constant buffer 3's first word): a bound the GPU read wrong
+// would keep it running for seconds with its stores out of range discarded, a hang with no page fault (its note, "Sharp frame-rate drops")
+enum { WATCH_N = 1024 };
+typedef struct { uint64_t frame, fence, key, addr; uint32_t cpu[4], slot, binding, gpu_ok; } watch_rec;
+static watch_rec g_watch[WATCH_N]; static uint64_t g_watchn; static vka_span g_watch_buf; static int g_watch_on = -1, g_nwk; static uint64_t g_wkeys[8];
+static int watch_init(void) {
+    if (g_watch_on < 0) {
+        const char *e = getenv("DM_VK_DISPATCH_WATCH"); g_watch_on = 0;
+        for (const char *q = e ? e : ""; *q && g_nwk < 8;) { char *x; unsigned long long k = strtoull(q, &x, 16); if (x == q) break; g_wkeys[g_nwk++] = k; q = *x == ',' || *x == ';' ? x + 1 : x; }
+        if (g_nwk && vka_static(WATCH_N * 16, 16, &g_watch_buf)) { memset(g_watch_buf.ptr, 0xEE, WATCH_N * 16); g_watch_on = 1; VLOG("watched dispatches: %d shader keys (DM_VK_DISPATCH_WATCH)", g_nwk); }
+    }
+    return g_watch_on;
+}
+static void watch_dispatch(VkCommandBuffer cb, uint64_t key) {
+    if (!cb || !watch_init() || vka_hung()) return;
+    int hit = 0; for (int i = 0; i < g_nwk; i++) hit |= g_wkeys[i] == key;
+    if (!hit) return;
+    uint64_t vka_rec_fence(void);
+    for (int i = 0; i < g_wk.n[5]; i++) {
+        const vka_res *r = &g_wk.r[5][i];
+        if (r->what != VKA_R_BUF || r->desc != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || !r->addr || r->size < 16) continue;
+        uint32_t s = (uint32_t)(g_watchn++ % WATCH_N); watch_rec *w = &g_watch[s];
+        *w = (watch_rec){vka_frame(), vka_rec_fence(), key, r->addr, {0}, s, r->binding, 0};
+        if (!cpu_read(r->addr, w->cpu, 16)) memset(w->cpu, 0xFF, 16);
+        VkBuffer b; VkDeviceSize o;
+        memset((uint8_t *)g_watch_buf.ptr + (size_t)s * 16, 0xEE, 16);
+        if (!vka_addr(r->addr, 16, &b, &o, NULL)) continue;
+        w->gpu_ok = 1;
+        VkMemoryBarrier b0 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
+        vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b0, 0, NULL, 0, NULL);
+        VkBufferCopy c = {o, g_watch_buf.off + (VkDeviceSize)s * 16, 16};
+        vk.vkCmdCopyBuffer(cb, b, g_watch_buf.buf, 1, &c);
+        VkMemoryBarrier b1 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+        vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b1, 0, NULL, 0, NULL);
+    }
+}
+void vka_watch_dump(void) {
+    if (g_watch_on <= 0 || !g_watchn) return;
+    uint64_t done = vka_done(), lo = g_watchn > WATCH_N ? g_watchn - WATCH_N : 0; unsigned shown = 0, odd = 0;
+    for (uint64_t n = lo; n < g_watchn; n++) {
+        const watch_rec *w = &g_watch[n % WATCH_N];
+        const volatile uint32_t *g = (const volatile uint32_t *)((const uint8_t *)g_watch_buf.ptr + (size_t)w->slot * 16);
+        uint32_t gv[4] = {g[0], g[1], g[2], g[3]};
+        int diff = w->gpu_ok && memcmp(gv, w->cpu, 16) != 0; odd += diff;
+        int late = !w->fence || w->fence > done;
+        if (!late && !diff) continue;
+        if (shown++ >= 48) continue;
+        VRED("GPU hang: watched dispatch %016llx frame %llu submission %llu%s binding %u at %#llx: CPU %08x %08x %08x %08x, GPU %s%08x %08x %08x %08x%s", (unsigned long long)w->key,
+             (unsigned long long)w->frame, (unsigned long long)w->fence, late ? " (not done)" : "", w->binding, (unsigned long long)w->addr, w->cpu[0], w->cpu[1], w->cpu[2], w->cpu[3],
+             w->gpu_ok ? "" : "(no copy) ", gv[0], gv[1], gv[2], gv[3], diff ? " DIFFERENT" : "");
+    }
+    VRED("GPU hang: %llu watched uniform reads in all, %u of the last %llu differ between the CPU's view and the GPU's", (unsigned long long)g_watchn, odd, (unsigned long long)(g_watchn - lo));
+}
+// DM_VK_DISPATCH_PREBAR=<key>[;<key>...] or all, or !<key>[;<key>...] for all but these (restart; diagnostic, at most 32 keys): a full barrier before each dispatch of
+// these compute shaders. Mario Kart World's device loss went away with a full barrier before every dispatch (DM_VK_CRUMB_KINDS=2) and not with one after every
+// dispatch (DM_VK_DISPATCH_ORDER=1): this narrows down which dispatch needs the earlier work finished first (its note, "Sharp frame-rate drops")
+static int prebar_of(uint64_t key) {
+    static int on = -1, neg, all, n; static uint64_t k[32];
+    if (on < 0) {
+        const char *e = getenv("DM_VK_DISPATCH_PREBAR"); on = e && *e;
+        if (on) { if (*e == '!') { neg = 1; e++; } if (!strcmp(e, "all")) all = 1;
+            for (const char *q = e; !all && *q && n < 32;) { char *x; unsigned long long v = strtoull(q, &x, 16); if (x == q) break; k[n++] = v; q = *x == ',' || *x == ';' ? x + 1 : x; }
+            VLOG("a full barrier before the dispatches of %s%s%d shader keys (DM_VK_DISPATCH_PREBAR)", all ? "every shader" : neg ? "every shader but " : "", all ? "" : "", all ? 0 : n); }
+    }
+    if (!on) return 0;
+    if (all) return 1;
+    int hit = 0; for (int i = 0; i < n; i++) hit |= k[i] == key;
+    return neg ? !hit : hit;
 }
 void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (vka_hung()) SKIPQ();
@@ -2559,8 +2691,10 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!dp->ind && (uint64_t)(uint32_t)dp->x * (uint32_t)dp->y * (uint32_t)dp->z > 1u << 20) {   // a huge direct grid (diagnostic, as vka_draw's huge direct draws)
         static _Atomic int big; if (atomic_fetch_add(&big, 1) < 16) VRED("a direct dispatch of %dx%dx%d workgroups: %016llx, frame %llu", dp->x, dp->y, dp->z, (unsigned long long)sh[5]->key, (unsigned long long)vka_frame());
     }   // DM_VK_CRUMBS=2 (vka_exec.c "GPU breadcrumbs"): the GPU got to this dispatch
+    if (prebar_of(sh[5]->key)) vka_barrier(g_cb);   // DM_VK_DISPATCH_PREBAR (diagnostic)
+    watch_dispatch(g_cb, sh[5]->key);   // DM_VK_DISPATCH_WATCH (diagnostic): its uniform buffers' first words, as the CPU and the GPU see them
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
-    if (dp->ind) vk.vkCmdDispatchIndirect(g_cb, ib, io);
+    if (dp->ind) { ind_note(2, dp->ind, 0, 1, 0, sh[5]->key); vk.vkCmdDispatchIndirect(g_cb, ib, io); }
     else if (dp->x > 0 && dp->y > 0 && dp->z > 0) {
         if (sb && (uint64_t)dp->x * dp->y * dp->z > ns) spill_dispatch((uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, ns);
         else vk.vkCmdDispatch(g_cb, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z);

@@ -859,4 +859,7 @@
     <string name="s2_gfx_tex_softest">最低</string>
     <string name="s2_gfx_effect_volume_fog">霧</string>
     <string name="s2_gfx_effect_note">オフ:このエフェクトを描画せず、フレームレートを上げます。すぐに反映されます。</string>
+    <string name="s2_gfx_effect_note_start">オフ:ゲーム自身の設定を軽くして、フレームレートを上げます。次回の起動から反映されます。</string>
+    <string name="s2_gfx_effect_shadows">影</string>
+    <string name="s2_gfx_effect_far_detail">遠景の詳細</string>
 </resources>

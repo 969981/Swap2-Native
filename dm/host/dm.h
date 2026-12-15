@@ -27,8 +27,11 @@ static inline int dm_host_thread_join(pthread_t thread, void **result) {
     return r;
 }
 
-// The message and its newline under one stream lock: written apart, another thread's line could land between them and two messages share a log line
-#define LOG(...) do { flockfile(stderr); fprintf(stderr, "[dm] " __VA_ARGS__); fputc('\n', stderr); funlockfile(stderr); } while (0)
+// The message and its newline in one fprintf call: fprintf holds the stream's lock for the whole call, so another thread's line cannot land between them. C evaluates
+// the arguments before the call, so none runs with stderr's lock held: an argument may run guest code that asks the host for a lock (svcGetInfo takes g_map_lock), and
+// while a thread held stderr's lock across it, a thread that held that lock and logged waited for stderr, each for the other (peanuts-native f1f665aa, MIT: about one
+// start in ten hung there). The format must be a string literal
+#define LOG(fmt, ...) ((void)fprintf(stderr, "[dm] " fmt "\n", ##__VA_ARGS__))
 #define die(...) do { LOG("FATAL " __VA_ARGS__); abort(); } while (0)
 #include "plat/plat.h"   // the services whose system interface differs between Apple and Android (time, thread slots, thread suspension, memory copies, ...)
 
