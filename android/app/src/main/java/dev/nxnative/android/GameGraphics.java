@@ -108,21 +108,28 @@ final class GameGraphics {
         Prefs.of(c).edit().putBoolean(key(EFFECT + name, id), on).commit();
         if (live) push(c, id);
     }
-    /** DM_VK_DISPATCH_OFF and DM_VK_DRAW_OFF from the effects turned off, each "" when none (so a live line clears what an earlier one set) */
+    /** DM_VK_DISPATCH_OFF, DM_VK_DRAW_OFF and DM_TEXT_PATCH from the effects turned off, each "" when none (so a live line clears what an earlier one set) */
     private static String[] effectsOff(Context c, String id, Profile prof) {
-        StringBuilder disp = new StringBuilder(), draw = new StringBuilder();
+        StringBuilder disp = new StringBuilder(), draw = new StringBuilder(), text = new StringBuilder();
         if (prof != null && !prof.effects.isEmpty()) for (String e : prof.effects.split("\\|")) {
             String[] f = e.split(":", 3);
             if (f.length < 3 || effect(c, id, f[0])) continue;
-            StringBuilder b = f[1].equals("draw") ? draw : disp;
+            StringBuilder b = f[1].equals("draw") ? draw : f[1].equals("text") ? text : disp;
             b.append(b.length() > 0 ? "," : "").append(f[2]);
         }
-        return new String[] {disp.toString(), draw.toString()};
+        return new String[] {disp.toString(), draw.toString(), text.toString()};
     }
     static void effectsEnv(Context c, String id, Profile prof, List<String> env) {
         String[] off = effectsOff(c, id, prof);
         if (!off[0].isEmpty()) env.add("DM_VK_DISPATCH_OFF=" + off[0]);
         if (!off[1].isEmpty()) env.add("DM_VK_DRAW_OFF=" + off[1]);
+        if (!off[2].isEmpty()) env.add("DM_TEXT_PATCH=" + off[2]);   // (the game's code, written when it loads: at the next start)
+    }
+    /** Whether an effect takes effect only at the next start: a text effect (the game's own setting, written into its code when it loads), in any profile that has it */
+    private static boolean effectAtStart(String id, String name) {
+        for (Profile p : id != null ? Arrays.asList(Profile.of(id)) : Profile.all())
+            if (p != null && !p.effects.isEmpty()) for (String e : p.effects.split("\\|")) if (e.startsWith(name + ":text:")) return true;
+        return false;
     }
     static void reset(Context c, String id) {
         SharedPreferences.Editor e = Prefs.of(c).edit();
@@ -145,6 +152,8 @@ final class GameGraphics {
         }
         texEnv(c, id, env);
         env.add("DM_VK_EVENT_GATE=" + (gateOn(c, id) ? 1 : 0));   // (env.txt and the game's own lines come later and win)
+        Profile pw = id == null ? null : Profile.of(id);   // the profile's event_wait row: off passes the game's GPU waits across queues (vka_worker.c qs_on; Mario Kart World)
+        if (pw != null && pw.eventWait.equals("off")) env.add("DM_VK_EVENT_WAIT=0");
         String ts = timing(c, id);
         if (ts != null && !ts.equals("profile")) env.add("DM_NVN_GPU_TS=" + ts);
         if (!memory(c, id).equals("placed")) env.add("DM_VK_ALIAS=prefer");
@@ -256,7 +265,7 @@ final class GameGraphics {
     }
 
     /** Scene: Mesh geometry, Grass and plants (a game whose profile has grass_mesh or plant_mesh rows; for the general settings, while any game has them) and the
-     *  effects that can be turned off (graphics_off rows: Ocarina of Time's Fog), every one live */
+     *  effects that can be turned off (graphics_off rows: Ocarina of Time's Fog, live; Donkey Kong Bananza's Shadows and Distant detail, at the next start) */
     static void sceneRows(Context c, String id, LinearLayout box, Runnable again, boolean live) {
         box.addView(new Ui.Setting(c, R.drawable.s2_ic_image, c.getString(R.string.s2_gfx_mesh), null)
                 .value(c.getString(R.string.s2_gfx_mesh_note))
@@ -287,7 +296,7 @@ final class GameGraphics {
         }
         for (String n : effectNames(id))
             box.addView(new Ui.Setting(c, R.drawable.s2_ic_image, effectLabel(c, n), null)
-                    .value(c.getString(R.string.s2_gfx_effect_note))
+                    .value(c.getString(effectAtStart(id, n) ? R.string.s2_gfx_effect_note_start : R.string.s2_gfx_effect_note))
                     .toggle(c, effect(c, id, n), (button, on) -> effect(c, id, n, on, live)).view);
     }
 

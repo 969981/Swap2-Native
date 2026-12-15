@@ -877,6 +877,9 @@
     <string name="s2_gfx_tex_softest">Softest</string>
     <string name="s2_gfx_effect_volume_fog">Fog</string>
     <string name="s2_gfx_effect_note">Off: the effect is not drawn, for more frames per second. Applies at once.</string>
+    <string name="s2_gfx_effect_note_start">Off: lighter version of the game\'s own setting, for more frames per second. Applies at the next start.</string>
+    <string name="s2_gfx_effect_shadows">Shadows</string>
+    <string name="s2_gfx_effect_far_detail">Distant detail</string>
     <string name="s2_up_fsr1" translatable="false">FSR 1</string>
     <string name="s2_up_sgsr2" translatable="false">SGSR 2</string>
     <string name="s2_up_fsr3" translatable="false">FSR 3.1</string>

@@ -859,4 +859,7 @@
     <string name="s2_gfx_tex_softest">最柔和</string>
     <string name="s2_gfx_effect_volume_fog">雾</string>
     <string name="s2_gfx_effect_note">关闭:不绘制此效果,以提高帧率。立即生效。</string>
+    <string name="s2_gfx_effect_note_start">关闭:减轻游戏自身的设置,以提高帧率。下次启动时生效。</string>
+    <string name="s2_gfx_effect_shadows">阴影</string>
+    <string name="s2_gfx_effect_far_detail">远景细节</string>
 </resources>

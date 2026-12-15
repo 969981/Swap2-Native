@@ -864,4 +864,7 @@
     <string name="s2_gfx_tex_softest">Am weichsten</string>
     <string name="s2_gfx_effect_volume_fog">Nebel</string>
     <string name="s2_gfx_effect_note">Aus: Der Effekt wird nicht gezeichnet, für mehr Bilder pro Sekunde. Wirkt sofort.</string>
+    <string name="s2_gfx_effect_note_start">Aus: leichtere Version der Einstellung des Spiels, für mehr Bilder pro Sekunde. Wirkt beim nächsten Start.</string>
+    <string name="s2_gfx_effect_shadows">Schatten</string>
+    <string name="s2_gfx_effect_far_detail">Detail in der Ferne</string>
 </resources>

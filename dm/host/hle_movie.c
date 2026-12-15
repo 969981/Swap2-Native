@@ -100,6 +100,7 @@ typedef struct {
     maac *aac;   // AMediaCodec (android/aac_android.c), opened at the first packet as on the Mac
 #endif
     uint64_t dec_n, dec_ns, dec_max;            // decode timing (on the host thread, per packet)
+    _Atomic uint64_t dec_last;                  // the last packet's decode time: dm_movie_picture's decode wait when no output was waiting in outq
     unsigned long ncall[24];
 } mdec_t;
 
@@ -124,18 +125,40 @@ static struct {
 // slot with its rate, from its pictures' times; the movie's rate is the fastest of the decoders that handed out a picture in the last MD_PLAYING_NS (a 30 fps movie gives one every
 // 33 ms). Stopping or destroying a decoder ends its part at once. A decoder whose times give no rate counts as its library's unknown_hz once it has handed out MD_RATE_AFTER
 // pictures: 30 for nn::movie (the rule before rates were read), none for nn::codec. Every MD_PACE_PICS pictures a decoder's line says how much of its stream it handed out in how
-// much time: a movie at the wrong speed shows there
+// much time: a movie at the wrong speed shows there.
+// A 50+ picture video lifts a lower target (30 or 40 fps, dm_movie_present) only once the cap starves it (upstream nxnative 69ce536fec, issue #4073): over the MD_RATE_PICS
+// window, leaving out its single longest wall gap so one hitch does not count, it plays below 0.75x real time, at most about one picture a present, while the decoder's own
+// wait stays under half the wall time. A time-paced video never lifts it: Mario Kart World's looping 640x360 in-race screen (VP9, 60 pictures a second, nn::codec) takes two
+// pictures a present at 30 fps and lifted the cap for whole races. Once lifted, a slot keeps it until its decoder stops; lowering a higher target stays immediate
 #define MD_PLAYING_NS 500000000ull
 #define MD_SLOTS 8
 #define MD_RATE_AFTER 3
 #define MD_PACE_PICS 600
 #define MD_RATE_PICS 8   // the rate is taken over the last 8 pictures: Ocarina of Time's times are whole milliseconds, 16 and 17 apart, 63 and 59 a picture alone
-typedef struct { const void *dec; const char *lib; uint64_t ns, base_ns; int64_t ts, base_ts, win[MD_RATE_PICS]; int hz, unknown_hz, logged_hz, nwin; uint32_t n, pace_n; } md_slot;
+typedef struct {
+    const void *dec; const char *lib;
+    uint64_t ns, base_ns, pres, win_ns[MD_RATE_PICS], win_pres[MD_RATE_PICS], win_dec[MD_RATE_PICS];   // wall time, present count and decode wait of each picture in the window
+    int64_t ts, base_ts, win[MD_RATE_PICS];
+    int hz, unknown_hz, logged_hz, nwin, starved;   // starved: a lower target lifts for this decoder (above)
+    uint32_t n, pace_n;
+} md_slot;
 static md_slot g_md_slots[MD_SLOTS];
 static pthread_mutex_t g_md_slots_mu = PTHREAD_MUTEX_INITIALIZER;
-static int md_slot_hz(const md_slot *s, uint64_t now) { return !s->dec || now - s->ns >= MD_PLAYING_NS ? 0 : s->hz ? s->hz : s->n >= MD_RATE_AFTER ? s->unknown_hz : 0; }
-void dm_movie_picture(const void *dec, const char *lib, int64_t ts_ns, int unknown_hz) {
-    uint64_t now = now_ns();
+static _Atomic uint64_t g_md_presents;
+static _Atomic int g_md_target;
+void dm_movie_present(uint64_t presents, int target) {
+    atomic_store_explicit(&g_md_presents, presents, memory_order_relaxed);
+    atomic_store_explicit(&g_md_target, target, memory_order_relaxed);
+}
+static int md_slot_hz(const md_slot *s, uint64_t now, int target) {
+    if (!s->dec || now - s->ns >= MD_PLAYING_NS) return 0;
+    int hz = s->hz ? s->hz : s->n >= MD_RATE_AFTER ? s->unknown_hz : 0;
+    if (target > 0 && target < 50 && hz >= 50 && !s->starved) return 0;
+    return hz;
+}
+void dm_movie_picture(const void *dec, const char *lib, int64_t ts_ns, int unknown_hz, uint64_t dec_ns) {
+    uint64_t now = now_ns(), pres = atomic_load_explicit(&g_md_presents, memory_order_relaxed);
+    int target = atomic_load_explicit(&g_md_target, memory_order_relaxed);
     pthread_mutex_lock(&g_md_slots_mu);
     md_slot *s = NULL, *spare = &g_md_slots[0];   // spare: a free slot, else one whose decoder handed out nothing for MD_PLAYING_NS, else the one idle longest
     for (int i = 0; i < MD_SLOTS && !s; i++) {
@@ -145,11 +168,33 @@ void dm_movie_picture(const void *dec, const char *lib, int64_t ts_ns, int unkno
     }
     if (!s) { s = spare; *s = (md_slot){ .dec = dec, .lib = lib, .unknown_hz = unknown_hz }; }
     int64_t dt = s->n ? ts_ns - s->ts : 0;
-    if (dt > 4000000 && dt < 200000000) {   // 250 to 5 pictures a second; a seek, a loop or a pause starts the window again and leaves the rate as it was
-        if (!s->nwin) s->win[s->nwin++] = s->ts;
-        if (s->nwin == MD_RATE_PICS) memmove(s->win, s->win + 1, sizeof s->win[0] * --s->nwin);
-        s->win[s->nwin++] = ts_ns;
+    if (dt > 4000000 && dt < 200000000 && now >= s->ns && now - s->ns < MD_PLAYING_NS) {   // 250 to 5 pictures a second; a seek, a loop or a pause starts the window again and leaves the rate as it was
+        if (!s->nwin) { s->win[0] = s->ts; s->win_ns[0] = s->ns; s->win_pres[0] = s->pres; s->win_dec[0] = 0; s->nwin = 1; }
+        if (s->nwin == MD_RATE_PICS) {
+            int keep = --s->nwin;
+            memmove(s->win, s->win + 1, sizeof s->win[0] * keep); memmove(s->win_ns, s->win_ns + 1, sizeof s->win_ns[0] * keep);
+            memmove(s->win_pres, s->win_pres + 1, sizeof s->win_pres[0] * keep); memmove(s->win_dec, s->win_dec + 1, sizeof s->win_dec[0] * keep);
+        }
+        s->win[s->nwin] = ts_ns; s->win_ns[s->nwin] = now; s->win_pres[s->nwin] = pres; s->win_dec[s->nwin] = dec_ns; s->nwin++;
         int64_t span = ts_ns - s->win[0], gaps = s->nwin - 1; s->hz = (int)((gaps * 1000000000 + span / 2) / span);
+        if (s->nwin == MD_RATE_PICS && target > 0 && target < 50 && s->hz >= 50 && !s->starved) {   // starved by the cap? (above)
+            int max_k = 1; uint64_t max_dt = s->win_ns[1] >= s->win_ns[0] ? s->win_ns[1] - s->win_ns[0] : 0;
+            for (int k = 2; k < s->nwin; k++) { uint64_t w = s->win_ns[k] >= s->win_ns[k - 1] ? s->win_ns[k] - s->win_ns[k - 1] : 0; if (w > max_dt) { max_dt = w; max_k = k; } }
+            int64_t rem_ts = 0; uint64_t rem_ns = 0, rem_pres = 0, rem_dec = 0;
+            for (int k = 1; k < s->nwin; k++) {
+                if (k == max_k) continue;
+                rem_ts += s->win[k] - s->win[k - 1];
+                if (s->win_ns[k] >= s->win_ns[k - 1]) rem_ns += s->win_ns[k] - s->win_ns[k - 1];
+                if (s->win_pres[k] >= s->win_pres[k - 1]) rem_pres += s->win_pres[k] - s->win_pres[k - 1];
+                rem_dec += s->win_dec[k];
+            }
+            int rem_gaps = s->nwin - 2;
+            if (rem_ns > 0 && rem_pres > 0 && rem_gaps <= (int)rem_pres + 1 && rem_ts * 4 < (int64_t)rem_ns * 3 && rem_dec * 2 < rem_ns) {
+                s->starved = 1;
+                LOG("[movie] %s decoder %p: %d pictures a second playing at %.2fx (%d pictures in %llu presents): lifting the %d fps cap",
+                    lib, dec, s->hz, (double)rem_ts / (double)rem_ns, rem_gaps, (unsigned long long)rem_pres, target);
+            }
+        }
     } else s->nwin = 0;
     if (!s->n || dt < 0 || dt > 1000000000) { s->base_ts = ts_ns; s->base_ns = now; s->pace_n = 0; }   // the pace line counts from here
     else if (++s->pace_n >= MD_PACE_PICS) {
@@ -157,7 +202,7 @@ void dm_movie_picture(const void *dec, const char *lib, int64_t ts_ns, int unkno
         s->base_ts = ts_ns; s->base_ns = now; s->pace_n = 0;
     }
     if (s->nwin == MD_RATE_PICS && abs(s->hz - s->logged_hz) > 1) { LOG("[movie] %s decoder %p: %d pictures a second", lib, dec, s->hz); s->logged_hz = s->hz; }
-    s->ts = ts_ns; s->ns = now; s->n++;
+    s->ts = ts_ns; s->ns = now; s->pres = pres; s->n++;
     pthread_mutex_unlock(&g_md_slots_mu);
 }
 void dm_movie_stopped(const void *dec) {
@@ -166,9 +211,9 @@ void dm_movie_stopped(const void *dec) {
     pthread_mutex_unlock(&g_md_slots_mu);
 }
 int dm_movie_hz(void) {
-    uint64_t now = now_ns(); int hz = 0;
+    uint64_t now = now_ns(); int target = atomic_load_explicit(&g_md_target, memory_order_relaxed), hz = 0;
     pthread_mutex_lock(&g_md_slots_mu);
-    for (int i = 0; i < MD_SLOTS; i++) { int h = md_slot_hz(&g_md_slots[i], now); if (h > hz) hz = h; }
+    for (int i = 0; i < MD_SLOTS; i++) { int h = md_slot_hz(&g_md_slots[i], now, target); if (h > hz) hz = h; }
     pthread_mutex_unlock(&g_md_slots_mu);
     return hz;
 }
@@ -515,6 +560,7 @@ static void *md_worker(void *arg) {
             d->jgot = d->type == MD_TYPE_AVC ? md_avc(d, d->jp, d->jn, d->jslot, job == MDJ_TAKE) : d->type == MD_TYPE_VORBIS ? md_vorbis(d, d->jp, d->jn, d->jslot) :
                       d->type == MD_TYPE_AAC ? md_aac(d, d->jp, d->jn, d->jslot) : md_vpx(d, d->jp, d->jn, d->jslot);
             uint64_t dt = now_ns() - t0; d->dec_n++; d->dec_ns += dt; if (dt > d->dec_max) d->dec_max = dt;
+            atomic_store_explicit(&d->dec_last, dt, memory_order_relaxed);
         }
         else md_close(d);
         dm_host_mutex_lock(&d->wmu);
@@ -800,7 +846,7 @@ HLE_FORCE("_ZN5movie7Decoder24AcquireOutputBufferIndexEPiPlPjS1_", "movie decode
     }
     pthread_mutex_unlock(&d->mu);
     if (!r && !MD_AUDIO(d)) {
-        dm_movie_picture(d, "nn::movie", *pts * 1000, 30);   // its times are in µs
+        dm_movie_picture(d, "nn::movie", *pts * 1000, 30, *left ? 0 : atomic_load_explicit(&d->dec_last, memory_order_relaxed));   // its times are in µs; no output left: it waited for its decode
         // Signals of an auto-cleared event coalesce: md_pump's drain can queue several outputs before the client wakes, and a client that takes one output per event
         // (Super Mario Sunshine's Hagi, upstream nxnative 34fa4691: a freeze at a movie, music going on) waits for good once no decode is left to signal. Re-arm it
         // while outputs are left, from the deferred thread (after mu: Stop takes the deferred queue's lock before mu)

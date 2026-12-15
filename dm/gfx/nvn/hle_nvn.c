@@ -2248,6 +2248,7 @@ __attribute__((weak)) int dm_fps_lock_engine(void) { return g_engine_stub; }   /
 __attribute__((weak)) void dm_ue_cvar_tick(void) {}   // hle_uecvar.c: Unreal's texture streaming pool (profile ue_texture_pool)
 __attribute__((weak)) int dm_movie_playing(void) { return 0; }   // hle_movie.c: a movie's pictures are being handed out; graphics unit tests have no movie decoder
 __attribute__((weak)) int dm_movie_hz(void) { return 0; }   // hle_movie.c: the picture rate of the movie playing, 0 when none; graphics unit tests have no movie decoder
+__attribute__((weak)) void dm_movie_present(uint64_t presents, int target) { (void)presents; (void)target; }   // hle_movie.c: a lower target is lifted by a movie only when it starves it
 // Thermal cap (iOS and Android): while the device is thermally serious or worse (dm_thermal_now >= 2: NSProcessInfo thermalState on iOS, AThermal's status and headroom on Android, vka_perf.c) the frame step holds 30 fps, and it goes back to the cap after the device
 // has been fair or better for THERMAL_CALM_NS, so it does not flap. At "serious" iOS caps the GPU clock to about a third: Breath of the Wild's vistas (about 3,000 G-buffer draws)
 // then took 17-26 ms a frame and dropped a frame in most windows; a steady 30 instead also lets the device cool. DM_THERMAL_CAP=0 turns it off; the Mac reports no thermal state
@@ -2520,6 +2521,8 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (o->presents == 1 || o->presents == 60 || o->presents == 300) pc_log(o->presents);
     shp_report(o->presents);   // (DM_MEM_FILEBACK; the per-pool lines stop at 8, then every 64th)
     dm_fps_lock_tick(); dm_ue_cvar_tick();
+    static uint64_t g_movie_presents; ++g_movie_presents;
+    if (dm_fps_state) { uint32_t tb = __atomic_load_n((uint32_t *)dm_fps_state, __ATOMIC_RELAXED); float tf; memcpy(&tf, &tb, sizeof tf); dm_movie_present(g_movie_presents, tf > 0 ? (int)(tf + 0.5f) : 0); }   // (the configured target: hle_movie.c dm_movie_present)
     int movie = dm_movie_hz();
     if (dm_fps_state) __atomic_store_n((uint32_t *)(dm_fps_state + 4), (uint32_t)(movie != 0), __ATOMIC_RELAXED);   // the stubs' copy of the movie state (hle.h)
     int c = fps_step_cap();

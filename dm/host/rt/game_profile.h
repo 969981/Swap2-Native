@@ -11,11 +11,14 @@
 #define DM_GAME_RT_MAXWFN 16
 #define DM_GAME_RT_MAXRLV 16
 #define DM_GAME_RT_MAXRLV_LISTS 12
+#define DM_GAME_RT_MAXTPT 64
 
 struct dm_game_ver { const char *build, *ver; };
 struct dm_game_wfn { const char *build; uint64_t wfn, hfn; unsigned w, h; };
 // res_levels (loader.c levels_apply): the dynamic resolution's size table (<n> levels) and its byte lists of levels (offset, length), per main build
 struct dm_game_rlv { const char *build; uint64_t table; unsigned n, nl; struct { uint64_t off; unsigned len; } l[DM_GAME_RT_MAXRLV_LISTS]; };
+// text_patch (loader.c text_patch_apply): a word of a module that DM_TEXT_PATCH=<name> rewrites, where it holds <word>
+struct dm_game_tpt { const char *name, *module, *build; uint64_t off; uint32_t word, to; };
 
 struct dm_game_rt {
     const char *id, *name, *romfs_marker, *args, *env, *fastboot_env, *ue_fps_cvar;
@@ -33,6 +36,7 @@ struct dm_game_rt {
     struct dm_game_ver vers[DM_GAME_RT_MAXVER]; int nvers;
     struct dm_game_wfn wfn[DM_GAME_RT_MAXWFN]; int nwfn;
     struct dm_game_rlv rlv[DM_GAME_RT_MAXRLV]; int nrlv;
+    struct dm_game_tpt tpt[DM_GAME_RT_MAXTPT]; int ntpt;   // TEXT_PATCH rows: optional (a pack from an earlier packer, or a profile without them, has none)
 };
 extern struct dm_game_rt dm_game;
 
@@ -84,3 +88,4 @@ int dm_game_load(const char *path);
 #define DM_GAME_TEX_SOFT (dm_game.tex_soft)
 #define DM_GAME_NWINDOW_FN (dm_game.nwfn)
 #define DM_GAME_NRES_LEVELS (dm_game.nrlv)
+#define DM_GAME_NTEXT_PATCH (dm_game.ntpt)
