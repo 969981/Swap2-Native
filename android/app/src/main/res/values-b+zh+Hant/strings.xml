@@ -749,6 +749,12 @@
     <string name="s2_gfx_scaling_note">將畫面縮放至螢幕尺寸，並取代支援的神經網路放大器。「原生」會保留遊戲的神經網路。</string>
     <string name="s2_gfx_sharp">銳利度</string>
     <string name="s2_gfx_sharp_note">放大後畫面的銳化程度。</string>
+    <string name="s2_gfx_filter">縮放濾鏡</string>
+    <string name="s2_gfx_filter_auto">自動（使用超解析度時為 FSR 1，否則為雙線性）</string>
+    <string name="s2_gfx_bicubic">雙三次（更銳利）</string>
+    <string name="s2_gfx_filter_fsr1">AMD FSR 1（最銳利）</string>
+    <string name="s2_gfx_filter_note">當遊戲解析度小於螢幕時，最終畫面（場景與 HUD）的放大方式。雙三次與 AMD FSR 1 更銳利，但佔用更多 GPU 時間。立即生效。</string>
+    <string name="s2_gfx_filter_full">未使用：遊戲解析度已填滿此螢幕。選擇會被保留。</string>
     <string name="s2_gfx_async">背景管線</string>
     <string name="s2_gfx_async_note">下次啟動時套用。在背景編譯，必要時會等待以保留效果。</string>
     <string name="s2_gfx_timing">GPU 計時</string>

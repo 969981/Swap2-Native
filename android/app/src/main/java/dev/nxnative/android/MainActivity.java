@@ -369,6 +369,11 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(dp(48), dp(small ? 40 : 48));
         rp.leftMargin = dp(4);
         head.addView(refreshButton, rp);
+        // Discord (the project's server) at the header's right end: the word beside the logo where the row has room, the logo alone on a narrow window
+        View discord = Discord.button(this, small, width >= 480);
+        LinearLayout.LayoutParams dcl = (LinearLayout.LayoutParams) discord.getLayoutParams();
+        dcl.leftMargin = dp(6);
+        head.addView(discord, dcl);
         content.addView(head);
         if (small) {   // the 40 dp header: Refresh's target reaches 8 dp further down, over the identity block's empty right end (no other target there): 48 x 48
             head.addOnLayoutChangeListener((hv, l, t, r, b, ol, ot, or, ob) -> {
@@ -599,7 +604,14 @@ public final class MainActivity extends Activity {
         cats.add(new SettingsFrame.Category("drivers", R.drawable.s2_ic_chip, getString(R.string.s2_gpu_drivers), getString(R.string.s2_drivers_intro), this::paneDrivers));
         cats.add(new SettingsFrame.Category("storage", R.drawable.s2_ic_folder, getString(R.string.s2_storage), getString(R.string.s2_storage_intro), p -> StorageUi.pane(this, p)));   // (StorageUi.java)
         cats.add(new SettingsFrame.Category("about", R.drawable.s2_ic_info, getString(R.string.s2_about), getString(R.string.s2_about_intro), this::paneAbout));
-        View top = Ui.header(this, Ui.back(this, LauncherEffects.Cue.PANEL_CLOSE, v -> page(false)), getString(R.string.s2_settings), Ui.badge(this, 32));
+        // The header's right end: Discord (as on Home's header), then the mark
+        LinearLayout ends = Ui.row(this);
+        View discord = Discord.button(this, false, getResources().getConfiguration().screenWidthDp >= 480);
+        ends.addView(discord);
+        View mark = Ui.badge(this, 32);
+        ((LinearLayout.LayoutParams) mark.getLayoutParams()).leftMargin = dp(14);
+        ends.addView(mark);
+        View top = Ui.header(this, Ui.back(this, LauncherEffects.Cue.PANEL_CLOSE, v -> page(false)), getString(R.string.s2_settings), ends);
         android.widget.ScrollView s = SettingsFrame.build(this, frame, top, cats, settingsCat, chosen, toList, compact() ? null : dock(true));
         refreshSettings();
         return s;

@@ -749,6 +749,12 @@
     <string name="s2_gfx_scaling_note">화면에 맞게 영상을 확대하고 지원되는 신경망 업스케일러를 대체합니다. 네이티브는 게임의 신경망을 유지합니다.</string>
     <string name="s2_gfx_sharp">선명도</string>
     <string name="s2_gfx_sharp_note">업스케일러가 확대한 화면을 얼마나 선명하게 할지 정합니다.</string>
+    <string name="s2_gfx_filter">스케일링 필터</string>
+    <string name="s2_gfx_filter_auto">자동 (업스케일러 사용 시 FSR 1, 아니면 바이리니어)</string>
+    <string name="s2_gfx_bicubic">바이큐빅 (더 선명함)</string>
+    <string name="s2_gfx_filter_fsr1">AMD FSR 1 (가장 선명함)</string>
+    <string name="s2_gfx_filter_note">게임 해상도가 화면보다 작을 때 완성된 화면(장면과 HUD)을 확대하는 방식입니다. 바이큐빅과 AMD FSR 1은 더 선명하지만 GPU 시간이 더 듭니다. 바로 적용됩니다.</string>
+    <string name="s2_gfx_filter_full">사용 안 함: 게임 해상도가 이미 이 화면을 채웁니다. 선택은 유지됩니다.</string>
     <string name="s2_gfx_async">백그라운드 파이프라인</string>
     <string name="s2_gfx_async_note">다음 시작 시 적용됩니다. 백그라운드에서 컴파일하며, 효과를 유지하기 위해 필요할 때는 기다립니다.</string>
     <string name="s2_gfx_timing">GPU 타이밍</string>
