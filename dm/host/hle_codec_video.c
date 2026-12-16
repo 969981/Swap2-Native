@@ -51,6 +51,7 @@ typedef struct {
     int eos_pending, eos_drain;   // eos_drain: the platform decoder still holds pictures of a stream that has ended (the host's queue was full)
     struct { int on; uint32_t run; uint64_t wall0, last_acq; int64_t pts0; } clk;   // the movie clock: picture time pts0 + (now - wall0) is due now
     struct { uint64_t t0, dec, acq, shown, drop; int64_t pts0, pts; int any; } st;   // the rate line's counts since t0, the times of the first and last picture shown
+    uint64_t dec_ns;         // the last packet's decode time (cv_dec_submit): dm_movie_picture's decode wait for a picture that waited for it (hle_movie.c)
 } cv_dec;
 
 static cv_dec *g_cv[16];
@@ -128,7 +129,7 @@ static void cv_rate_log(cv_dec *d, uint64_t now) {   // the movie's rate line (E
 // The event says a packet can come: it rises when one was taken (took) or room came back, not at every release. Mario Tennis Fever's player counts each signal as one packet
 // it may send and ignores a refusal (nro0+0xd16130): raised at every release, its count grew past what the queue holds and the packets it sent then were lost (ported from
 // Banana Native's hle_codec_video.c, eden/v0.3.42)
-static void drain(cv_dec *d, int took) {
+static void drain(cv_dec *d, int took) {   // took: called right after a packet was decoded (its pictures waited for that decode)
     uint64_t now = now_ns();
     if (d->eos_drain) cv_take_mc(d, true);
     while (d->pcount && (d->nheld || d->eos_pending) && !(cv_clk_enabled() && d->buf[d->pend[d->phead]].queued)) {
@@ -144,7 +145,7 @@ static void drain(cv_dec *d, int took) {
             cv_clk_shown(d, p.ts, now);
             if (d->eos_drain) cv_take_mc(d, true);
             if (!d->pictures++) LOG("[codec] %s decoder %u: first picture %ux%u into buffer %u", k_cv_name[d->codec], d->id, b->w, b->h, i);
-            dm_movie_picture(d, "nn::codec", p.ts, 0);   // the frame step follows its rate (hle_movie.c dm_movie_hz; Banana Native #612); its times are in ns
+            dm_movie_picture(d, "nn::codec", p.ts, 0, took ? d->dec_ns : 0);   // the frame step follows its rate (hle_movie.c dm_movie_hz; Banana Native #612); its times are in ns
         } else { b->w = b->h = 0; b->ts = 0; b->eos = 1; d->eos_pending = 0; }
         if (b->eos) LOG("[codec] %s decoder %u: end of stream after %llu pictures", k_cv_name[d->codec], d->id, (unsigned long long)d->pictures);
         b->filled = 1; b->filled_gen = b->gen;
@@ -332,7 +333,7 @@ static Result cv_dec_submit(uint64_t *out, void *t, const void *data, uint64_t s
     pthread_mutex_lock(&d->mu);
     if (d->nheld >= CV_HOLD) cv_clk_skip(d, now_ns());   // pictures the clock has overtaken make room: the decoder catches up while the game draws slower than the movie
     if (d->nheld >= CV_HOLD) { if (d->event) { hle_clear_system_event(d->event); d->ev_low = 1; } pthread_mutex_unlock(&d->mu); return CV_BUSY; }
-    int got = 0;
+    int got = 0; uint64_t t0 = now_ns();
     if (CV_MC(d) && d->avc) {   // the platform decoder reorders: pictures leave in presentation order, all of them at the end of the stream
         if (size && mavc_decode(d->avc, data, (int)size, ts / 1000) < 0) { static int n; if (n++ < 4) LOG("[RED] nn::codec %s: the host decoder could not decode a packet", k_cv_name[d->codec]); }
         got = cv_take_mc(d, eos);
@@ -342,6 +343,7 @@ static Result cv_dec_submit(uint64_t *out, void *t, const void *data, uint64_t s
         while ((im = vpx_codec_get_frame(&d->vpx, &it))) { vpx_image_t *c = img_copy(im); if (c) got += cv_hold(d, c, NULL, ts); }
     }
     if (eos && !(CV_MC(d) && d->avc)) { if (got) d->held[d->nheld - 1].eos = 1; else d->eos_pending = 1; }
+    if (size) d->dec_ns = now_ns() - t0;
     *out = ++d->submits;
     drain(d, 1);
     pthread_mutex_unlock(&d->mu);

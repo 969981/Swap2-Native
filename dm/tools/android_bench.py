@@ -47,6 +47,14 @@ def mem_available(a):
     return int(m.group(1)) // 1024 if m else None
 
 
+def proc_age(a):
+    """Seconds since the game process started, read on the phone: the clock of the host's per-frame @t_s (g_t0_ns is the process's start, main.c proc_start_mono_ns)"""
+    out = sh(a, f'pid=$(pidof {a.package}:game) && cat /proc/uptime /proc/$pid/stat', check=False).split('\n', 1)
+    if len(out) < 2 or ')' not in out[1]: return None
+    try: return float(out[0].split()[0]) - int(out[1].rsplit(')', 1)[1].split()[19]) / 100   # starttime, field 22, in clock ticks (USER_HZ 100)
+    except (ValueError, IndexError): return None
+
+
 def frames(tsv, t0, t1):
     rows = {}
     for ln in tsv.splitlines():
@@ -114,6 +122,7 @@ def run_one(a, label, env, n, out):
         d = t_start + s - time.time()
         if d > 0: time.sleep(d)
     at(a.start); t0, m0 = thermal(a), mem_available(a)
+    age = proc_age(a); ts_intent = None if age is None else round(age - (time.time() - t_start), 2)   # @t_s at the intent: the window is [this + start, + secs]
     for off, line in sorted(a.ctl):   # live control lines (DM_CTL: <app files>/ctl.txt), seconds after the window's start
         at(a.start + off); sh(a, f"echo '{line}' >> {files}/ctl.txt", check=False)
     at(a.start + a.secs); t1, m1 = thermal(a), mem_available(a)
@@ -129,21 +138,23 @@ def run_one(a, label, env, n, out):
     logp = sh(a, f'ls -t {files}/logs/{a.title}-*.log | head -1').strip()
     log = adb(a, 'exec-out', f'cat {logp}')
     (rd / 'frames.tsv').write_text(tsv, encoding='utf-8'); (rd / 'log.txt').write_text(log, encoding='utf-8'); (rd / 'end.png').write_bytes(shot)
+    (rd / 'window.json').write_text(json.dumps({'ts_at_intent': ts_intent}), encoding='utf-8')
     sh(a, f'rm -f {files}/env.txt {temp}/vk_backing-*.txt {tsv_dev}')
-    s = digest(a, tsv, log)
+    s = digest(a, tsv, log, ts_intent)
     s.update(alive=alive, temp_start=t0, temp_end=t1, mem_avail_start_mb=m0, mem_avail_end_mb=m1)
     return s
 
 
-FIRST_FRAME_S = 4   # the game's first frame, seconds after the intent (the POCO F7 Ultra: 3 to 5)
+FIRST_FRAME_S = 4   # older runs without window.json: the game's first frame, seconds after the intent (Ocarina of Time on the POCO F7 Ultra: 3 to 5; Mario Kart World's is about 15)
 
 
-def digest(a, tsv, log):
-    """The window's summary: the TSV's @t_s has a base of its own (not the host's start), so the window counts from the first frame's @t_s"""
+def digest(a, tsv, log, ts_intent=None):
+    """The window's summary. @t_s counts from the game process's start; ts_intent (window.json) is its value at the intent, read from the process's age on the phone.
+    Without it (runs before 2026-12-15) the window counts from the first frame's @t_s less FIRST_FRAME_S, which is right only for a game whose first frame comes that soon"""
     ts = [float(c[2]) for c in (ln.split('\t') for ln in tsv.splitlines()) if len(c) == 3 and c[1] == '@t_s']
     s: dict = {'frames': 0}
     if ts:
-        base = min(ts) - FIRST_FRAME_S
+        base = ts_intent if ts_intent is not None else min(ts) - FIRST_FRAME_S
         sel = frames(tsv, base + a.start, base + a.start + a.secs)
         if sel: s = summary(sel, a.secs)
     last, reds = log_digest(log)
@@ -183,7 +194,8 @@ def main():
         for label, rs in res.items():
             for i, r in enumerate(rs, 1):
                 rd = out / f'{label}-{i}'
-                d = digest(a, (rd / 'frames.tsv').read_text(encoding='utf-8'), (rd / 'log.txt').read_text(encoding='utf-8'))
+                w = rd / 'window.json'; ti = json.loads(w.read_text())['ts_at_intent'] if w.exists() else None
+                d = digest(a, (rd / 'frames.tsv').read_text(encoding='utf-8'), (rd / 'log.txt').read_text(encoding='utf-8'), ti)
                 for k in ('alive', 'temp_start', 'temp_end', 'mem_avail_start_mb', 'mem_avail_end_mb'): d[k] = r.get(k)
                 rs[i - 1] = d
         write_results(a, vars_, res, out); return

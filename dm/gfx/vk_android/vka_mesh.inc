@@ -679,6 +679,7 @@ static int mesh_compute(vka_dstate *d, vka_shader *s, int stage) {
         g_pd[1].n = 0; if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE, NULL)) return 0;
     }
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, pk ? pk : p);
+    ind_note_host(2, (const uint8_t *)g_mesh_info.ptr + (pk ? 4u * VKA_MESH_PACK_INFO_DISPATCH : 0), s->key);
     vk.vkCmdDispatchIndirect(g_cb, g_mesh_info.buf, g_mesh_info.off + (pk ? 4u * VKA_MESH_PACK_INFO_DISPATCH : 0)); g_mesh_cs++; if (pk) g_mesh_packed++;
     if (chk >= 0) {
         vka_barrier(g_cb);

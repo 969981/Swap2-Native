@@ -108,6 +108,8 @@ def header(g):
     if fh not in ('on', 'off'): sys.exit(f'{g.id}: fps_hold must be on or off: {fh}')
     eg = g.get('event_gate', 'off')   # Android: a GPU wait for an event the CPU sets is a gate held by the host (vka_worker.c, vka_dev.c "Held submissions"); the launcher passes it as DM_VK_EVENT_GATE: on / off
     if eg not in ('on', 'off'): sys.exit(f'{g.id}: event_gate must be on or off: {eg}')
+    ew = g.get('event_wait', 'on')   # Android: the game's GPU event and sync waits across NVN queues honoured by the Vulkan replay (vka_worker.c qs_on); the launcher passes off as DM_VK_EVENT_WAIT=0: on / off
+    if ew not in ('on', 'off'): sys.exit(f'{g.id}: event_wait must be on or off: {ew}')
     ip = g.get('img_park', '0')   # Android: frames a GPU-written image whose last texture object was finalized waits for another over the same storage (vka_tex.c, DM_VK_IMG_PARK); 0 = not set
     if not ip.isdigit() or int(ip) > 600: sys.exit(f'{g.id}: img_park must be 0 (not set) to 600 frames: {ip}')
     isu = g.get('img_supersede', 'off')   # Android: GPU-written images over whose storage a texture of another size was made may be evicted (vka_tex.c, DM_VK_IMG_SUPERSEDE): on / off
@@ -208,6 +210,25 @@ def header(g):
             ls += [('0', 0)] * (12 - len(ls))
             rlv.append('{' + q(r[0]) + f', {r[1]}, {n}, {len(r) - 3}, ' + '{' + ', '.join(f'{{{o}, {ln}}}' for o, ln in ls) + '}}')
         if g.get('graphics_scale', ''): sys.exit(f'{g.id}: graphics_scale and res_levels are two levers for one setting: keep one')
+    # Word patches a host switch picks (loader.c text_patch_apply): <name> <module> <module build ID> <offset> <the word there> <the word to write | b:<offset>>, rows add
+    # up and a name may have several. DM_TEXT_PATCH=<name>[,<name>...] (the Android launcher's choices, or env.txt) writes the rows of those names when the module loads, each
+    # only where the word is the one the row names, so a fixed offset never acts on another build or on a word the rewriter changed. b:<offset> is a branch to that offset of
+    # the same module. For a game's own option with one word to change (Donkey Kong Bananza's terrain and model detail, after Ounce2NX)
+    tpt = []
+    names = {w for r in g.values('modules') for c in r for w in c.split()}   # (the module names, read as rows: not a switch with a default)
+    for r in g.values('text_patch'):
+        if len(r) != 6 or not re.fullmatch(r'[a-z0-9_]{1,31}', r[0]) or r[1] not in names or not re.fullmatch(r'[0-9a-f]{32}', r[2]) \
+                or not re.fullmatch(r'0x[0-9a-fA-F]+', r[3]) or not re.fullmatch(r'0x[0-9a-fA-F]{8}', r[4]) or not re.fullmatch(r'(b:)?0x[0-9a-fA-F]+', r[5]):
+            sys.exit(f'{g.id}: text_patch takes <name> <module> <module build ID (32 hex)> <offset> <word (0x + 8 hex)> <new word | b:<offset>>: {r}')
+        off = int(r[3], 16)
+        if off % 4: sys.exit(f'{g.id}: text_patch: the offset must be a multiple of 4: {r[3]}')
+        if r[5].startswith('b:'):
+            d = int(r[5][2:], 16) - off
+            if d % 4 or not -(1 << 27) <= d < (1 << 27): sys.exit(f'{g.id}: text_patch: a branch from {r[3]} cannot reach {r[5][2:]}')
+            word = 0x14000000 | ((d >> 2) & 0x3FFFFFF)
+        else: word = int(r[5], 16)
+        if word > 0xFFFFFFFF: sys.exit(f'{g.id}: text_patch: the new word is more than 32 bits: {r[5]}')
+        tpt.append('{' + f'{q(r[0])}, {q(r[1])}, {q(r[2])}, {off:#x}, {int(r[4], 16):#010x}, {word:#010x}' + '}')
     api = g.get('device_api', '55.15')   # the NVN API major.minor version nvnDeviceGetInteger reports (hle_nvn.c)
     if not re.fullmatch(r'\d+\.\d+', api): sys.exit(f'{g.id}: device_api must be major.minor: {api}')
     src = f'dm/games/{g.id}' if g.dir.parent == HERE else str(g.dir)
@@ -261,13 +282,14 @@ def header(g):
          f'#define DM_GAME_LOW_RAM_PLACE_PART_MB {int(lpp)}', f'#define DM_GAME_LOW_RAM_IMG_CACHE_MAX_MB {int(lic)}',
          '#define DM_GAME_WINDOW_FN {' + (', '.join(wfn) or '{"", 0, 0, 0, 0}') + '}', f'#define DM_GAME_NWINDOW_FN {len(wfn)}',
          '#define DM_GAME_RES_LEVELS {' + (', '.join(rlv) or '{"", 0, 0, 0, {{0, 0}}}') + '}', f'#define DM_GAME_NRES_LEVELS {len(rlv)}',
+         '#define DM_GAME_TEXT_PATCH {' + (', '.join(tpt) or '{"", "", "", 0, 0, 0}') + '}', f'#define DM_GAME_NTEXT_PATCH {len(tpt)}',
          *([f'#define DM_GAME_NVN_API_MAJOR {api.split(".")[0]}', f'#define DM_GAME_NVN_API_MINOR {api.split(".")[1]}'] if g.get('device_api', '') else []),   # without the key: by the SDK version (hle_nvn.c nvn_api)
          '']
     return '\n'.join(L)
 
 
 
-RUNTIME_LISTS = {'MODULES': 'MODULE', 'DISPLAY_VERSIONS': 'DISPLAY_VERSION', 'WINDOW_FN': 'WINDOW_FN', 'RES_LEVELS': 'RES_LEVELS'}
+RUNTIME_LISTS = {'MODULES': 'MODULE', 'DISPLAY_VERSIONS': 'DISPLAY_VERSION', 'WINDOW_FN': 'WINDOW_FN', 'RES_LEVELS': 'RES_LEVELS', 'TEXT_PATCH': 'TEXT_PATCH'}
 # Constants the one host for every game does not read yet (dm/host/rt/game_rt.c stops at a row it does not know): tex_copy_staging's (hle_nvn.c keeps it to the hosts built
 # for one game until rt/game_profile.h reads it and the Vulkan replay copies a staged upload's bytes, DM_COPY_SNAPSHOT)
 RUNTIME_NOT_READ = ('TEX_COPY_STAGING_BUILD', 'TEX_COPY_STAGING_PC')
@@ -280,7 +302,8 @@ def runtime(g):
     """The same constants as header(g), as the host reads them at start instead of compiling them in (Swap2-Native: one host for every game, dm/host/game_rt.c):
     one row per constant, <name without DM_GAME_> TAB <value> (strings as they are, numbers in decimal), and one row per item of a list (MODULE <name>,
     DISPLAY_VERSION <main build> <version>, WINDOW_FN <main build> <width fn> <height fn> <w> <h>,
-    RES_LEVELS <main build> <size table> <levels> <list>:<length>...). The derived counts (NMOD, NWINDOW_FN, NRES_LEVELS) are not written.
+    RES_LEVELS <main build> <size table> <levels> <list>:<length>..., TEXT_PATCH <name> <module> <build> <offset> <word> <new word>, only when the profile has
+    text_patch rows). The derived counts (NMOD, NWINDOW_FN, NRES_LEVELS, NTEXT_PATCH) are not written.
     pack_android.py writes it into the pack as game_profile.tsv"""
     unq = lambda s: re.sub(r'\\(.)', r'\1', s)
     out = [f'# Generated by dm/games/game.py runtime from the profile {g.id}; read by the host at start (dm/host/game_rt.c)', 'FORMAT\t1']
@@ -288,7 +311,7 @@ def runtime(g):
         m = re.fullmatch(r'#define DM_GAME_([A-Z0-9_]+) (.*)', line)
         if not m: continue
         name, v = m[1], m[2]
-        if name in ('NMOD', 'NWINDOW_FN', 'NRES_LEVELS'): continue
+        if name in ('NMOD', 'NWINDOW_FN', 'NRES_LEVELS', 'NTEXT_PATCH'): continue
         if name in RUNTIME_NOT_READ: continue
         if name in RUNTIME_UNSET_OMITTED and v == '0': continue
         if name in RUNTIME_LISTS:
@@ -299,6 +322,9 @@ def runtime(g):
                 for b, t, n, nl, ls in re.findall(r'\{"([0-9a-f]{32})", (0x[0-9a-fA-F]+), (\d+), (\d+), \{((?:\{[0-9a-fA-Fx]+, \d+\}(?:, )?)+)\}\}', v):
                     lists = re.findall(r'\{([0-9a-fA-Fx]+), (\d+)\}', ls)[:int(nl)]
                     rows.append([b, str(int(t, 0)), n, *(f'{int(o, 0)}:{ln}' for o, ln in lists)])
+            elif name == 'TEXT_PATCH':   # {"name", "module", "build", off, word, new}: numbers in decimal; none when the profile has no rows (the empty placeholder)
+                rows = [[n, mo, b, str(int(o, 0)), str(int(w, 0)), str(int(x, 0))] for n, mo, b, o, w, x in
+                        re.findall(r'\{"([a-z0-9_]+)", "([^"]+)", "([0-9a-f]{32})", (0x[0-9a-fA-F]+), (0x[0-9a-fA-F]+), (0x[0-9a-fA-F]+)\}', v)]
             else: rows = [[a, str(int(b, 0)), str(int(c, 0)), d, e] for a, b, c, d, e in re.findall(r'\{"([0-9a-f]{32})", (0x[0-9a-fA-F]+), (0x[0-9a-fA-F]+), (\d+), (\d+)\}', v)]
             out += ['\t'.join([RUNTIME_LISTS[name], *r]) for r in rows]
         elif v.startswith('"'):

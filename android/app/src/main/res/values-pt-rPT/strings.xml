@@ -869,4 +869,7 @@
     <string name="s2_gfx_tex_softest">Mínimo</string>
     <string name="s2_gfx_effect_volume_fog">Nevoeiro</string>
     <string name="s2_gfx_effect_note">Desligado: o efeito não é desenhado, para mais fotogramas por segundo. Aplica-se de imediato.</string>
+    <string name="s2_gfx_effect_note_start">Desligado: versão mais leve da definição do próprio jogo, para mais fotogramas por segundo. Aplica-se no próximo arranque.</string>
+    <string name="s2_gfx_effect_shadows">Sombras</string>
+    <string name="s2_gfx_effect_far_detail">Detalhe à distância</string>
 </resources>

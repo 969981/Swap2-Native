@@ -137,11 +137,15 @@ def releaseOf = { String game -> def v = tsvRows(game, 'release').collect { it[1
 // mesh program keys, '+' between them, empty without rows
 def meshKeysOf = { String game, String row -> tsvRows(game, row).collect { c -> c.drop(1).collect { it.trim().split(/\s+/) as List }.flatten().findAll { it } }.flatten().collect { k ->
         if (!(k ==~ /[0-9a-f]{16}/)) throw new GradleException("dm/games/$game/game.tsv: $row takes 16-digit lowercase mesh program keys: $k"); k }.join('+') }
-// and the effects Advanced graphics may turn off (Profile.effects: DM_VK_DISPATCH_OFF / DM_VK_DRAW_OFF): the profile's graphics_off rows as "<name>:<dispatch|draw>:<keys, ','>|…",
+// and the effects Advanced graphics may turn off (Profile.effects: DM_VK_DISPATCH_OFF / DM_VK_DRAW_OFF / DM_TEXT_PATCH): the profile's graphics_off rows as "<name>:<dispatch|draw|text>:<keys or names, ','>|…",
 // empty without rows
 def effectsOf = { String game -> tsvRows(game, 'graphics_off').collect { c ->
-        if (c.size() < 4 || !(c[1].trim() ==~ /[a-z0-9_]+/) || !(c[2].trim() in ['dispatch', 'draw']) || !(c[3].trim() ==~ /[0-9a-f]{16}(,[0-9a-f]{16})*/))
-            throw new GradleException("dm/games/$game/game.tsv: graphics_off takes <name> <dispatch | draw> <16-digit keys, comma-separated>: ${c.join(' ')}")
+        def text = c.size() > 2 && c[2].trim() == 'text'   // text: the profile's text_patch names (DM_TEXT_PATCH) written while the effect is off
+        if (c.size() < 4 || !(c[1].trim() ==~ /[a-z0-9_]+/) || !(c[2].trim() in ['dispatch', 'draw', 'text'])
+                || !(c[3].trim() ==~ (text ? /[a-z0-9_]+(,[a-z0-9_]+)*/ : /[0-9a-f]{16}(,[0-9a-f]{16})*/)))
+            throw new GradleException("dm/games/$game/game.tsv: graphics_off takes <name> <dispatch | draw> <16-digit keys, comma-separated> or <name> text <text_patch names, comma-separated>: ${c.join(' ')}")
+        if (text) c[3].trim().split(',').each { n -> if (!tsvRows(game, 'text_patch').any { it.size() > 1 && it[1].trim() == n })
+            throw new GradleException("dm/games/$game/game.tsv: graphics_off ${c[1].trim()} names $n, which no text_patch row has") }
         c[1].trim() + ':' + c[2].trim() + ':' + c[3].trim() }.join('|') }
 // and the low-RAM keys (Profile.lowRamPart, Profile.lowRamImg): the profile's low_ram_place_part_mb / low_ram_img_cache_max_mb rows, MiB, empty without one. The launcher
 // passes them as DM_VK_LOW_RAM_PART_MB / DM_VK_LOW_RAM_IMG_MAX_MB, so a pack prepared before the rows takes the APK's (the host still applies them only behind vka_lowram.h's gate)
@@ -150,7 +154,19 @@ def lowRamOf = { String game, String key -> def v = tsvRows(game, key).collect {
 // and soft textures (Profile.texSoft: the Texture detail option's game default): the profile's tex_soft row, on or off, empty without one (off)
 def texSoftOf = { String game -> def v = tsvRows(game, 'tex_soft').collect { it[1].trim() }.find() ?: ''
     if (v && !(v in ['on', 'off'])) throw new GradleException("dm/games/$game/game.tsv: tex_soft must be on or off, not $v"); v }
-def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), ndsrOf(g), sceneOf(g), ndsrDefaultOf(g), foliageOf(g), fpsHoldOf(g), releaseOf(g), meshKeysOf(g, 'grass_mesh'), meshKeysOf(g, 'plant_mesh'), effectsOf(g), lowRamOf(g, 'low_ram_place_part_mb'), lowRamOf(g, 'low_ram_img_cache_max_mb'), eventGateOf(g), imgParkOf(g), imgSupersedeOf(g), texSoftOf(g)].join('\\t') }.join('\\n')
+// and the GPU waits across queues (Profile.eventWait): the profile's event_wait row, on or off, empty without one (on); the launcher passes off as DM_VK_EVENT_WAIT=0
+def eventWaitOf = { String game -> def v = tsvRows(game, 'event_wait').collect { it[1].trim() }.find() ?: ''
+    if (v && !(v in ['on', 'off'])) throw new GradleException("dm/games/$game/game.tsv: event_wait must be on or off, not $v"); v }
+// and the word patches of the game's code (Profile.textPatch, PackTextPatch: a pack prepared before its profile's text_patch rows gets them at the next start): the profile's
+// text_patch rows as "<name>:<module>:<build>:<offset>:<word>:<new word>|…", numbers in decimal and a b:<offset> made its branch word as game.py does, empty without rows
+def textPatchOf = { String game -> tsvRows(game, 'text_patch').collect { c ->
+        if (c.size() != 7 || !(c[1].trim() ==~ /[a-z0-9_]{1,31}/) || !(c[2].trim() ==~ /[a-z0-9_]+/) || !(c[3].trim() ==~ /[0-9a-f]{32}/) || !(c[4].trim() ==~ /0x[0-9a-fA-F]+/)
+                || !(c[5].trim() ==~ /0x[0-9a-fA-F]{8}/) || !(c[6].trim() ==~ /(b:)?0x[0-9a-fA-F]+/))
+            throw new GradleException("dm/games/$game/game.tsv: text_patch takes <name> <module> <build ID> <offset> <word> <new word | b:<offset>>: ${c.join(' ')}")
+        long off = Long.decode(c[4].trim()), to
+        if (c[6].trim().startsWith('b:')) { long d = Long.decode(c[6].trim().substring(2)) - off; to = 0x14000000L | ((d >> 2) & 0x3FFFFFFL) } else to = Long.decode(c[6].trim())
+        [c[1].trim(), c[2].trim(), c[3].trim(), off, Long.decode(c[5].trim()), to].join(':') }.join('|') }
+def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), ndsrOf(g), sceneOf(g), ndsrDefaultOf(g), foliageOf(g), fpsHoldOf(g), releaseOf(g), meshKeysOf(g, 'grass_mesh'), meshKeysOf(g, 'plant_mesh'), effectsOf(g), lowRamOf(g, 'low_ram_place_part_mb'), lowRamOf(g, 'low_ram_img_cache_max_mb'), eventGateOf(g), imgParkOf(g), imgSupersedeOf(g), texSoftOf(g), eventWaitOf(g), textPatchOf(g)].join('\\t') }.join('\\n')
 def lockOf = { String key -> def f = new File(repo, 'dm/gfx/tools/dmsh_chain.lock'); f.isFile() ? (f.readLines().find { it.startsWith(key + '\t') }?.split('\t')?.getAt(1) ?: 'unknown') : 'unknown' }
 
 android {

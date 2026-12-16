@@ -864,4 +864,7 @@
     <string name="s2_gfx_tex_softest">Zachtst</string>
     <string name="s2_gfx_effect_volume_fog">Mist</string>
     <string name="s2_gfx_effect_note">Uit: het effect wordt niet getekend, voor meer frames per seconde. Direct toegepast.</string>
+    <string name="s2_gfx_effect_note_start">Uit: lichtere versie van de eigen instelling van het spel, voor meer frames per seconde. Bij de volgende start toegepast.</string>
+    <string name="s2_gfx_effect_shadows">Schaduwen</string>
+    <string name="s2_gfx_effect_far_detail">Detail op afstand</string>
 </resources>

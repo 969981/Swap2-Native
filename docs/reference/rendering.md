@@ -1604,6 +1604,14 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Fix:** (2026-11-03, not phone-checked) a block-linear texture of at least `DM_VK_UPLOAD_MT_MIN` bytes (default 256 KB) has its pieces cut into runs of block rows (`nvn_deswizzle_rows`, at least ~64 KB each) that `DM_VK_UPLOAD_MT` helper threads (`vk-upload`, default 3, live; 0 = the replay thread only) and the replay thread claim by compare-and-swap; the copies are recorded afterwards in the same order (a piece that cannot be deswizzled ends them there, as on the serial path). `t_tex` checks that a level decoded in parts equals one decoded whole; the claim and completion core passed 200,000 batches under ThreadSanitizer. Open: the time saved, from `texture uploads … MB / … ms` in the `[longframe]` lines of a cold area entry with 3 and 0.
 - **Found on:** [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md) on the Honor PNM-N49 (the stutter runs' loading frames).
 
+### A stale claim deswizzled a part outside the next parallel upload batch (Android)
+
+- **Symptom:** (Android) none seen here; a crash or wrong texture bytes after a large texture's parallel upload, rarely ([Texture uploads deswizzled one after another on the replay thread on the Vulkan replay](#texture-uploads-deswizzled-one-after-another-on-the-replay-thread-on-the-vulkan-replay)).
+- **Cause:** a helper read the next part and the batch's part count apart, then claimed by compare-and-swap on the next part alone. One that read `next = 2`, `n = 4` and stalled could still swap 2 → 3 in the following batch of two parts once that batch's own claims had brought `next` to 2, and deswizzle part 2 of a two-part array: out of bounds, into a wild scratch span.
+- **Fix:** (2026-12-15, from peanuts-native a053e2e1, MIT) one 64-bit cursor holds the count and the next part (`vka_tex.c` `up_run`, `up_parallel`), so a stale claim fails its swap.
+- **Check:** `dm/tools/tests/test_vka_upload_batch.py` (needs `cc`; WSL): it parks a helper at that claim and runs it in the next batch; the old code claims one part out of range, the new none.
+- **Found on:** no game here (peanuts-native's test).
+
 ### Images filled from pool storage hold texture bytes twice on the Vulkan replay
 
 - **Symptom:** (Android) the process's graphics memory grows with every texture the game loads by about the texture's size twice: `nxctl.sh stats` in DKB's level printed `images 818 MB (7,217; …, from storage 638 MB)` beside 2,727 MB of placed pools.

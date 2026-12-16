@@ -730,6 +730,43 @@ static void window_apply(module_t *m) {
         (unsigned long long)fn[0], (unsigned long long)fn[1], rows[r].w, rows[r].h, was[0], was[1]);
 }
 
+// Word patches a host switch picks (profile key text_patch): DM_TEXT_PATCH=<name>[,<name>...] writes every row of those names whose module and build are this module's,
+// while the text is still writable (map_image, before the seal). A row writes only where the module holds the word it names: a fixed offset never acts on another build,
+// nor on a word the rewriter changed (that row is refused with a red line). For a game's own options that come down to one word (Donkey Kong Bananza's terrain and model
+// detail and its shadow passes, after Ounce2NX's patches, MIT). Not on iOS, as window_apply
+static void text_patch_apply(module_t *m) {
+    const char *e = getenv("DM_TEXT_PATCH");
+    if (!e || !*e) return;
+#ifdef DM_GAME_RUNTIME
+    const struct dm_game_tpt *rows = dm_game.tpt;
+#else
+    static const struct { const char *name, *module, *build; uint64_t off; uint32_t word, to; } rows[] = DM_GAME_TEXT_PATCH;
+#endif
+    static int named;   // once: every name the switch gives has a row (a pack's profile from before its rows has none; the Android launcher adds the APK's, PackTextPatch)
+    if (!named++) for (const char *p = e + strspn(e, ", "); *p; p += strspn(p, ", ")) {
+        size_t k = strcspn(p, ", "); int has = 0;
+        for (int i = 0; i < DM_GAME_NTEXT_PATCH && !has; i++) has = strlen(rows[i].name) == k && !memcmp(p, rows[i].name, k);
+        if (!has) LOG("[RED] DM_TEXT_PATCH: the game profile has no text_patch row named %.*s; nothing written for it", (int)k, p);
+        p += k;
+    }
+    for (int i = 0; i < DM_GAME_NTEXT_PATCH; i++) {
+        size_t nl = strlen(rows[i].name); const char *p = e; int on = 0;
+        while (*p && !on) {   // the name as one item of the list (',' or ' ' between items)
+            size_t k = strcspn(p, ", ");
+            on = k == nl && !memcmp(p, rows[i].name, nl);
+            p += k; p += strspn(p, ", ");
+        }
+        if (!on || strcmp(rows[i].module, m->name) || strcmp(rows[i].build, m->build_id)) continue;
+        if (rows[i].off + 4 > m->text_end) { LOG("[RED] text_patch %s: %s+%#llx is outside its text; left as it is", rows[i].name, m->name, (unsigned long long)rows[i].off); continue; }
+        uint32_t *w = (uint32_t *)(m->base + rows[i].off);
+        if (*w != rows[i].word) {
+            LOG("[RED] text_patch %s: %s+%#llx holds %08x, not %08x; left as it is", rows[i].name, m->name, (unsigned long long)rows[i].off, *w, rows[i].word); continue;
+        }
+        *w = rows[i].to;
+        LOG("text_patch %s (DM_TEXT_PATCH): %s+%#llx %08x -> %08x", rows[i].name, m->name, (unsigned long long)rows[i].off, rows[i].word, rows[i].to);
+    }
+}
+
 #if PLAT_ANDROID
 #include "pac_lift.h"
 // Pointer authentication on a CPU without it (pac_lift.h): the code area's words lifted before it is sealed (text, then the patch areas, where the rewriter's displaced
@@ -780,7 +817,7 @@ static void map_image(module_t *m, const char *dir) {
         if (a == MAP_FAILED) die("%s mmap %#llx", m->name, (unsigned long long)(pre + m->size));
         m->base = a + pre;
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
-        free(raw); install_key_page(m); window_apply(m);
+        free(raw); install_key_page(m); window_apply(m); text_patch_apply(m);
         lift_pac(m, m->base, m->text_end & ~3ull); lift_pac(m, a, m->patch_len); if (bl) lift_pac(m, m->base + m->back_off, bl);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
         uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
@@ -792,7 +829,7 @@ static void map_image(module_t *m, const char *dir) {
     m->size = (sz + 0x3FFF) & ~0x3FFFull;
     m->base = mmap(NULL, m->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
-    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m);
+    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); text_patch_apply(m);
     lift_pac(m, m->base, m->text_end & ~3ull); lift_pac(m, m->base + m->patch_off, m->size - m->patch_off);
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);

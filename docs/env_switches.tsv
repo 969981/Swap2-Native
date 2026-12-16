@@ -373,6 +373,7 @@ DM_TEST_SWKBD_LAG_MS	diagnostic	`=<ms>` sleeps that long between the keyboard ha
 DM_TEST_TRANSFORM_FEEDBACK	test	Path to the native t_transform_feedback executable used by the Python feedback tests
 DM_TEST_UP_LEAK	diagnostic	`=1` keeps the old upload staging block instead of retiring it, as before the fix, to measure the leak
 DM_TEST_UP_LOST	diagnostic	`=<batch index>` treats that batch of uploads as dropped, to exercise the re-upload path
+DM_TEXT_PATCH	player	`<name>[,<name>...]` writes the profile's `text_patch` rows of those names into the game's code when its module loads (`loader.c` `text_patch_apply`), each only where the word is the row's (a red line otherwise): a game's own detail options that come down to one word (Donkey Kong Bananza: `terrain_lod`, `model_lod_half`, `model_lod_quarter`, `shadow_off`). Restart to change
 DM_THERMAL_CAP	switch	`0` turns off the thermal cap, which holds the frame step at 30 fps while iOS or Android (`AThermal`, Android 11+) reports a serious or critical thermal state (on by default)
 DM_THERMAL_FAKE	diagnostic	`=<n>` (Android, live) the thermal state the thermal cap sees is `n` (0 nominal .. 3 critical) instead of Android's (`AThermal`; `vka_perf.c` `dm_thermal_now`): to test the 30 fps cap on a cool phone
 DM_THR	diagnostic	`=1` logs each SVC (except `SleepThread`) with its first four arguments, and each `CreateThread` with entry, stack, priority and core

@@ -119,6 +119,8 @@ SWITCH_BINDING = [
      'why': "as img_park"}),
     ('event_gate', '', {'what': "GPU waits for an event the CPU sets recorded at once and held by the host (Android)", 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
      'why': "Horizon's semantics; per game while the semaphore form's device loss on Qualcomm 891.14 has no cause and the host-held form ran on one phone: six other Switch 2 games had no such wait"}),
+    ('event_wait', 'off', {'what': 'GPU event and sync waits across queues passed on the Vulkan replay (Android)', 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
+     'why': 'parked waits cut the frame into more submissions; waits that cost no extra submissions would let every game keep them (from Banana Native, Mario Kart World)'}),
     ('tex_flush_upload', '', {'what': 'CPU-written textures uploaded after a flush', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',
      'why': 'unified memory semantics; off by default because a flushed range could cover an image a shader writes: tracking GPU writes would make it safe for every game'}),
     ('tex_dirty_upload', '', {'what': 'CPU-written textures uploaded without a flush', 'now': 'game', 'goal': 'host', 'purpose': 'rendering',
@@ -154,6 +156,8 @@ SWITCH_BINDING = [
      'why': "the game sizes its 3D scenes by the graphics scale, not by its window; which crop each scale gives was measured on the game"}),
     ('res_levels', '', {'what': "the dynamic resolution's level lists, lowered at load to fit DM_WINDOW_SIZE (the Android launcher's Game resolution)", 'now': 'build', 'goal': 'engine', 'purpose': 'rendering',
      'why': "KTGL's size table and level lists, at fixed offsets per main build; a fingerprint of the controller that picks the list (oe::GetOperationMode, oe::GetCurrentGraphicsScale, the 34-level table) could find them in other KTGL games"}),
+    ('text_patch', '', {'what': "words of the game's code a host switch rewrites at load (DM_TEXT_PATCH: a game's own detail options)", 'now': 'build', 'goal': 'game', 'purpose': 'rendering',
+     'why': "the game's own settings that come down to one word, at fixed offsets per build and checked against the word they replace; a function fingerprint could carry them over the game's updates"}),
     ('op_mode', '', {'what': 'the operation mode at start', 'now': 'game', 'goal': 'game', 'purpose': 'runtime', 'why': "the game's controls (handheld: the touch screen instead of a gyro pointer)"}),
 ]
 

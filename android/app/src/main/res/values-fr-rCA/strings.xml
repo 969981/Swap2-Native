@@ -869,4 +869,7 @@
     <string name="s2_gfx_tex_softest">Le plus doux</string>
     <string name="s2_gfx_effect_volume_fog">Brouillard</string>
     <string name="s2_gfx_effect_note">Désactivé : l\'effet n\'est pas dessiné, pour plus d\'images par seconde. S’applique aussitôt.</string>
+    <string name="s2_gfx_effect_note_start">Désactivé : version plus légère du réglage du jeu, pour plus d\'images par seconde. S’applique au prochain démarrage.</string>
+    <string name="s2_gfx_effect_shadows">Ombres</string>
+    <string name="s2_gfx_effect_far_detail">Détail au loin</string>
 </resources>

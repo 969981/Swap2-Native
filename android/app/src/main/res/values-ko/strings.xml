@@ -859,4 +859,7 @@
     <string name="s2_gfx_tex_softest">가장 부드럽게</string>
     <string name="s2_gfx_effect_volume_fog">안개</string>
     <string name="s2_gfx_effect_note">끔: 이 효과를 그리지 않아 초당 프레임을 높입니다. 바로 적용됩니다.</string>
+    <string name="s2_gfx_effect_note_start">끔: 게임 자체 설정을 가볍게 하여 초당 프레임을 높입니다. 다음 실행부터 적용됩니다.</string>
+    <string name="s2_gfx_effect_shadows">그림자</string>
+    <string name="s2_gfx_effect_far_detail">원거리 디테일</string>
 </resources>

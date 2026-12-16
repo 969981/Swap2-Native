@@ -46,6 +46,10 @@ ideal_core	0
 shader_groups	/Shader/=shader /Effect/=effect /UI/=layout
 shader_note	Mario Kart World shaders
 
+# A workaround (from Banana Native's profile, 2026-11-12): the game's GPU event and sync waits across queues pass, in the order it submitted (vka_worker.c qs_on). Honoured, they
+# park and cut the frame into more submissions; on the POCO F7 (Swap2-Turnip v0.1.2, idle kart, 2026-12-15) the device was lost in 4 of 8 runs with them and 1 of 8 without,
+# at the same frame rate (README, The device loss). The loss's cause is open; DM_VK_EVENT_WAIT=1 honours them for an A/B
+event_wait	off
 # ---- Graphics ----
 # agl's render buffer binding: Donkey Kong Bananza's clears are wrapped in render conditions; the same engine, not yet checked on this game
 render_cond	on
