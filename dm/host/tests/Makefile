@@ -103,6 +103,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_quad_ind
 	$(B)/t_android_texfollow
 	$(B)/t_android_cubeview
+	$(B)/t_android_mipcopy
 	$(B)/t_lse_unaligned
 	$(B)/t_audio_instream
 	$(B)/t_sa_align
@@ -600,6 +601,11 @@ $(B)/t_android_texown: t_android_texown.c $(VKA)/vka_texown.h ../../gfx/nvn/nvn_
 # Linux/Android real mmap/mremap + file extent test; not available on the Mac.
 $(B)/t_android_fileback: t_android_fileback.c $(VKA)/vka_fileback.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -pthread -o $@ t_android_fileback.c
+
+# GPU-written tiled 2D color mip chain packing, buffer copies and parked-image ownership rules (vka_mipcopy.h, vka_tex.c, gobpack.comp)
+run: $(B)/t_android_mipcopy
+$(B)/t_android_mipcopy: t_android_mipcopy.c $(VKA)/vka_mipcopy.h ../../gfx/tex/nvn_deswizzle.c ../../gfx/tex/nvn_deswizzle.h ../../gfx/nvn/nvn_tex.c | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -I$(VKA) -I../../gfx/tex -I../../gfx/nvn -I../../gfx/nvn/include -o $@ t_android_mipcopy.c ../../gfx/tex/nvn_deswizzle.c ../../gfx/nvn/nvn_tex.c
 
 $(B)/t_err_code: t_err_code.c ../err_code.h | $(B)
 	$(CLANG) -O1 -Wall -Werror -o $@ $<

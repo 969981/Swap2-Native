@@ -44,6 +44,8 @@ namespace Ryujinx.Graphics.Shader
         R10G10B10A2Unorm,
         R10G10B10A2Uint,
         R11G11B10Float,
+        R64Uint,
+        R64Sint,
     }
 
     static class TextureFormatExtensions
@@ -92,6 +94,8 @@ namespace Ryujinx.Graphics.Shader
                 TextureFormat.R10G10B10A2Unorm  => "rgb10_a2",
                 TextureFormat.R10G10B10A2Uint   => "rgb10_a2ui",
                 TextureFormat.R11G11B10Float    => "r11f_g11f_b10f",
+                TextureFormat.R64Uint           => "r64ui",
+                TextureFormat.R64Sint           => "r64i",
                 _                               => string.Empty,
 #pragma warning restore IDE0055
             };
@@ -111,6 +115,7 @@ namespace Ryujinx.Graphics.Shader
                 case TextureFormat.R16G16B16A16Uint:
                 case TextureFormat.R32G32B32A32Uint:
                 case TextureFormat.R10G10B10A2Uint:
+                case TextureFormat.R64Uint:
                     return AggregateType.U32;
                 case TextureFormat.R8Sint:
                 case TextureFormat.R16Sint:
@@ -121,6 +126,7 @@ namespace Ryujinx.Graphics.Shader
                 case TextureFormat.R8G8B8A8Sint:
                 case TextureFormat.R16G16B16A16Sint:
                 case TextureFormat.R32G32B32A32Sint:
+                case TextureFormat.R64Sint:
                     return AggregateType.S32;
             }
 

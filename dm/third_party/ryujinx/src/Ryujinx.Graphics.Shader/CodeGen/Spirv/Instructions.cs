@@ -676,6 +676,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             SpvInstruction image = declaration.Image;
 
             bool bounded = context.HostCapabilities.MetalImageAtomics;
+            bool is64 = texOp.Format is TextureFormat.R64Uint or TextureFormat.R64Sint;
             // CAS is a native texture compare-exchange on Metal (SPIRV-Cross loops
             // atomic_compare_exchange_weak into a strong one), so it takes the same guard.
             if (bounded && ((texOp.Flags & TextureFlags.AtomicBoundsMask) != 0 ||
@@ -685,15 +686,20 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             }
             // Metal's texture atomics (MSL 3.1) cover buffer, 2D, 2D-array and 3D textures of
             // R32Uint / R32Sint; source 1D surfaces arrive here already normalized to 2D.
+            // Vulkan hosts with VK_EXT_shader_image_atomic_int64 also support R64Uint / R64Sint reductions.
+            bool formatOk = texOp.Format is TextureFormat.R32Uint or TextureFormat.R32Sint ||
+                (is64 && context.HostCapabilities.SupportsImageAtomicInt64 && texOp.Flags.HasFlag(TextureFlags.AtomicDiscardResult));
             if (bounded && (declaration.IsIndexed ||
                 (texOp.Type != SamplerType.TextureBuffer && texOp.Type != SamplerType.Texture2D &&
                  texOp.Type != (SamplerType.Texture2D | SamplerType.Array) && texOp.Type != SamplerType.Texture3D) ||
-                (texOp.Format != TextureFormat.R32Uint && texOp.Format != TextureFormat.R32Sint)))
+                !formatOk))
             {
                 throw new NotSupportedException("Metal image atomics support non-indexed 32-bit buffer/2D/2D-array/3D images only.");
             }
 
-            SpvInstruction resultType = context.GetType(componentType);
+            SpvInstruction resultType = is64
+                ? context.TypeInt(64, texOp.Format == TextureFormat.R64Sint)
+                : context.GetType(componentType);
             SpvInstruction imagePointerType = context.TypePointer(StorageClass.Image, resultType);
 
             if (declaration.IsIndexed)
@@ -727,7 +733,18 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 pCoords = Src(AggregateType.S32);
             }
 
-            SpvInstruction value = Src(componentType);
+            SpvInstruction value;
+            if (is64)
+            {
+                SpvInstruction lo = Src(AggregateType.U32);
+                SpvInstruction hi = Src(AggregateType.U32);
+                SpvInstruction pair = context.CompositeConstruct(context.TypeVector(context.TypeU32(), 2), lo, hi);
+                value = context.Bitcast(resultType, pair);
+            }
+            else
+            {
+                value = Src(componentType);
+            }
 
             SpvInstruction merge = null;
             SpvInstruction valid = null;
@@ -763,14 +780,15 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             SpvInstruction pointer = context.ImageTexelPointer(imagePointerType, image, pCoords, context.Constant(context.TypeU32(), 0));
             SpvInstruction one = context.Constant(context.TypeU32(), 1);
             SpvInstruction zero = context.Constant(context.TypeU32(), 0);
+            bool isSigned = is64 ? texOp.Format == TextureFormat.R64Sint : componentType == AggregateType.S32;
 
             SpvInstruction result = (texOp.Flags & TextureFlags.AtomicMask) switch
             {
                 TextureFlags.Add => context.AtomicIAdd(resultType, pointer, one, zero, value),
-                TextureFlags.Minimum => componentType == AggregateType.S32
+                TextureFlags.Minimum => isSigned
                     ? context.AtomicSMin(resultType, pointer, one, zero, value)
                     : context.AtomicUMin(resultType, pointer, one, zero, value),
-                TextureFlags.Maximum => componentType == AggregateType.S32
+                TextureFlags.Maximum => isSigned
                     ? context.AtomicSMax(resultType, pointer, one, zero, value)
                     : context.AtomicUMax(resultType, pointer, one, zero, value),
                 TextureFlags.Increment => context.AtomicIIncrement(resultType, pointer, one, zero),
@@ -789,7 +807,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 if (texOp.Flags.HasFlag(TextureFlags.AtomicDiscardResult))
                 {
                     context.AddLabel(merge);
-                    result = context.Constant(resultType, 0);
+                    result = context.Constant(context.GetType(componentType), 0);
                 }
                 else
                 {
@@ -801,6 +819,10 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                     context.AddLabel(merge);
                     result = context.Phi(resultType, result, valid, context.Constant(resultType, 0), invalid);
                 }
+            }
+            else if (is64)
+            {
+                result = context.Constant(context.GetType(componentType), 0);
             }
             return new OperationResult(componentType, result);
         }

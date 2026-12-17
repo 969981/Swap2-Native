@@ -9,13 +9,14 @@
 
 #define VKA_NTEX (DMSH_SEPTEX_SLOT0 + DMSH_C2_SEP_SLOTS)   // texture slots of a stage: combined 0-127, separate 128-255 (nvn_obj.h NVN_SEPTEX_SLOT0)
 #define VKA_NSTAGE 8                                         // NVN stages: 0 vertex, 1 fragment, 2 geometry, 3 tess control, 4 tess evaluation, 5 compute, 6 task, 7 mesh (NVN2)
+#define VKA_PUSH_SLOTS 8                                     // NVN2 push / stage constant root tables (c[24]..c[31])
 
 typedef struct { uint64_t addr, size; } vka_range;
 // What the draw path keeps of the NVN bindings, by NVN stage (the stage field of the bind records, as hle_nvn.c records them)
 typedef struct {
     vka_range ubo[VKA_NSTAGE][16], ssbo[VKA_NSTAGE][16];
     uint64_t tex[VKA_NSTAGE][VKA_NTEX], samp[VKA_NSTAGE][128], img[VKA_NSTAGE][32];   // handles as bound: texture ID | sampler ID << 20, the pool bases already added (hle_nvn.c bind_handles)
-    uint8_t push[2][DMSH_PUSH_SIZE];   // NVN2 pushed constants: graphics, compute
+    uint8_t push[2][VKA_PUSH_SLOTS][DMSH_PUSH_SIZE];         // NVN2 pushed constants: graphics (0), compute (1), by root table slot 0..7
     int tex_base, samp_base;           // the bound pools' bases, for handles read from memory at replay (nvn_mtl.m ubo_tex_id)
     uint32_t base_instance;            // the draw's base instance (c0 + DMSH_C0_BASE_INSTANCE)
     uint32_t dispatch[3];              // the dispatch's group counts (c0 + DMSH_C0_DISPATCH, and with nvn2 also c0 + DMSH_C0_DISPATCH_NVN2)

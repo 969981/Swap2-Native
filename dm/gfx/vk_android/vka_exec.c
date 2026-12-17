@@ -64,7 +64,7 @@ static double ms_now(void) { return (now_ns() % 1000000000000ull) / 1e6; }
 // rc_known finds the newest entry at an address through an index (vka_rcix.h: every entry appended is put in it, the newest wins; rc_prune rebuilds it in order when it
 // removed entries). Until 2026-11-12 it scanned the whole list from its end for each of a condition's two counters (O(reports in flight); Ocarina of Time evaluates over
 // 1,000 conditions a frame with up to about 7,000 in flight). Same answers: the index holds exactly the entry the reverse scan stopped at
-typedef struct { uint64_t addr, fence; int kind; } rc_rep;   // kind 1 timestamp (counter 0), 2 another counter (unknown), 3 a counted samples-passed report (unknown in flight); fence 0 = the submission being recorded
+typedef struct { uint64_t addr, fence; int kind; uint64_t pass, q1; } rc_rep;   // pass: vka_n_rp when it was reported, ~0 outside a pass (the place statistics below); q1: RC_GPU below   // kind 1 timestamp (counter 0), 2 another counter (unknown), 3 a counted samples-passed report (unknown in flight); fence 0 = the submission being recorded
 enum { RC_PEND_MAX = 32768 };   // (counted samples-passed reports take entries: Ocarina of Time makes hundreds a frame)
 _Static_assert(RCIX_CAP >= 2 * RC_PEND_MAX, "the render-condition index must stay at most half full (its probes end at an empty slot)");
 _Static_assert(offsetof(rc_rep, addr) == 0, "rcix_rebuild reads each entry's address as its first field");
@@ -75,6 +75,19 @@ static uint64_t *g_rc_occ; static size_t g_rc_occ_cap, g_rc_occ_n;   // addresse
 // report in flight, the list overflowed, not in guest RAM, a counted occlusion report in flight); and of the compared ones, those that took a timestamp report in flight as 0
 enum { RCS_ON, RCS_OFF, RCS_SKIP, RCS_DRAW, RCS_OCC, RCS_PEND, RCS_OVER, RCS_NOMEM, RCS_TS, RCS_OQ, RCS_N };
 static uint64_t g_rc_stat[RCS_N]; static int g_rcp_max;
+extern uint64_t vka_n_rp; int vka_rp_is_open(void);
+// Where a condition on a counted samples-passed report in flight stands to its report (the statistics line; for deciding such conditions on the GPU): the report in the pass
+// still open, in an earlier pass (or between passes) of the submission being recorded, in a submission not done yet; the condition met inside a pass; one comparing two such reports
+enum { RCQ_SAME, RCQ_EARLIER, RCQ_SUBMITTED, RCQ_INPASS, RCQ_BOTH, RCQ_N }; static uint64_t g_rcq[RCQ_N];
+// Render conditions decided on the GPU (DM_VK_RC_GPU=1, read once; VK_EXT_conditional_rendering, vka_dev.c). A block whose condition reads a counted samples-passed report
+// still in flight was drawn (unknown draws). Where that report's count is one query's alone (a reset before it, no draw of its segment counted without the query) and the
+// query was recorded in an earlier submission, its result is in RCG's buffer (copied at this submission's start, rcg_copy) and the block's draws go out predicated on
+// it (vka_draw.c vka_rcg): the GPU skips them where the count says hidden, as NVN's render condition does on the console. A report with no query and nothing lost counts
+// 0, known as it is recorded. After Ounce2NX 0.1.5 (MIT), which maps NVN's condition to the GPU's. Ocarina of Time's Castle Town: ~950 such blocks a frame, each on a
+// report of an earlier submission, none comparing two reports (2026-12-15)
+enum { OQ_ONE_ZERO = ~0ull };   // rc_rep.q1: the report's count is query q1 - 1's alone; OQ_ONE_ZERO: it is 0; 0: neither
+static uint64_t g_oq_one, g_rc_lastq, g_rcg_blocks, g_rcg_zero;   // oq_report -> rc_note; rc_known -> rc_eval; statistics
+static int rcg_slot(uint64_t q1, VkDeviceSize *off); static VkBuffer rcg_buf(void);   // (below, with the occlusion queries)
 static int rc_occ_has(uint64_t a) {
     if (!g_rc_occ_cap) return 0;
     for (size_t i = (size_t)(a >> 4) & (g_rc_occ_cap - 1);; i = (i + 1) & (g_rc_occ_cap - 1)) { if (g_rc_occ[i] == a) return 1; if (!g_rc_occ[i]) return 0; }
@@ -97,13 +110,14 @@ static void rc_occ_add(uint64_t a) {
 enum { RC_MERGE = 64 };
 static void rc_note(uint64_t a, int kind) {
     if (kind == 2) { rc_occ_add(a); if (rc_occ_has(a)) return; }
-    for (int i = g_nrcp - 1, k = 0; i >= 0 && !g_rcp[i].fence && k < RC_MERGE; i--, k++) if (g_rcp[i].addr == a) { g_rcp[i].kind = kind; return; }
+    uint64_t pass = vka_rp_is_open() ? vka_n_rp : ~0ull, q1 = kind == 3 ? g_oq_one : 0;
+    for (int i = g_nrcp - 1, k = 0; i >= 0 && !g_rcp[i].fence && k < RC_MERGE; i--, k++) if (g_rcp[i].addr == a) { g_rcp[i].kind = kind; g_rcp[i].pass = pass; g_rcp[i].q1 = q1; return; }
     if (g_nrcp >= RC_PEND_MAX) {
         if (!g_rc_over_cur) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("render conditions: more than %d reports in flight: conditions on reports the list does not hold draw until this submission is done", RC_PEND_MAX); }
         g_rc_over_cur = 1; return;
     }
     if (g_nrcp == g_rcpcap) { int nc = g_rcpcap ? 2 * g_rcpcap : 256; rc_rep *n = realloc(g_rcp, (size_t)nc * sizeof *n); if (!n) { g_rc_over_cur = 1; return; } g_rcp = n; g_rcpcap = nc; }
-    g_rcp[g_nrcp++] = (rc_rep){a, 0, kind};
+    g_rcp[g_nrcp++] = (rc_rep){a, 0, kind, pass, q1};
     rcix_put(&g_rcix, a, (uint32_t)(g_nrcp - 1));   // (the merge above changes the newest entry in place: the index already points at it)
     if (g_nrcp > g_rcp_max) g_rcp_max = g_nrcp;
 }
@@ -120,10 +134,13 @@ static void rc_commit(uint64_t fence) {   // the submission's reports take its f
 }
 // A counter at a: 1 = known (*v: the value; a timestamp report in flight counts 0, else what memory holds now); 0 = unknown (*why: the RCS_ reason)
 static int rc_known(uint64_t a, uint64_t *v, int *why) {
+    g_rc_lastq = 0;
     if (rc_occ_has(a)) { *why = RCS_OCC; return 0; }
     uint64_t done = vka_done();
     int i = rcix_find(&g_rcix, a);   // the newest report at a decides: when it is done, memory holds it (below, as the old scan's break)
     if (i >= 0 && (!g_rcp[i].fence || g_rcp[i].fence > done)) {
+        if (g_rcp[i].kind == 3) g_rc_lastq = g_rcp[i].q1;
+        if (g_rcp[i].kind == 3) g_rcq[g_rcp[i].fence ? RCQ_SUBMITTED : g_rcp[i].pass == vka_n_rp && vka_rp_is_open() ? RCQ_SAME : RCQ_EARLIER]++;
         if (g_rcp[i].kind != 1) { *why = g_rcp[i].kind == 3 ? RCS_OQ : RCS_PEND; return 0; }
         *v = 0; *why = RCS_TS; return 1;
     }
@@ -161,10 +178,25 @@ static int rc_recorded(uint64_t addr, int skip) {
     return skip;
 }
 static int rc_eval(const p_render_cond *rc) {   // 1 = the block that begins here is not drawn
-    if (rc->mode >= 2) { g_rc_stat[rc->mode == 2 ? RCS_ON : RCS_OFF]++; return rc->mode == 3; }
+    if (rc->mode >= 2) { vka_rcg.on = 0; g_rc_stat[rc->mode == 2 ? RCS_ON : RCS_OFF]++; return rc->mode == 3; }
     uint64_t x = 0, y = 0; int wx = RCS_DRAW, wy = RCS_DRAW;
-    int kx = rc_known(rc->addr, &x, &wx), ky = rc_known(rc->addr + 16, &y, &wy);
+    int kx = rc_known(rc->addr, &x, &wx); uint64_t qx = g_rc_lastq; int ky = rc_known(rc->addr + 16, &y, &wy); uint64_t qy = g_rc_lastq;
+    vka_rcg.on = 0;
+    VkDeviceSize goff = 0; int gpu = 0;
+    if (rcg_slot(0, NULL)) {   // DM_VK_RC_GPU (above): a count known to be 0; else one query's count against a known 0, predicated on the GPU
+        if (!kx && wx == RCS_OQ && qx == OQ_ONE_ZERO) { kx = 1; x = 0; wx = RCS_DRAW; g_rcg_zero++; }
+        if (!ky && wy == RCS_OQ && qy == OQ_ONE_ZERO) { ky = 1; y = 0; wy = RCS_DRAW; g_rcg_zero++; }
+        if (!kx && wx == RCS_OQ && ky && y == 0) gpu = rcg_slot(qx, &goff);
+        else if (!ky && wy == RCS_OQ && kx && x == 0) gpu = rcg_slot(qy, &goff);
+    }
     int skip = kx && ky && (rc->mode ? x == y : x != y);
+    if (gpu) {   // mode 1 skips where the count equals 0 (drawn where the word is not 0), mode 0 where it differs (drawn where it is 0: inverted)
+        vka_rcg = (vka_rcg_t){rcg_buf(), goff, rc->mode == 0, 1}; g_rcg_blocks++;
+    }
+    // DM_VK_RC_OQ=1 (diagnostic, live): a block whose condition reads a counted occlusion report still in flight is not drawn at all. Wrong pictures: the ceiling of what
+    // deciding those conditions on the GPU could save. (Reading what memory holds there instead is no answer: Zelda's town lost most of its buildings, 2026-12-15.)
+    if ((!kx && wx == RCS_OQ) || (!ky && wy == RCS_OQ)) { g_rcq[RCQ_INPASS] += vka_rp_is_open(); g_rcq[RCQ_BOTH] += !kx && wx == RCS_OQ && !ky && wy == RCS_OQ; }
+    if (((!kx && wx == RCS_OQ) || (!ky && wy == RCS_OQ)) && VKA_ENV("DM_VK_RC_OQ", 0) == 1) skip = 1;
     g_rc_stat[!kx ? wx : !ky ? wy : skip ? RCS_SKIP : RCS_DRAW]++;
     {   // Diagnostic (live through ctl, or nxreplay's environment): DM_VK_RC_LOG=<n>, once per value: the first n conditional evaluations from the next frame on
         static double was; static int left; static uint64_t fr = ~0ull; double n = VKA_ENV("DM_VK_RC_LOG", 0);
@@ -187,6 +219,19 @@ static void rc_stats(char *b, size_t n, double frames) {
                  "overflowed, %.1f not in guest RAM; reports in flight up to %d",
                  d[RCS_ON] / frames, d[RCS_OFF] / frames, d[RCS_SKIP] / frames, d[RCS_DRAW] / frames, d[RCS_TS] / frames, d[RCS_OCC] / frames, d[RCS_OQ] / frames, d[RCS_PEND] / frames,
                  d[RCS_OVER] / frames, d[RCS_NOMEM] / frames, g_rcp_max);
+    {   // where the conditions on counted reports in flight stand (g_rcq)
+        static uint64_t q0[RCQ_N]; uint64_t q[RCQ_N]; for (int i = 0; i < RCQ_N; i++) { q[i] = g_rcq[i] - q0[i]; q0[i] = g_rcq[i]; }
+        size_t bl = strlen(b);
+        if (q[RCQ_SAME] + q[RCQ_EARLIER] + q[RCQ_SUBMITTED] && frames > 0 && bl < n)
+            snprintf(b + bl, n - bl, "; on counted reports in flight, the report: %.1f in the open pass, %.1f in an earlier pass of the submission, %.1f in a submission not done; "
+                     "%.1f conditions inside a pass, %.1f comparing two counted reports", q[RCQ_SAME] / frames, q[RCQ_EARLIER] / frames, q[RCQ_SUBMITTED] / frames,
+                     q[RCQ_INPASS] / frames, q[RCQ_BOTH] / frames);
+        static uint64_t g0, z0, d0; bl = strlen(b);
+        if ((g_rcg_blocks > g0 || g_rcg_zero > z0) && frames > 0 && bl < n)
+            snprintf(b + bl, n - bl, "; decided on the GPU (DM_VK_RC_GPU): %.1f blocks, %.1f draws predicated, %.1f reports known to count 0", (g_rcg_blocks - g0) / frames,
+                     (vka_rcg_draws - d0) / frames, (g_rcg_zero - z0) / frames);
+        g0 = g_rcg_blocks; z0 = g_rcg_zero; d0 = vka_rcg_draws;
+    }
     if (frames > 0 && g_rcix.lookups) VLOG("render condition index: %.1f lookups/frame, %.2f probes/lookup, %.1f found/frame (capacity %u)", g_rcix.lookups / frames,
                                           (double)g_rcix.probes / (double)g_rcix.lookups, g_rcix.found / frames, RCIX_CAP);
     g_rcix.lookups = g_rcix.probes = g_rcix.found = 0;
@@ -453,7 +498,7 @@ static void oq_start(void) {
     g_oq_kres++;
 }
 static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_PASSED): 1 = counted (its segment goes to the completion thread), 0 = the constant 1
-    g_oqs_rep++;
+    g_oqs_rep++; g_oq_one = 0;
     if (!oq_on()) return 0;
     // NVN's samples-passed counter runs from the queue's start, reset or not: a game may report it in pairs and take End - Start without ever resetting it (Unreal
     // Engine 3, BioShock Infinite: peanuts-native 8fdd860c, MIT). Each report before any reset wrote the constant 1, so every pair gave 1 - 1 = 0, hidden. The first
@@ -484,10 +529,54 @@ static int oq_report(uint64_t ad, uint32_t t) {   // OP_REPORT_COUNTER(SAMPLES_P
     }
     oq_close();   // (draws after it begin a new query)
     if (g_oq_skip) g_oqs_reused++;
+    // (render conditions on the GPU, rc_eval): the count is one query's alone, or 0, when it starts from a reset, no draw counted without a query and no piece went before
+    if (!g_oq_skip && g_oq_fresh && !g_oq_lost && !g_oq_pieces) g_oq_one = g_oq_head == g_oq_seg0 ? OQ_ONE_ZERO : g_oq_head == g_oq_seg0 + 1 ? g_oq_seg0 + 1 : 0;
     post((pop){g_oq_skip ? 7 : 4, (uint32_t)g_oq_fresh, g_oq_lost, t, ad, g_oq_seg0, g_oq_head, .ord = (uint32_t)(g_oq_kres - 1), .fr = (uint32_t)g_oq_kframe, .k1 = g_oq_sk1, .k2 = g_oq_sk2, .ent = g_oq_sent, .seg = g_oq_seg});
     g_oq_seg0 = g_oq_head; g_oq_sk_set = 0; g_oq_sk1 = g_oq_sk2 = 0; g_oq_sent = 0; g_oq_skip = 0; g_oq_fresh = 0; g_oq_lost = 0; g_oq_seg++; g_oq_pieces = 0;
     if (split) vka_rp_end();
     return 1;
+}
+// Render conditions on the GPU (DM_VK_RC_GPU, rc_eval): each query's result, 32 bits, at its ring slot in one buffer, copied at the start of the submission after the one
+// that recorded it (rcg_copy, outside any pass, before oq_refill resets slots for later queries); the submission's first full barrier makes it visible to the predicates
+static struct { VkBuffer buf; VkDeviceMemory mem; PFN_vkCmdCopyQueryPoolResults copy; int on; } RCG;   // on: 0 not set up yet, 1 ready, -1 off
+static uint64_t g_oq_copied;   // the queries below this sequence number are in RCG.buf
+uint32_t vka_mem_type(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid);
+static int rcg_init(void) {
+    if (RCG.on) return RCG.on > 0;
+    if (!VKA_ENV("DM_VK_RC_GPU", 0)) { RCG.on = -1; return 0; }
+    if (g_oq != 1 || !OQ.pool) return 0;   // (the queries come with the first samples-passed reset or report)
+    RCG.on = -1;
+    if (!V.cond_render) { VLOG("render conditions on the GPU (DM_VK_RC_GPU): the device has no VK_EXT_conditional_rendering: decided on the CPU as before"); return 0; }
+    RCG.copy = (PFN_vkCmdCopyQueryPoolResults)vk.vkGetDeviceProcAddr(V.dev, "vkCmdCopyQueryPoolResults");
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = 4 * (VkDeviceSize)OQ_N, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT};
+    if (!RCG.copy || vk.vkCreateBuffer(V.dev, &bi, NULL, &RCG.buf)) { RCG.buf = VK_NULL_HANDLE; VRED("render conditions on the GPU: no buffer: decided on the CPU"); return 0; }
+    VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, RCG.buf, &mr);
+    uint32_t t = vka_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = t};
+    if (t == UINT32_MAX || vk.vkAllocateMemory(V.dev, &ai, NULL, &RCG.mem) || vk.vkBindBufferMemory(V.dev, RCG.buf, RCG.mem, 0)) {
+        vk.vkDestroyBuffer(V.dev, RCG.buf, NULL); RCG.buf = VK_NULL_HANDLE; VRED("render conditions on the GPU: no memory for the buffer: decided on the CPU"); return 0;
+    }
+    g_oq_copied = g_oq_head;   // (the queries before are not in it)
+    VLOG("render conditions on the GPU (DM_VK_RC_GPU): a condition on one query's count of an earlier submission predicates its draws (VK_EXT_conditional_rendering)");
+    return RCG.on = 1;
+}
+static int rcg_slot(uint64_t q1, VkDeviceSize *off) {   // q1 0: whether the GPU decides at all; else the predicate word of query q1 - 1, when it is in the buffer
+    if (RCG.on <= 0) return 0;
+    if (!q1) return 1;
+    if (q1 == OQ_ONE_ZERO) return 0;
+    uint64_t q = q1 - 1;
+    if (q >= g_oq_copied || g_oq_head - q >= OQ_N / 2) return 0;   // (recorded in this submission, or its slot may be taken again)
+    *off = 4 * (VkDeviceSize)(q % OQ_N); return 1;
+}
+static VkBuffer rcg_buf(void) { return RCG.buf; }
+static void rcg_copy(VkCommandBuffer cb) {   // a submission's start, before the encoder starts and before oq_refill
+    if (!rcg_init() || g_oq_head <= g_oq_copied) return;
+    uint64_t a = g_oq_copied, b = g_oq_head; if (b - a > OQ_N) a = b - OQ_N;
+    // The earlier submissions' query ends before the copy reads them (no wait bit: a query not available is not written, and its condition reads the slot's old word)
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT};
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    for (uint64_t q = a; q < b;) { uint32_t s = (uint32_t)(q % OQ_N), k = (uint32_t)(b - q < OQ_N - s ? b - q : OQ_N - s); RCG.copy(cb, OQ.pool, s, k, RCG.buf, 4 * (VkDeviceSize)s, 4, 0); q += k; }
+    g_oq_copied = b;
 }
 static void oq_refill(VkCommandBuffer cb) {   // (no hostQueryReset) at a submission's start, before its first query: the queries the completion thread has read, reset
     if (g_oq != 1 || OQ.host) return;
@@ -999,6 +1088,7 @@ void vka_rp_sub_begin(void) {
         }
         if (g_sqp) qf.reset(g_cb, g_sqp, (uint32_t)g_sq_base, SEGQ);
     }
+    rcg_copy(g_cb);    // (render conditions on the GPU: the earlier submissions' query results, before oq_refill resets slots)
     oq_refill(g_cb);   // (direct, before the encoder starts: no pass is open and no query of this submission has begun)
     vka_gp_sub_begin(g_cb, g_frame);
     vka_enc_start(g_cb);
@@ -1283,6 +1373,7 @@ void mtl_drain(void) { vka_pso_pause(1); vka_pso_save(1); mtl_present_flush(); m
 
 // ---------- Buffers ----------
 static void buf_copy(uint64_t src, uint64_t dst, uint64_t n) {
+    if (vka_tex_mip_copy(g_cb, src, dst, n)) return;
     vka_tex_gw_copy(src, dst, n);
     while (n) {
         VkBuffer sb, db; VkDeviceSize so, dof;

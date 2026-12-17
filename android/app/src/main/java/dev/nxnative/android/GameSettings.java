@@ -158,6 +158,7 @@ final class GameSettings {
         Ui.confirmDanger(a, a.getString(R.string.s2_restore_game_title, g.name), a.getString(R.string.s2_restore_game_message), a.getString(R.string.s2_restore), () -> {
             String id = g.titleId;
             Prefs.gameWindow(a, id, null);
+            Prefs.nativeSceneSize(a, id, false);
             Prefs.fpsCap(a, id, null);
             GpuDriver.choice(a, id, null);
             Prefs.gameEnv(a, id, null);
@@ -215,7 +216,19 @@ final class GameSettings {
         }
         builtinMods(a, g, scene);
         Ui.add(p, Ui.section(a, a.getString(R.string.s2_advanced)), 24);
-        GameGraphics.advancedRows(a, id, Ui.add(p, Ui.panel(a), 8), again);
+        LinearLayout advanced = Ui.add(p, Ui.panel(a), 8);
+        GameGraphics.advancedRows(a, id, advanced, again);
+        if (nativeSceneSupported(g, prof)) {
+            advanced.addView(new Ui.Setting(a, R.drawable.s2_ic_display, a.getString(R.string.s2_native_scene_size), null)
+                    .value(a.getString(R.string.s2_native_scene_size_note))
+                    .toggle(a, Prefs.nativeSceneSize(a, id), (button, on) -> Prefs.nativeSceneSize(a, id, on)).view);
+        }
+    }
+
+    private static boolean nativeSceneSupported(Game g, Profile profile) {
+        if (profile == null || profile.nativeSceneBuilds.isEmpty()) return false;
+        try { return profile.supportsNativeSceneSize(Pack.read(new File(g.packDir)).builds); }
+        catch (IOException e) { return false; }
     }
 
     /** The APK's assets as BuiltinMods reads them (assets/mods/&lt;title ID&gt;/&lt;folder&gt;/…, build.gradle nxProfileMods) */

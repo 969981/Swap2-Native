@@ -346,6 +346,9 @@
     <string name="s2_scene_720p">720p (mais rápido)</string>
     <string name="s2_scene_note">O tamanho em que o jogo desenha a cena 3D, pela própria tabela de resolução do jogo: quanto menor, menos pixels e imagem mais suave. A partir do próximo início.</string>
     <string name="s2_scene_stale">%1$s · ainda não criada para esta versão: escolha %1$s de novo para criá-la</string>
+    <string name="s2g_ga_romfs_overlay_incompatible">Um mod incompatível foi ignorado. Use um mod feito para esta versão do jogo.</string>
+    <string name="s2_native_scene_size">Redimensionar alvos da cena</string>
+    <string name="s2_native_scene_size_note">Usa buffers gráficos menores em 720p ou 540p. Vale na próxima abertura do jogo.</string>
     <string name="s2_scene_making">Criando a cena %1$s a partir dos arquivos do seu jogo…</string>
     <string name="s2_scene_made">Cena %1$s pronta: vale a partir do próximo início.</string>
     <string name="s2_scene_failed">Não foi possível criar a cena %1$s: %2$s</string>
@@ -871,5 +874,6 @@
     <string name="s2_gfx_effect_note">Desligado: o efeito não é desenhado, para mais quadros por segundo. Aplica na hora.</string>
     <string name="s2_gfx_effect_note_start">Desligado: versão mais leve do ajuste do próprio jogo, para mais quadros por segundo. Vale na próxima abertura.</string>
     <string name="s2_gfx_effect_shadows">Sombras</string>
+    <string name="s2_gfx_effect_near_shadows_hd">Sombras próximas em alta resolução</string>
     <string name="s2_gfx_effect_far_detail">Detalhe à distância</string>
 </resources>

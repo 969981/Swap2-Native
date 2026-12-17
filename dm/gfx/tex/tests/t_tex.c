@@ -328,6 +328,44 @@ int main(void) {
               (unsigned long long)nvn_tex_level_offset(&d, 1), (unsigned long long)L.size);
     }
 
+    // Layout oracle for the Vulkan readback of the nine RG8 terrain mips investigated in Ocarina of Time.
+    {
+        const uint8_t padding = 0xa5;
+        nvn_texdesc d = {.target = 1, .format = 0x0d, .flags = 0x200, .width = 260, .height = 260, .depth = 1, .levels = 9, .gob_order = 2};
+        nvn_texlayout layout;
+        nvn_tex_layout(&d, &layout);
+        uint8_t *storage = malloc(layout.size), *expected = malloc(layout.size), *copy = malloc(layout.size);
+        uint8_t *linear = malloc(d.width * d.height * 2), *out = malloc(d.width * d.height * 2);
+        if (!storage || !expected || !copy || !linear || !out) return 1;
+        memset(storage, padding, layout.size);
+        memset(expected, padding, layout.size);
+        for (unsigned level = 0; level < d.levels; level++) {
+            uint32_t row = mipd(d.width, level) * 2, rows = mipd(d.height, level);
+            unsigned th, td;
+            nvn_tex_level_tiles(&d, level, &th, &td);
+            uint64_t start = nvn_tex_level_offset(&d, level);
+            uint32_t pitch = 64 * nvn_tex_level_gobs(&d, level);
+            for (uint32_t y = 0; y < rows; y++) for (uint32_t x = 0; x < row; x++) {
+                uint8_t byte = (uint8_t)(31 * level + 5 * x + 11 * y);
+                uint64_t offset = start + nvn_bl_offset_o(x, y, 0, pitch, rows, th, td, 1);
+                if (offset >= layout.size) return 1;
+                expected[offset] = byte;
+                linear[y * row + x] = byte;
+            }
+            CHECK(!nvn_swizzle(&d, level, 0, linear, row, storage), "Zelda RG8 mip %u packing failed", level);
+        }
+        CHECK(!memcmp(storage, expected, layout.size), "Zelda RG8 mip bytes or tiled padding changed");
+        memcpy(copy, storage, layout.size);
+        for (unsigned level = 0; level < d.levels; level++) {
+            uint32_t row = mipd(d.width, level) * 2, rows = mipd(d.height, level);
+            CHECK(!nvn_deswizzle(&d, level, 0, copy, out, row), "Zelda RG8 copied mip %u unpacking failed", level);
+            for (uint32_t y = 0; y < rows; y++) for (uint32_t x = 0; x < row; x++)
+                linear[y * row + x] = (uint8_t)(31 * level + 5 * x + 11 * y);
+            CHECK(!memcmp(out, linear, row * rows), "Zelda RG8 copied mip %u has the wrong data", level);
+        }
+        free(out); free(linear); free(copy); free(expected); free(storage);
+    }
+
     printf("%s: %d/%d checks passed\n", fails ? "RED" : "all passed", checks - fails, checks);
     return fails ? 1 : 0;
 }

@@ -515,7 +515,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // Game resolution: the game's own setting, else the main screen's: the window size the host gives the game (window_fn), or the graphics scale and operation
             // mode that give that size (graphics_scale rows), as its profile says (Profile.resolutionEnv); nothing for a game with neither
             Profile prof = Profile.of(id);
-            if (prof != null) env.addAll(prof.resolutionEnv(Prefs.gameWindow(this, id)));
+            if (prof != null) {
+                env.addAll(prof.resolutionEnv(Prefs.gameWindow(this, id)));
+                if (Prefs.nativeSceneSize(this, id) && prof.supportsNativeSceneSize(pack.builds))
+                    env.add("DM_KTGL_SCENE_SIZE=1");
+            }
             // Upscaler (Game settings): FSR 1 in place of agl's NDSR networks, with the profile's input encoding (Profile.ndsrEnv); nothing for a game without them
             if (prof != null) env.addAll(prof.ndsrEnv(Prefs.ndsr(this, id)));
             // Scene resolution 720p (Game settings): the RomFS overlay made on the phone from the player's files, while it matches this pack (SceneOverlay)
@@ -581,6 +585,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 env.add("DM_VK_MEM_CENSUS_S=5");
                 env.add("DM_VK_PLACED_KILLS=0");   // a run of the diagnosis is what it says it is: no switch to the alias by itself, and its deaths are not counted (vka_placedkill.h)
             }
+            List<String> blockedOverlays = prof == null ? List.of() : RomfsOverlayGuard.filter(env, files, pack.version, prof.overlayBlock);
             Fsr.started(this, env);   // the FSR values this run starts with (env.txt and env-<id>.txt win), which the in-game panel shows
             String testCrash = null;
             for (String kv : env) {
@@ -613,6 +618,10 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (envProblem != null) Native.note("[RED] env.txt: " + envProblem);
             if (aocLine != null) Native.note(aocLine);
             for (String n : aocProblems) Native.note(n);
+            if (!blockedOverlays.isEmpty()) {
+                Native.note("[RED] RomFS overlay skipped for pack version " + pack.version + ": " + String.join(", ", blockedOverlays));
+                android.widget.Toast.makeText(this, R.string.s2g_ga_romfs_overlay_incompatible, android.widget.Toast.LENGTH_LONG).show();
+            }
             if (sceneNote != null) {
                 Native.note(sceneNote);
                 android.widget.Toast.makeText(this, getString(staleFoliage ? R.string.s2_scene_stale : R.string.s2_scene_not_ready, staleScene), android.widget.Toast.LENGTH_LONG).show();

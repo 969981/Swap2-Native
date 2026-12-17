@@ -214,7 +214,7 @@ typedef struct { int64_t stride; int image; } p_copy_stride;   // image: SetCopy
 typedef struct { uint64_t addr, size; uint32_t value, _pad; } p_clear_buf;   // buffer filled with a 32-bit value (ClearBuffer)
 typedef struct { float rgba[4]; } p_blend_color;
 typedef struct { float ref; } p_alpha_ref;
-typedef struct { uint16_t compute, offset; uint32_t size; uint8_t data[]; } p_push_const;   // NVN2 push constants: the bytes at offset in the graphics or compute block (DMSH_PUSH_*)   // SetAlphaRef: the reference of the alpha test (ColorStateSetAlphaTest; nvn_mtl.m at_bind)
+typedef struct { uint8_t compute, slot; uint16_t offset; uint32_t size; uint8_t data[]; } p_push_const;   // NVN2 push / stage constants: root table slot 0..7 at offset in the graphics or compute block (c[24 + slot], DMSH_PUSH_*)
 // NVN2's DLSS evaluation (hle_nvn.c "NVN2's DLSS"): the textures the game hands it, the network's output size and flags, the input and output subrectangles, and the frame's values
 enum { DLSS_COLOR, DLSS_DEPTH, DLSS_MOTION, DLSS_OUTPUT, DLSS_BIAS, DLSS_EXPOSURE, DLSS_TEXTURES };
 typedef struct { const tex_t *tex[DLSS_TEXTURES]; uint64_t net; int32_t iw, ih, ow, oh, base[DLSS_TEXTURES][2]; float mv[2], jitter[2], pre_exposure; uint32_t flags, reset; } p_dlss;

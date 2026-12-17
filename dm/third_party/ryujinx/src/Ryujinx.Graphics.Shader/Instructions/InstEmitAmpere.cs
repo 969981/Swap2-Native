@@ -259,10 +259,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
             return new ASrc(AKind.Cbuf, offset, bank, neg, abs);
         }
 
-        // NVN2 compute shaders lay out their driver constants in c[0] per shader (the control section counts them, QueryAmpereComputeC0Layout): from 0x10, the push
-        // constants, then a 0x10-byte entry per uniform buffer slot, then one per storage buffer slot, then an 8-byte handle per texture slot, then per image slot (all
-        // 205 compute shaders of Donkey Kong Bananza read their c[0] that way). They are mapped to the places the build's reflection and the host know: the push
-        // constants to c[24] (where the graphics stages read theirs), uniform slot r to c[0] + 0x210 + 0x10 r and storage slot s to c[0] + 0x310 + 0x10 s (NVN's
+        // NVN2 compute shaders lay out their driver constants in c[0] per shader (the control section counts them, QueryAmpereComputeC0Layout): from 0x10, up to eight
+        // push / stage constant root tables (control +0xa9..+0xb0, each rounded up to 0x10 bytes), then a 0x10-byte entry per uniform buffer slot, then one per storage
+        // buffer slot, then an 8-byte handle per texture slot, then per image slot. They are mapped to the places the build's reflection and the host know: root table k
+        // (0..7) to c[24 + k] (matching the graphics stages' c[24..31]), uniform slot r to c[0] + 0x210 + 0x10 r and storage slot s to c[0] + 0x310 + 0x10 s (NVN's
         // compute tables), texture slot t to c[2] + 0x20 + 8 t and image slot i to c[2] + 0x120 + 8 i (NVN's handle tables). Other offsets stay.
         private static (int Bank, int Offset) AMapC0(EmitterContext context, int bank, int offset)
         {
@@ -273,16 +273,22 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 return (bank, offset);
             }
 
-            int ubos = layout[0], ssbos = layout[1], textures = layout[2], size = layout[3], push = (layout[4] + 0xf) & ~0xf;
-            int ub = 0x10 + push;
+            int ubos = layout[0], ssbos = layout[1], textures = layout[2], size = layout[3];
+            int nPush = Math.Min(8, layout.Length - 4);
+            int cur = 0x10;
+            for (int k = 0; k < nPush; k++)
+            {
+                int push = (layout[4 + k] + 0xf) & ~0xf;
+                if (push > 0 && offset >= cur && offset < cur + push)
+                {
+                    return (24 + k, offset - cur);
+                }
+                cur += push;
+            }
+            int ub = cur;
             int sb = ub + 0x10 * ubos;
             int hb = sb + 0x10 * ssbos;
             int ib = hb + 8 * textures;
-
-            if (offset >= 0x10 && offset < ub)
-            {
-                return (24, offset - 0x10);
-            }
 
             if (offset >= ub && offset < sb)
             {
