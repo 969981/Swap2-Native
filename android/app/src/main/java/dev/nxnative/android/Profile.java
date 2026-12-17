@@ -41,6 +41,15 @@ final class Profile {
     String release = "";   // the first release date (build.gradle releaseOf): the profile's release row, "YYYY-MM-DD", or "" (none: the library's sort by release date puts it last)
     String deltaFile = "";   // the downloaded shader delta manifest that counts for this game (ProfileFetch.apply; DMSH_VK_MANIFEST for the shader step), "" for the APK's
     String scene = "";   // the Scene resolution (build.gradle sceneOf): "<scale>/<expected original scales, ','>[/<label>=<scale>|…]" from scene_scale_palette and scene_preset, or "" (not offered)
+    String overlayBlock = "";   // romfs_overlay_block rows bundled with the APK (RomfsOverlayGuard)
+    String nativeSceneBuilds = "";   // native_scene_size rows for builds supported by the Android host
+
+    boolean supportsNativeSceneSize(List<String> packBuilds) {
+        if (nativeSceneBuilds.isEmpty()) return false;
+        for (String build : nativeSceneBuilds.split(","))
+            if (packBuilds.contains("main=" + build)) return true;
+        return false;
+    }
 
     /** The launcher's keys of a downloaded game.tsv (ProfileFetch.apply): what the launcher alone reads, never the shader or rewriter inputs, nor ndsr (the shader map's) */
     void launcherKeys(Profile d) {
@@ -201,6 +210,8 @@ final class Profile {
             p.texSoft = c.length > 24 && c[24].matches("on|off") ? c[24] : "";
             p.eventWait = c.length > 25 && c[25].matches("on|off") ? c[25] : "";
             p.textPatch = c.length > 26 && c[26].matches(TEXT_PATCHES) ? c[26] : "";
+            p.overlayBlock = c.length > 27 ? c[27] : "";
+            p.nativeSceneBuilds = c.length > 28 ? c[28] : "";
             out.add(p);
         }
         return Collections.unmodifiableList(out);

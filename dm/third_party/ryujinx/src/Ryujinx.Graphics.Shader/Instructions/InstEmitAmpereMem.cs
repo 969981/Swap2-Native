@@ -158,11 +158,6 @@ namespace Ryujinx.Graphics.Shader.Instructions
         {
             AmpereOp x = new(context.CurrOp);
 
-            if (!x.Bit(77) && x.Ra != RegisterConsts.RegisterZeroIndex)
-            {
-                throw AFail(context, "ALD with an offset register and an address");
-            }
-
             EmitAld(context, x.Rd, x.Ra, x.Rb, x.Bits(40, 50), x.Bits(74, 76), x.Bit(76), x.Bit(79), x.Bit(77));
         }
 
@@ -170,11 +165,6 @@ namespace Ryujinx.Graphics.Shader.Instructions
         public static void AAst(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
-
-            if (!x.Bit(77) && x.Ra != RegisterConsts.RegisterZeroIndex)
-            {
-                throw AFail(context, "AST with an offset register and an address");
-            }
 
             EmitAst(context, x.Ra, x.Rb, x.Bits(40, 50), x.Bits(74, 76), x.Bit(76), x.Bit(77));
         }

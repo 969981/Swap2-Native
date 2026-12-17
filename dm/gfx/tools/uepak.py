@@ -182,10 +182,14 @@ def footer(f):
     if ioff + isz > f.seek(0, 2): raise ValueError(f'the index ({isz:#x} bytes at {ioff:#x}) runs past the end of the pak')
     return enc, ioff, isz, methods, ver
 
-def read_range(f, off, n, what):
+def read_range(f, off, n, what, *, length=None):
     """n bytes of the file at off, after checking that they lie inside it: a size from a damaged pak would otherwise be allocated by f.read first (up to 2^64)"""
-    if off < 0 or n < 0 or off + n > f.seek(0, 2): raise ValueError(f'{what}: {n:#x} bytes at {off:#x} do not lie inside the file')
-    f.seek(off); return f.read(n)
+    if length is None: length = f.seek(0, 2)
+    if off < 0 or n < 0 or off + n > length: raise ValueError(f'{what}: {n:#x} bytes at {off:#x} do not lie inside the file')
+    f.seek(off)
+    data = f.read(n)
+    if len(data) != n: raise ValueError(f'{what}: short read of {n:#x} bytes at {off:#x}')
+    return data
 
 def code_keys(img, lo):
     """32-byte keys that main's code stores from two 16-byte literals: stp qA, qB, [x0] after ldr qA / qB, each from an adrp page plus its offset, within 8 instructions before it.
@@ -227,6 +231,8 @@ class Pak:
     def __init__(self, path, key=None):
         self.path, self.key = path, key; self.f = open(path, 'rb')
         enc, ioff, isz, self.methods, self.version = footer(self.f)
+        # Pak extents are immutable for a scan. Seeking to EOF for each block breaks buffered and streamed reads.
+        self.length = self.f.tell()
         if enc and not key: raise ValueError(f'{path}: the index is encrypted and no key was given')
         r = R(self.read_at(ioff, isz, enc), what=f'{path}: the index')
         self.mount = r.fstr(); self.count = r.take('<i')
@@ -251,8 +257,9 @@ class Pak:
             dn = d.fstr()
             for _ in range(d.take('<i')): fn = d.fstr(); self.files[(dn + fn).lstrip('/')] = d.take('<i')
     def read_at(self, off, n, enc):
+        if n < 0: raise ValueError(f'{self.path}: negative read length {n}')
         if enc and not self.key: raise ValueError(f'{self.path}: {n:#x} encrypted bytes at {off:#x} and no key was given')
-        b = read_range(self.f, off, (n + 15) & ~15 if enc else n, self.path)
+        b = read_range(self.f, off, (n + 15) & ~15 if enc else n, self.path, length=self.length)
         return aes_decrypt(self.key, b)[:n] if enc else b
     def entry(self, path):
         if self.version in LEGACY: return self.files[path]
@@ -326,7 +333,7 @@ def lz4_raw(b, k, where):
 
 def lz4_shaders(b, a):
     """Every shader of an archive decoded as an LZ4 block (Unreal Engine 4.26 and later compress shaders with LZ4 unless the project picks another format: DRAGON QUEST VII Reimagined's
-    64,949), or None when one of the compressed ones is no LZ4 block that decodes to its raw size as an LSLG record (Octopath Traveler 0's Oodle: the game's own decoder is needed)"""
+    64,949), or None when a compressed block does not decode to a known shader record (Octopath Traveler 0's Oodle: the game's own decoder is needed)"""
     import lz4.block
     out = []
     for off, size, raw, _ in a['shaders']:
@@ -335,7 +342,7 @@ def lz4_shaders(b, a):
         if raw > LZ4_RATIO * len(c): return None   # more than an LZ4 block of this size can hold
         try: d = lz4.block.decompress(c, uncompressed_size=raw)
         except Exception: return None
-        if len(d) != raw or d[:4] != b'LSLG': return None
+        if len(d) != raw or (d[:4] != b'LSLG' and sage_sections(d) is None): return None
         out.append(d)
     return out
 
@@ -501,6 +508,21 @@ def job(romfs, main_nso, work, decode=None):
     Oodle-compressed, two layers, so they need decode (OodleHost: the game's decoder over a pipe) rather than the job"""
     os.makedirs(os.path.join(work, 'archives'), exist_ok=True)
     img, lo, hi = nso_image(main_nso); key = None; listing, recs = [], []
+    staged = set()
+
+    def stage_archive(name, data):
+        # The decoder job and its result map address records by archive name and index.
+        # Different directories and containers can carry the same archive basename.
+        stem, ext = os.path.splitext(name)
+        serial = 1
+        while name.casefold() in staged:
+            serial += 1
+            name = f'{stem}.{serial}{ext}'
+        staged.add(name.casefold())
+        with open(os.path.join(work, 'archives', name), 'wb') as f:
+            f.write(data)
+        return name
+
     tocs = io_tocs(romfs)
     libs = [t for t in tocs if t.of_type(IO_SHADER_LIBRARY)]
     if libs and not decode: raise ValueError(f'{libs[0].path}: IoStore shader libraries need the game\'s decoder (decode)')
@@ -515,7 +537,7 @@ def job(romfs, main_nso, work, decode=None):
             if t.ids[i] in seen: continue   # a library the patch container replaces: its chunk ID is the same, and its tables are the current ones
             seen.add(t.ids[i])
             name = io_library_name(t, i, names) + '.ushaderbytecode'; b = io_archive(t, i, decode, chunk.get)
-            open(os.path.join(work, 'archives', name), 'wb').write(b)
+            name = stage_archive(name, b)
             listing.append(dict(name=name, pak=os.path.relpath(t.path, romfs), path=f'chunk {t.ids[i].hex()}', shaders=len(archive(b)['shaders']), compressed=0, compression='IoStore, decoded'))
     for pak in unreal_paks(romfs, inline=False):
         with open(pak, 'rb') as f: enc = footer(f)[0]
@@ -529,7 +551,7 @@ def job(romfs, main_nso, work, decode=None):
             raws = lz4_shaders(b, a)
             if comp and raws: b = decoded_archive(b, raws); comp, how = [], 'LZ4'   # decoded here: the Oodle job gets none of them
             else: how = 'Oodle' if comp else ''
-            open(os.path.join(work, 'archives', name), 'wb').write(b)
+            name = stage_archive(name, b)
             for i in comp:
                 off, size, raw, _ = a['shaders'][i]; recs.append((name, i, b[a['code'] + off:a['code'] + off + size], raw))
             listing.append(dict(name=name, pak=os.path.relpath(pak, romfs), path=path, shaders=len(a['shaders']), compressed=len(comp), compression=how))
@@ -556,6 +578,21 @@ def finish(work, out):
         raws = [dec.get((x['name'], i)) or src[a['code'] + off:a['code'] + off + size] for i, (off, size, _, _) in enumerate(a['shaders'])]
         tmp = os.path.join(out, x['name'] + '.partial'); open(tmp, 'wb').write(decoded_archive(src, raws)); os.replace(tmp, os.path.join(out, x['name']))
     return [x['name'] for x in meta['archives']]
+
+def sage_sections(data):
+    """Return the sized control and code sections in an Unreal SP_GLSL_SAGE record, or None."""
+    magic = b'\x34\x12\x76\x98\xc9\0\0\0'
+    ctl_at = data.find(magic, 12)
+    while ctl_at != -1 and ctl_at + 0x57 <= len(data):
+        ctl_size = struct.unpack_from('<I', data, ctl_at - 4)[0]
+        code_size = struct.unpack_from('<I', data, ctl_at + 0x44)[0]
+        code_at = ctl_at - 4 - code_size
+        if 0x57 <= ctl_size <= len(data) - ctl_at and code_size and code_at >= 4:
+            if struct.unpack_from('<I', data, code_at - 4)[0] == code_size:
+                return data[ctl_at:ctl_at + ctl_size], data[code_at:ctl_at - 4]
+        ctl_at = data.find(magic, ctl_at + len(magic))
+    return None
+
 
 def lslg(s):
     """A decoded Switch shader (LSLG): 'LSLG', a stage tag (SV vertex, SP pixel, SC compute, ...), a header with the shader's source name, then u32 code length, the code area,

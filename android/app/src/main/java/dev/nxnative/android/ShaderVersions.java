@@ -14,7 +14,8 @@ final class ShaderVersions {
         {"706d0c7262fa", "0.2.0-beta", "0.2.0.2-beta"},
         {"b103fbe53956", "0.2.1-beta", "0.2.3-beta"},
         {"e6fc460985c3", "0.2.4-beta", "0.2.4-beta"},
-        {"223b4be0c856", "0.2.4.1-beta", null},
+        {"223b4be0c856", "0.2.4.1-beta", "0.2.5-beta"},
+        {"ae007b6c56ae", "0.2.6-beta", null},
     };
 
     /**

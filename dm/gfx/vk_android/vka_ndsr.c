@@ -614,9 +614,9 @@ static void log_sizes(const vka_dstate *d, uint64_t key, const vka_res *t, const
              enc ? "sqrt" : "linear", map ? "push bank" : "full-image", iw, ih, ow, oh, t->tid, o->tid, b ? (int)b->f.vk : 0,
              pack ? "without storage support: packed words through an R32_UINT view" : "stored as floats");
     }
-    if (g_sw.log && !g_log[i].push) {   // agl's c24 as the dispatch sees it (vka_bstate.push[1], the bytes vka_drv_fill copies for DMSH_PUSH_BANK)
+    if (g_sw.log && !g_log[i].push) {   // agl's c24 as the dispatch sees it (vka_bstate.push[1][0], the bytes vka_drv_fill copies for DMSH_PUSH_BANK)
         g_log[i].push = 1;
-        const uint8_t *p = d->b.push[1];
+        const uint8_t *p = d->b.push[1][0];
         for (int row = 0; row < 8; row++) {
             uint32_t u[4]; float f[4]; memcpy(u, p + 16 * row, 16); memcpy(f, p + 16 * row, 16);
             VLOG("NDSR %016llx c24[%d] = %08x %08x %08x %08x (%g %g %g %g) (%d %d %d %d)", (unsigned long long)key, row, u[0], u[1], u[2], u[3], f[0], f[1], f[2], f[3],

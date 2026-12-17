@@ -294,8 +294,15 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
                 Dim dim = GetDim(image.Type);
 
+                SpvInstruction sampledType = image.Format switch
+                {
+                    TextureFormat.R64Uint => context.TypeInt(64, false),
+                    TextureFormat.R64Sint => context.TypeInt(64, true),
+                    _ => context.GetType(image.Format.GetComponentType()),
+                };
+
                 SpvInstruction imageType = context.TypeImage(
-                    context.GetType(image.Format.GetComponentType()),
+                    sampledType,
                     dim,
                     image.Type.HasFlag(SamplerType.Shadow),
                     image.Type.HasFlag(SamplerType.Array),
@@ -364,6 +371,8 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 TextureFormat.R32Float => ImageFormat.R32f,
                 TextureFormat.R32Uint => ImageFormat.R32ui,
                 TextureFormat.R32Sint => ImageFormat.R32i,
+                TextureFormat.R64Uint => ImageFormat.R64ui,
+                TextureFormat.R64Sint => ImageFormat.R64i,
                 TextureFormat.R8G8Unorm => ImageFormat.Rg8,
                 TextureFormat.R8G8Snorm => ImageFormat.Rg8Snorm,
                 TextureFormat.R8G8Uint => ImageFormat.Rg8ui,

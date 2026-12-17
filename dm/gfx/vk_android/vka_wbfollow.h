@@ -17,6 +17,7 @@ static inline int wbf_follows(int gpu_owned, int linear_wb, int wb_pending, uint
 // only reads it. The host's own passes ask for VKA_VIEW_STORAGE alone: they write their output
 #define VKA_VIEW_STORAGE 1
 #define VKA_VIEW_RO 2
+#define VKA_VIEW_ATOMIC 4
 // A draw's image binding as that argument: storage_desc a storage-image descriptor, flags the binding's DMSH_VK_BF_*, rw DMSH_VK_BF_RW (vk_android_build.py m_writes: an
 // OpImageWrite or an atomic on the variable). A shader image the shader only reads is read-only: Mario Tennis Fever's text compute reads its linear glyph cache as image 0
 static inline int wbf_view_of_binding(int storage_desc, unsigned flags, unsigned rw) { return !storage_desc ? 0 : (flags & rw) ? VKA_VIEW_STORAGE : VKA_VIEW_STORAGE | VKA_VIEW_RO; }

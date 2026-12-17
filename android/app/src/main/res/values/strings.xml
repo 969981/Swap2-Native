@@ -354,6 +354,9 @@
     <string name="s2_scene_720p">720p (faster)</string>
     <string name="s2_scene_note">The size the game draws its 3D scene at, through its own resolution table: a lower one draws fewer pixels and looks softer. From the next start.</string>
     <string name="s2_scene_stale">%1$s · not made for this version yet: choose %1$s again to make it</string>
+    <string name="s2g_ga_romfs_overlay_incompatible">An incompatible mod was skipped. Use a mod made for this game version.</string>
+    <string name="s2_native_scene_size">Resize scene targets</string>
+    <string name="s2_native_scene_size_note">Uses smaller graphics buffers with 720p or 540p. Applies at next start.</string>
     <string name="s2_scene_making">Making the %1$s scene from your game files…</string>
     <string name="s2_scene_made">%1$s scene ready: it applies from the next start.</string>
     <string name="s2_scene_failed">The %1$s scene could not be made: %2$s</string>
@@ -879,6 +882,7 @@
     <string name="s2_gfx_effect_note">Off: the effect is not drawn, for more frames per second. Applies at once.</string>
     <string name="s2_gfx_effect_note_start">Off: lighter version of the game\'s own setting, for more frames per second. Applies at the next start.</string>
     <string name="s2_gfx_effect_shadows">Shadows</string>
+    <string name="s2_gfx_effect_near_shadows_hd">High-resolution nearby shadows</string>
     <string name="s2_gfx_effect_far_detail">Distant detail</string>
     <string name="s2_up_fsr1" translatable="false">FSR 1</string>
     <string name="s2_up_sgsr2" translatable="false">SGSR 2</string>

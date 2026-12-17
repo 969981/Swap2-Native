@@ -74,6 +74,14 @@ final class Prefs {
     static void gameWindow(Context c, String titleId, String v) { put(c, gameKey("window", titleId), v); }
     static boolean ownWindow(Context c, String titleId) { return of(c).contains(gameKey("window", titleId)); }
 
+    static boolean nativeSceneSize(Context c, String titleId) { return of(c).getBoolean(gameKey("native_scene_size", titleId), false); }
+    static void nativeSceneSize(Context c, String titleId, boolean on) {
+        String key = gameKey("native_scene_size", titleId);
+        SharedPreferences.Editor edit = of(c).edit();
+        if (on) edit.putBoolean(key, true); else edit.remove(key);
+        edit.commit();
+    }
+
     /**
      * The frame rate cap (the in-game panel): -1 = not set (the game profile's fps_target), 0 = the game's own, else 15, 20, 30 or 60. DM_FPS_TARGET for the host at
      * start, and Native.fpsCapSet while the game runs. A DM_FPS_TARGET line in env.txt overrides it for a run. 40 and 45 are no longer offered (they did not hold):

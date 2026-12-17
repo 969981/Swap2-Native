@@ -35,6 +35,13 @@
 
 ## RomFS images
 
+### A known incompatible RomFS mod hangs after a game update
+
+- **Symptom:** on Android, a game that booted with a RomFS mod on an earlier version can hang at a black screen with the same mod configured after an update.
+- **Cause:** an overlay can replace an asset index with a version from an earlier build, while the updated game and its archives need the updated index.
+- **Fix:** a `romfs_overlay_block` profile row identifies the affected pack version and a file in the incompatible layer by relative path, byte count and SHA-256. Android's `RomfsOverlayGuard` checks the final `DM_ROMFS_OVERLAY` value before starting the host, omits matching directories for that run, and shows a warning. Other layers keep their precedence. The files and the configured overlay list stay in place.
+- **Found on:** [Pokopia 3.0.0](../../dm/games/0400A3A01EE4C000/README.md#update-300), with its older PT-BR translation.
+
 ### RomFS folder transfers fail or leave stale game files
 
 - **Symptom:** `devicectl` copying a large RomFS folder fails with POSIX error 24 (`EMFILE`) or spends most of its time on small files; deleting an old folder during iOS startup hits the launch watchdog. A push after changing extracted files can also keep sending old assets if an image is reused solely because it exists.

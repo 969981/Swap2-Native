@@ -200,6 +200,36 @@ static void nvn_api(int api[2]) {
     LOG("[nvn] device API %d.%d (SDK %d%s)", api[0], api[1], m, dm_sdk_ounce() ? ", Switch 2" : "");
 #endif
 }
+#if PLAT_ANDROID
+// Raise the first command block a caller chooses using the device minimum. The game owns all
+// blocks as before. An opt-in for engines that allocate many overflow blocks under one lock.
+static pthread_once_t g_cmd_min_once = PTHREAD_ONCE_INIT;
+static int g_cmd_min;
+static void cmd_min_init(void) {
+    const char *e = getenv("DM_NVN_COMMAND_MIN");
+    if (!e || !*e || !strcmp(e, "0")) return;
+    char *end;
+    long n = strtol(e, &end, 10);
+    if (*end || n < 512 || n > 65536 || n % 256) {
+        LOG("[RED] DM_NVN_COMMAND_MIN must be a multiple of 256 bytes between 512 and 65536");
+        return;
+    }
+    g_cmd_min = (int)n;
+}
+
+static void cmd_min_override(unsigned item, int *out) {
+    if (item != NVN_DEVICE_INFO_COMMAND_BUFFER_MIN_COMMAND_SIZE) return;
+    pthread_once(&g_cmd_min_once, cmd_min_init);
+    if (g_cmd_min > *out) {
+        static atomic_flag noted = ATOMIC_FLAG_INIT;
+        if (!atomic_flag_test_and_set_explicit(&noted, memory_order_relaxed))
+            LOG("[nvn] command buffer minimum: %d -> %d bytes (DM_NVN_COMMAND_MIN)", *out, g_cmd_min);
+        *out = g_cmd_min;
+    }
+}
+#else
+#define cmd_min_override(item, out) ((void)0)
+#endif
 NVN(nvnDeviceGetInteger, void, const NVNdevice *d, NVNdeviceInfo what, int *out) {
     (void)d;
     unsigned w = (unsigned)what;
@@ -209,7 +239,12 @@ NVN(nvnDeviceGetInteger, void, const NVNdevice *d, NVNdeviceInfo what, int *out)
     if (dm_sdk_ounce() && w < sizeof g_devinfo2 / sizeof *g_devinfo2 && (g_devinfo2[w] != DEVINFO_RT || w >= sizeof g_devinfo / sizeof *g_devinfo)) {
         if (g_devinfo2[w] == DEVINFO_RT) { LOG("[RED] nvnDeviceGetInteger item %#x: NVN2 reads it from the GPU at run time, not known here; returning 0", w); *out = 0; return; }
         *out = w <= 1 ? 0 : g_devinfo2[w];
-        if (w > 1) { dm_sdk_nvn2_item(w, out); OLOG("DeviceGetInteger %#x -> %d (NVN2)", w, *out); return; }   // the sdk's own constant where its switch has one: the GPU code versions move with the SDK
+        if (w > 1) {
+            dm_sdk_nvn2_item(w, out);   // the SDK's own constant where its switch has one
+            cmd_min_override(w, out);
+            OLOG("DeviceGetInteger %#x -> %d (NVN2)", w, *out);
+            return;
+        }
     } else if (w == 0x67) { *out = 256; return; }
     if (w >= sizeof g_devinfo / sizeof *g_devinfo) { LOG("[RED] nvnDeviceGetInteger unknown item %#x, returning 0", w); *out = 0; return; }
     *out = g_devinfo[w];
@@ -222,6 +257,7 @@ NVN(nvnDeviceGetInteger, void, const NVNdevice *d, NVNdeviceInfo what, int *out)
         *out = w == 0x2E ? cur[0] : cur[1];
     }
     if (w <= 1) { pthread_once(&g_api_once, api_find); *out = g_api[w]; }   // once for every thread: a second thread reading api[] half written answered minor -1 (Mario Kart World then makes no graphics system)
+    cmd_min_override(w, out);
     OLOG("DeviceGetInteger %#x -> %d", w, *out);
 }
 NVN(nvnDeviceGetImageHandle, NVNimageHandle, const NVNdevice *d, int id) { (void)d; return (NVNimageHandle)id; }
@@ -3153,16 +3189,16 @@ HLE_FORCE("_Z35nvnTextureInitializeFromNativeImageP10NVNtextureP14NVNnativeImage
     return h_nvnTextureInitialize(t, &tb);
 }
 
-// NVN2 push constants: (command buffer, a word seen 0, byte offset, size, data). The bytes form a constant block of the graphics stages or of compute, which their shaders read
-// as c[24] (DMSH_PUSH_BANK; NVN2 compute's own c0 layout starts with them, which the translator maps there). Donkey Kong Bananza's upscaler pushes (1 / w, 1 / h, w, h) of its
-// target for its graphics passes, and two integer rectangles (source, destination) for its compute network
-static void push_const(NVNcommandBuffer *c, int compute, uint64_t w, uint64_t off, uint64_t n, const void *data) {
-    if (w) { static int once; if (!once++) LOG("[RED] push constants with the word before the offset %#llx: its meaning is not known", (unsigned long long)w); }
-    if (off + n > DMSH_PUSH_SIZE || !data) { static int k; if (k++ < 8) LOG("[RED] push constants at %#llx + %#llx: beyond the host's %#x-byte block, dropped", (unsigned long long)off, (unsigned long long)n, DMSH_PUSH_SIZE); return; }
-    p_push_const *r = RECN(c, OP_PUSH_CONST, p_push_const, data, n); r->compute = (uint16_t)compute; r->offset = (uint16_t)off; r->size = (uint32_t)n; memcpy(r->data, data, n);
+// NVN2 push / stage constants: (command buffer, root table slot 0..7, byte offset, size, data). The bytes form up to eight DMSH_PUSH_SIZE blocks for graphics stages and eight for
+// compute, which shaders read as c[24 + slot] (DMSH_PUSH_BANK + slot; NVN2 compute's c0 root tables from +0x10 map there in AMapC0). Donkey Kong Bananza's upscaler pushes slot 0
+// with (1 / w, 1 / h, w, h) for its graphics passes and two integer rectangles for its compute network.
+static void push_const(NVNcommandBuffer *c, int compute, uint64_t slot, uint64_t off, uint64_t n, const void *data) {
+    if (slot >= 8) { static int once; if (!once++) LOG("[RED] push constants with slot %#llx: outside the 8 NVN2 root tables, dropped", (unsigned long long)slot); return; }
+    if (off + n > DMSH_PUSH_SIZE || !data) { static int k; if (k++ < 8) LOG("[RED] push constants slot %llu at %#llx + %#llx: beyond the host's %#x-byte block, dropped", (unsigned long long)slot, (unsigned long long)off, (unsigned long long)n, DMSH_PUSH_SIZE); return; }
+    p_push_const *r = RECN(c, OP_PUSH_CONST, p_push_const, data, n); r->compute = (uint8_t)(compute != 0); r->slot = (uint8_t)slot; r->offset = (uint16_t)off; r->size = (uint32_t)n; memcpy(r->data, data, n);
 }
-NVN_NOPROTO(nvnCommandBufferPushGraphicsConstants, void, NVNcommandBuffer *c, uint64_t w, uint64_t off, uint64_t n, const void *data) { push_const(c, 0, w, off, n, data); }
-NVN_NOPROTO(nvnCommandBufferPushComputeConstants, void, NVNcommandBuffer *c, uint64_t w, uint64_t off, uint64_t n, const void *data) { push_const(c, 1, w, off, n, data); }
+NVN_NOPROTO(nvnCommandBufferPushGraphicsConstants, void, NVNcommandBuffer *c, uint64_t slot, uint64_t off, uint64_t n, const void *data) { push_const(c, 0, slot, off, n, data); }
+NVN_NOPROTO(nvnCommandBufferPushComputeConstants, void, NVNcommandBuffer *c, uint64_t slot, uint64_t off, uint64_t n, const void *data) { push_const(c, 1, slot, off, n, data); }
 
 // ---------- NVN2's DLSS ----------
 // A Switch 2 game calls DLSS through NVN itself (Fire Emblem Fortune's Weave's gfxa::TaskDLSS: main+0x1913b48 makes the network, main+0xb70f00 evaluates it): a neural network on NVIDIA's GPU, with

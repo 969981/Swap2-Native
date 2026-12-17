@@ -842,6 +842,8 @@ void vka_present_init(void) {
 // The present in two steps: the ticket when the game presents (vka_present_reserve, the game's thread: its order and the bound on frames in flight), the frame when the replay
 // has handed every submission before it to the queue (vka_present_fill, the replay's thread). Without the replay worker both run at once (mtl_present)
 uint64_t vka_present_reserve(void) {
+    extern _Atomic uint64_t dm_present_ns;   // hle_thread.c (DM_HITCH_DUMP)
+    atomic_store(&dm_present_ns, now_ns());   // Match Metal: record the guest's present before waiting for queue room.
     pthread_mutex_lock(&g_pmu);
     if (!g_thread_up) { uint64_t tk = ++g_pq_in; g_pq_read = g_pq_done = g_pq_fill = tk; pres_note(tk, -1); pthread_mutex_unlock(&g_pmu); return tk; }
     while (g_pq_in - g_pq_read >= PQ) pthread_cond_wait(&g_pcv, &g_pmu);
