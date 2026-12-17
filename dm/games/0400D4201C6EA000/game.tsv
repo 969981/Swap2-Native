@@ -58,6 +58,11 @@ graphics_scale	1280x720	2	handheld
 graphics_scale	960x540	2	handheld
 # (upstream, not in this fork) android_window	original
 
+# Near shadow map, Mario Tennis Fever 1.1.1. Ounce2NX 30-near-shadow.ini (MIT).
+# Read a 512-pixel side length for the map, its copy and viewports. Keep drawing both shadow passes.
+text_patch	near_shadow_half	nro0	250a510a934129cb38e930c9a29082b6	0x1246804	0xb9405419	0x52804019
+graphics_off	near_shadows_hd	text	near_shadow_half
+
 # Game settings > Aspect ratio (dm/games/README.md "Aspect ratio without a variant"; experimental): the picture is fitted at that shape (DM_VK_PICTURE_ASPECT), the gameplay camera of a
 # one-view layout takes the same ratio (wider: Hor+, the vertical field of view stays; narrower: Vert+, the horizontal reach stays) and the layouts stay in the middle 16:9
 # (nro0 1.1.1 gates, patches.py OBS rows, dm/host/android/mtf_wide.c). The world-anchored markers are not moved yet; doubles keep 16:9 views (README.md "Aspect ratio")

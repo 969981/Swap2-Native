@@ -79,6 +79,19 @@ class IoStore(unittest.TestCase):
         self.assertEqual((out / entries[0]['name']).read_bytes(), (self.work / 'archives' / entries[0]['name']).read_bytes())
         self.assertEqual(json.loads((self.work / 'job.json').read_text())['records'], [])
 
+    def test_two_archives_with_the_same_label_keep_their_own_bytes(self):
+        first, second = b'first payload', b'second payload'
+        lib2 = chunk_id(4, uepak.IO_SHADER_LIBRARY)
+        container(self.romfs, 'First.utoc', [(LIB, library([(GROUP, first, first)])), (GROUP, first)])
+        container(self.romfs, 'Second.utoc', [(lib2, library([(OTHER, second, second)])), (OTHER, second)])
+
+        with patch.object(uepak, 'io_library_name', return_value='ShaderArchive-Global'):
+            entries, records = self.run_job()
+        self.assertEqual(records, 0)
+        self.assertEqual(len({entry['name'] for entry in entries}), 2)
+        self.assertEqual({entry['pak']: self.shaders(entry) for entry in entries},
+                         {'First.utoc': [first], 'Second.utoc': [second]})
+
     def test_patch_library_uses_base_and_patch_groups(self):
         base, updated = b'LSLG-unchanged', b'LSLG-updated'
         container(self.romfs, 'Game.utoc', [(LIB, library([(GROUP, base, base)])), (GROUP, base)])

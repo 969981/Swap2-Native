@@ -283,8 +283,10 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
                 int mask = fswzaddSrc3.Value;
 
-                if ((isDdx && mask != 0b10011001) ||
-                    (isDdy && mask != 0b10100101))
+                // Maxwell's masks, and the Ampere compiler's (0b01100110 DDX, 0b01011010 DDY: lane i of the quad takes the operation at bits 2i, as SwizzleAdd
+                // reads them, so they give each lane the fine derivative; after Ounce2NX 0.1.5, MIT)
+                if ((isDdx && mask != 0b10011001 && mask != 0b01100110) ||
+                    (isDdy && mask != 0b10100101 && mask != 0b01011010))
                 {
                     continue;
                 }

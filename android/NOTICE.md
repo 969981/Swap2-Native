@@ -81,4 +81,6 @@ Queue dependency scheduling, texture-object ownership and file-backed pools were
 
 From the erickmendes22 Swap2-Native fork (MIT per file): the per-draw GPU timestamps of `dm/gfx/vk_android/vka_gprof.c` (`DM_VK_GPUPROF_DRAWS`) follow its `vka_gprof.c` (branch `ocarina-v11-ios-perf-from-v101`, commits `2b098ec5`, `4ed24d0e`), rewritten for every game and pass.
 
+Pokopia's scene-size routines and Mario Tennis Fever's nearby shadow setting are adapted from [Ounce2NX](https://github.com/traumzip/Ounce2NX), commit `472bae88` (MIT, Copyright (c) 2026 Ounce2NX contributors). The full notice is in `dm/games/0400A3A01EE4C000/scene_size.h` and the shadow patch is in `dm/games/0400D4201C6EA000/game.tsv`.
+
 **dav1d 1.5.4** (VideoLAN and dav1d contributors, BSD 2-Clause) is included for AV1 software decoding and midstream hardware recovery. See `dm/third_party/dav1d/COPYING` and `THANKS.md`; this Android build uses its C implementation.

@@ -88,7 +88,7 @@ static class SwshXlate
         public SetBindingPair CreateImageBinding(int count, bool isBuffer) { int b = _binding; _binding += count; return new(0, b); }
         public SetBindingPair CreateStorageBufferBinding(int index) => new(0, _binding++);
         public SetBindingPair CreateTextureBinding(int count, bool isBuffer) { int b = _binding; _binding += count; return new(0, b); }
-        public ReadOnlySpan<ulong> GetCode(ulong address, int minimumSize) => MemoryMarshal.Cast<byte, ulong>(new ReadOnlySpan<byte>(_code)[(int)address..]);
+        public ReadOnlySpan<ulong> GetCode(ulong address, int minimumSize) => address <= (ulong)_code.Length ? MemoryMarshal.Cast<byte, ulong>(new ReadOnlySpan<byte>(_code)[(int)address..]) : ReadOnlySpan<ulong>.Empty;
         // A texture read whose handle the translator cannot trace to one slot indexes the texture and sampler pools by the handle's IDs (20 and 12 bits); dmsh_build.py turns these
         // arrays into pointers to the pools the replay keeps (pool_arrays), with a run-time bound, so the lengths are the whole ID ranges
         public int QuerySamplerArrayLengthFromPool() => 1 << 12;
@@ -178,6 +178,8 @@ static class SwshXlate
         // shaderSampledImageArrayNonUniformIndexing and the others, vka_dev.c). A per-pixel index (a light's shadow map from a light list) differs across a subgroup, which
         // without the decoration is undefined. Unset (Apple: SPIRV-Cross to MSL), the modules stay as they were
         public bool QueryHostSupportsShaderNonUniformIndexing() => _job["nonuniform_index"] is JsonNode nu && (bool)nu;
+        // Job image_atomic_int64 = true (Android Vulkan): host enables VK_EXT_shader_image_atomic_int64 so 64-bit integer SURED lowers to R64_UINT / R64_SINT image atomics
+        public bool QueryHostSupportsImageAtomicInt64() => _job["image_atomic_int64"] is JsonNode i64 && (bool)i64;
         public bool QueryHasUnalignedStorageBuffer() => _job["ssbo_align"] != null;
         public int QueryHostStorageBufferOffsetAlignment() => _job["ssbo_align"] is JsonNode al ? (int)al : 16;
         public GpuGraphicsState QueryGraphicsState()

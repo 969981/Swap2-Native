@@ -30,6 +30,11 @@ namespace Ryujinx.Graphics.Shader
         }
 
         /// <summary>
+        /// Queries whether the host supports 64-bit integer storage image atomics (VK_EXT_shader_image_atomic_int64).
+        /// </summary>
+        bool QueryHostSupportsImageAtomicInt64() => false;
+
+        /// <summary>
         /// NVN2 (Switch 2) compute shaders: the counts of the shader's own driver constant layout in c[0] (uniform buffer entries, storage buffer entries, texture
         /// handles), its size and the bytes of its push constants, from the control section; null for other shaders.
         /// </summary>

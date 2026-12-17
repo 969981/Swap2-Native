@@ -372,6 +372,10 @@ static int init_once(void) {
     if (x_mr) dext[ndext++] = VK_EXT_DEVICE_MEMORY_REPORT_EXTENSION_NAME;
     int x_abr = g_am && has_ext(de, nde, VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME);   // DM_VK_ADDR_REPORT (GPU address ranges, above)
     if (x_abr) dext[ndext++] = VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME;
+    int x_cr = has_ext(de, nde, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);   // render conditions on occlusion reports decided on the GPU (vka_exec.c, DM_VK_RC_GPU)
+    if (x_cr) dext[ndext++] = VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME;
+    int x_i64 = has_ext(de, nde, VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME);   // 64-bit integer image atomics (NVN2 SURED.U64 / S64)
+    if (x_i64) dext[ndext++] = VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME;
     free(de);
 
     // Every feature the device has, but robustness and capture-replay (they cost and nothing needs them); the shader side takes what it needs from the same device
@@ -387,10 +391,12 @@ static int init_once(void) {
     VkPhysicalDeviceFragmentShadingRateFeaturesKHR ffsr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR};
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT feds3 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     VkPhysicalDeviceAddressBindingReportFeaturesEXT fabr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT};
+    VkPhysicalDeviceConditionalRenderingFeaturesEXT fcr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
+    VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT fi64 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT};
     void *chain = placed ? &fmp : NULL;
 #define LINK(on, st) if (on) { (st).pNext = chain; chain = &(st); }
     struct { VkStructureType sType; void *pNext; VkBool32 queuePerfHint; } fph = {(VkStructureType)1000302001};   // VkPhysicalDeviceQueuePerfHintFeaturesQCOM (not in the NDK's headers yet)
-    LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_pexec, fpexec) LINK(x_fsr, ffsr) LINK(x_eds3, feds3) LINK(x_abr, fabr)
+    LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_pexec, fpexec) LINK(x_fsr, ffsr) LINK(x_eds3, feds3) LINK(x_abr, fabr) LINK(x_cr, fcr) LINK(x_i64, fi64)
 #undef LINK
     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = chain};
     VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
@@ -438,6 +444,8 @@ static int init_once(void) {
              sp.fragmentShadingRateWithShaderDepthStencilWrites, sp.fragmentShadingRateWithSampleMask, (int)sp.maxFragmentShadingRateRasterizationSamples);
     }
     V.multi_vp = f2.features.multiViewport; V.a2c = 1; V.mesh = x_mesh && fmesh.meshShader; V.task = V.mesh && fmesh.taskShader;
+    fcr.inheritedConditionalRendering = VK_FALSE; V.cond_render = x_cr && fcr.conditionalRendering;
+    V.img_atomic64 = x_i64 && fi64.shaderImageInt64Atomics;
     V.minmax = f12.samplerFilterMinmax;   // (enabled with the rest of f12: NVN's min / max sampler reduction, vka_tex.c sampler_of)
     V.vstores = f2.features.vertexPipelineStoresAndAtomics; V.fstores = f2.features.fragmentStoresAndAtomics;   // (enabled with the rest: texture pool reads, vka_tex.c)
     if (!f12.timelineSemaphore || !f13.dynamicRendering) { VRED("the device lacks timeline semaphores (%d) or dynamic rendering (%d)", f12.timelineSemaphore, f13.dynamicRendering); return 0; }
@@ -645,6 +653,7 @@ static int init_once(void) {
              p12.maxPerStageDescriptorUpdateAfterBindSampledImages, p12.maxDescriptorSetUpdateAfterBindSampledImages, V.props.limits.maxBoundDescriptorSets);
     if (!swap) VRED("no VK_KHR_swapchain: nothing is presented");
     vka_present_init();
+    vka_tex_gobpack_init();
     return 1;
 }
 // The host's floating-point environment. The game's code runs natively with the FPCR its SDK sets (Ocarina of Time's threads: 0x1000000, flush-to-zero), the host's code

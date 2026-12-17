@@ -1,0 +1,81 @@
+#version 450
+// Pack a linear 2D mip level (from VkBufferImageCopy) into Tegra X1 or Switch 2
+// block-linear (GOB) storage, preserving unused bytes inside partial 32-bit words
+// (for example, 2-byte rows of RG8 1x1 or 65x65 mips, or 1/2/3-byte tails of R8).
+// Independent MIT implementation for Swap2-Native's Vulkan replay.
+layout(local_size_x = 16, local_size_y = 4, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SrcBuf {
+    uint src_words[];
+};
+
+layout(std430, set = 0, binding = 1) buffer DstBuf {
+    uint dst_words[];
+};
+
+layout(push_constant) uniform PC {
+    uint src_word_base;    // starting uint index in SrcBuf for this mip level
+    uint src_pitch_words;  // uints per row in SrcBuf
+    uint dst_byte_base;    // byte offset of this level from DstBuf binding start (4-byte aligned)
+    uint row_bytes;        // valid texel bytes per row (mip_w * bpb)
+    uint rows;             // mip_h
+    uint gobs_x;           // GOB columns laid out for this level
+    uint tile_h;           // log2(block height in GOBs)
+    uint switch2;          // 0 = Tegra X1 GOB order, 1 = Switch 2 GOB order
+    uint dst_size_words;   // bounds guard: total uints in DstBuf range
+} pc;
+
+void main() {
+    uint wx = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    uint x = wx * 4u;
+    if (x >= pc.row_bytes || y >= pc.rows) {
+        return;
+    }
+
+    uint block_bytes = 512u << pc.tile_h;
+    uint block_row_h = 8u << pc.tile_h;
+
+    uint block_y = y / block_row_h;
+    uint in_block_y = y & (block_row_h - 1u);
+    uint gob_y = in_block_y >> 3u;
+    uint y_in_gob = y & 7u;
+
+    uint block_x = x >> 6u;
+    uint x_in_gob = x & 63u;
+
+    uint goff;
+    if (pc.switch2 != 0u) {
+        goff = ((x_in_gob >> 5u) << 8u)
+             + ((y_in_gob >> 2u) << 7u)
+             + (((x_in_gob >> 4u) & 1u) << 6u)
+             + (((y_in_gob >> 1u) & 1u) << 5u)
+             + ((y_in_gob & 1u) << 4u)
+             + (x_in_gob & 15u);
+    } else {
+        goff = ((x_in_gob >> 5u) << 8u)
+             + ((y_in_gob >> 1u) << 6u)
+             + (((x_in_gob >> 4u) & 1u) << 5u)
+             + ((y_in_gob & 1u) << 4u)
+             + (x_in_gob & 15u);
+    }
+
+    uint dst_byte = pc.dst_byte_base
+                  + block_y * pc.gobs_x * block_bytes
+                  + block_x * block_bytes
+                  + gob_y * 512u
+                  + goff;
+    uint dst_wi = dst_byte >> 2u;
+    if (dst_wi >= pc.dst_size_words) {
+        return;
+    }
+
+    uint src_word = src_words[pc.src_word_base + y * pc.src_pitch_words + wx];
+    uint valid = min(4u, pc.row_bytes - x);
+    if (valid == 4u) {
+        dst_words[dst_wi] = src_word;
+    } else {
+        uint mask = (1u << (valid * 8u)) - 1u;
+        dst_words[dst_wi] = (dst_words[dst_wi] & ~mask) | (src_word & mask);
+    }
+}

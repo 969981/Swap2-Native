@@ -2190,15 +2190,38 @@ def ue_inline_shaders(d, label, out):
     Unreal Engine 4.27 (OCTOPATH TRAVELER II: no shader code archives, each material's shaders in its .uexp, the global ones in Engine/GlobalShaderCache-SF_GLSL_SWITCH.bin) keeps them as the
     entries of FShaderMapResourceCode: the code (i32 length, then an LZ4 block, the engine's shader compression since 4.26), the raw size (i32) and the frequency (u8). Found by the LZ4 block's
     first literals, which are the record's LSLG: the token (and its literal length bytes) right in front, the length before them, and a block that decodes to exactly the raw size after it.
+    Switch 2 Unreal packages (SP_GLSL_SAGE) keep NVN2 records with the same length-prefixed zlib, plain or LZ4 layouts (uepak.sage_sections).
     The engine combines vertex and pixel shaders per draw (separable_pairs)"""
     import zlib, lz4.block
-    def take(s, at):
+    seen = set()
+    def take_lslg(s, at):
+        if at in seen: return
         rec = uepak.lslg(s)
         if not rec: red(f'{label}: the shader record at {at:#x} is not an LSLG record of the known layout')
         tag, ctl, code = rec; st = UE_TAG.get(tag)
         if not st: red(f'{label}: the shader record at {at:#x} has stage tag {tag}')
         why = check(label, st, ctl, code)
         if why: red(f'{label}: shader at {at:#x} ({st}): {why}')
+        seen.add(at)
+        out.append((f'{label}#UE{at:x}', st, ctl, code))
+    def take_sage(s, at, fr=None):
+        if at in seen: return
+        rec = uepak.sage_sections(s)
+        if not rec: return
+        ctl, code = rec
+        if ctl[0x56] == 8:
+            if fr is not None and not (6 <= fr <= 9): red(f'{label}: NVN2 ray shader at {at:#x} disagrees with frequency {fr}')
+            print(f'[RED] {label}#UE{at:x}: unsupported NVN2 ray shader' + (f' (frequency {fr})' if fr is not None else '') + ', left out', flush=True)
+            seen.add(at)
+            return
+        st = nvn2_stage(ctl, code) if ctl[0x56] < 8 else None
+        if not st: red(f'{label}: the NVN2 shader record at {at:#x} has unknown stage')
+        if fr is not None:
+            expected = {**uepak.FREQ, 1: 'ms', 2: 'ts'}.get(fr)
+            if st != expected: red(f'{label}: shader at {at:#x} stage {st} disagrees with frequency {fr}')
+        why = check(label, st, ctl, code)
+        if why: red(f'{label}: shader at {at:#x} ({st}): {why}')
+        seen.add(at)
         out.append((f'{label}#UE{at:x}', st, ctl, code))
     for m in ZLIB_HEAD.finditer(d):
         i = m.start(); n = int.from_bytes(d[i - 4:i], 'little') if i >= 4 else 0
@@ -2206,10 +2229,12 @@ def ue_inline_shaders(d, label, out):
         z = zlib.decompressobj()
         try: s = z.decompress(d[i:i + n])
         except zlib.error: continue
-        if z.eof and not z.unused_data and s[:4] == b'LSLG': take(s, i)
+        if z.eof and not z.unused_data:
+            if s[:4] == b'LSLG': take_lslg(s, i)
+            elif uepak.sage_sections(s): take_sage(s, i)
     for m in re.finditer(b'LSLG', d):
         i = m.start(); n = int.from_bytes(d[i - 4:i], 'little') if i >= 4 else 0
-        if 2 <= n <= len(d) - i and uepak.lslg(d[i:i + n]): take(d[i:i + n], i); continue
+        if 2 <= n <= len(d) - i and uepak.lslg(d[i:i + n]): take_lslg(d[i:i + n], i); continue
         for j in range(i - 1, max(i - 6, 4) - 1, -1):   # an LZ4 block whose first literals start here: token at j, then (literal length 15 and up) its length bytes
             t, ext = d[j] >> 4, d[j + 1:i]
             if (t < 15 and ext) or (t == 15 and not (ext and ext[-1] < 0xff and all(x == 0xff for x in ext[:-1]))): continue
@@ -2218,7 +2243,40 @@ def ue_inline_shaders(d, label, out):
             raw = int.from_bytes(d[j + n:j + n + 4], 'little')
             try: s = lz4.block.decompress(d[j:j + n], uncompressed_size=raw)
             except Exception: continue
-            if len(s) == raw and s[:4] == b'LSLG': take(s, j); break
+            if len(s) == raw and s[:4] == b'LSLG': take_lslg(s, j); break
+    sage_magic = CTL_MAGIC + b'\xc9\0\0\0'
+    for m in re.finditer(re.escape(sage_magic), d):
+        ctl_at = m.start()
+        if ctl_at < 16 or ctl_at + 0x57 > len(d): continue
+        ctl_size = struct.unpack_from('<I', d, ctl_at - 4)[0]
+        code_size = struct.unpack_from('<I', d, ctl_at + 0x44)[0]
+        code_at = ctl_at - 4 - code_size
+        if not (0x57 <= ctl_size <= len(d) - ctl_at and code_size and code_at >= 8): continue
+        if struct.unpack_from('<I', d, code_at - 4)[0] != code_size: continue
+        # Walk back past the NUL-terminated shader name (at most 256 bytes) to find the enclosing i32 record length.
+        lo = max(4, code_at - 4 - 256)
+        for start in range(code_at - 5, lo - 1, -1):
+            n = struct.unpack_from('<I', d, start - 4)[0]
+            if start + n == ctl_at + ctl_size and uepak.sage_sections(d[start:start + n]):
+                take_sage(d[start:start + n], start)
+                break
+    # Walk FShaderMapResourceCode entries [i32 comp_len][lz4][i32 raw_len][u8 freq] for inline LZ4 SAGE records
+    # in bounded cooked packages (tested by a dedicated record-table fixture).
+    if len(d) <= (1 << 20):
+        pos = 0
+        while pos + 13 <= len(d):
+            n = struct.unpack_from('<I', d, pos)[0]
+            if 16 <= n <= len(d) - pos - 9 and pos + 4 not in seen:
+                raw = struct.unpack_from('<I', d, pos + 4 + n)[0]
+                fr = d[pos + 8 + n]
+                if fr <= 9 and 0x70 <= raw <= uepak.LZ4_RATIO * n and raw <= 16 << 20 and (d[pos + 4] >> 4) >= 4:
+                    try: s = lz4.block.decompress(d[pos + 4:pos + 4 + n], uncompressed_size=raw)
+                    except Exception: s = None
+                    if s and len(s) == raw and uepak.sage_sections(s):
+                        take_sage(s, pos + 4, fr=fr)
+                        pos += 9 + n
+                        continue
+            pos += 1
 
 def arh_entries(d):
     """Monolith ARH1 index → (path, ARD offset, stored size). The XOR trie
@@ -2849,14 +2907,29 @@ def ue_shaders(d, label):
     SP pixel, SC compute), checked against the archive entry's frequency. The engine combines vertex and pixel shaders per draw, so they are paired as single-stage programs (separable_pairs)"""
     a, out = uepak.archive(d), []
     for i, (off, size, raw, fr) in enumerate(a['shaders']):
-        if size != raw: red(f'{label}: shader {i} is still compressed (an archive the NSP script has not decoded)')
-        rec = uepak.lslg(d[a['code'] + off:a['code'] + off + size])
-        if not rec: red(f'{label}: shader {i} is not an LSLG record')
-        tag, ctl, code = rec; st = UE_TAG.get(tag)
-        if not st or uepak.FREQ.get(fr) != st: red(f'{label}: shader {i} has tag {tag} but frequency {fr}')
-        why = check(label, st, ctl, code)
-        if why: red(f'{label}: shader {i} ({st}): {why}')
-        out.append((f'{label}#UE{i}', st, ctl, code))
+        where = f'{label}#UE{i}'
+        if size != raw: red(f'{where}: shader is still compressed (an archive the NSP script has not decoded)')
+        start = a['code'] + off
+        if start + size > len(d): red(f'{where}: shader bytes lie outside the archive')
+        data = d[start:start + size]
+        rec = uepak.lslg(data)
+        if rec:
+            tag, ctl, code = rec
+            st = UE_TAG.get(tag)
+            expected = uepak.FREQ.get(fr)
+        else:
+            rec = uepak.sage_sections(data)
+            if rec is None: red(f'{where}: shader is neither an LSLG nor an NVN2 record')
+            ctl, code = rec
+            if ctl[0x56] == 8 and 6 <= fr <= 9:
+                print(f'[RED] {where}: unsupported NVN2 ray shader (frequency {fr}), left out', flush=True)
+                continue
+            st = nvn2_stage(ctl, code) if ctl[0x56] < 8 else None
+            expected = {**uepak.FREQ, 1: 'ms', 2: 'ts'}.get(fr)
+        if not st or st != expected: red(f'{where}: shader stage {st} disagrees with frequency {fr}')
+        why = check(where, st, ctl, code)
+        if why: red(f'{where} ({st}): {why}')
+        out.append((where, st, ctl, code))
     return out
 
 def mesh_facts(key, st, ctl, code, keys, mesh_pairs):

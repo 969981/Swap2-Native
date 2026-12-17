@@ -114,7 +114,7 @@ int vka_state_op(vka_dstate *d, uint32_t op, const void *a) {
     case OP_VP_SWIZZLE: { const p_vp_swizzle *b = a; if (b->first >= 0 && b->first + b->n <= 16) memcpy(d->vp_sw[b->first], b->sw, 4 * (size_t)b->n); break; }
     case OP_BLEND_COLOR: memcpy(d->blend_color, ((const p_blend_color *)a)->rgba, 16); break;
     case OP_ALPHA_REF: d->alpha_ref = ((const p_alpha_ref *)a)->ref; break;
-    case OP_PUSH_CONST: { const p_push_const *b = a; if ((uint32_t)b->offset + b->size <= DMSH_PUSH_SIZE) memcpy(d->b.push[b->compute ? 1 : 0] + b->offset, b->data, b->size); break; }
+    case OP_PUSH_CONST: { const p_push_const *b = a; if (b->slot < VKA_PUSH_SLOTS && (uint32_t)b->offset + b->size <= DMSH_PUSH_SIZE) memcpy(d->b.push[b->compute ? 1 : 0][b->slot] + b->offset, b->data, b->size); break; }
     case OP_TF_BIND: break;
     case OP_TF_STATE: { const p_tf_state *b = a; d->tf_on = b->what == 0 || b->what == 3; break; }
     case OP_PRIM_RESTART: d->restart = *(const p_prim_restart *)a; break;
@@ -301,9 +301,34 @@ static size_t rps_stats(char *b, size_t n, double frames) {   // the busiest sit
 }
 static void bcrt_flush(int full);   // block-compressed render targets (below)
 static uint32_t g_cr_draws, g_cr_ind; static uint64_t g_cr_vs, g_cr_fs;   // the open pass's draws for its breadcrumb (DM_VK_CRUMBS=2, vka_draw)
+// Render conditions decided on the GPU (vka_exec.c DM_VK_RC_GPU): the draw between a predicate's begin and end, recorded on the encoder thread when it is on (the
+// two calls are not among its own records). A predicate begun in a pass ends in it: right after the draw, else (a draw that returned early) at the next draw or the pass's end
+vka_rcg_t vka_rcg; uint64_t vka_rcg_draws;
+static int g_rcg_active; static PFN_vkCmdBeginConditionalRenderingEXT rcg_b; static PFN_vkCmdEndConditionalRenderingEXT rcg_e;
+typedef struct { VkCommandBuffer cb; VkBuffer buf; VkDeviceSize off; uint32_t flags, end; } rcg_arg;
+static void rcg_rec(const void *p) {
+    rcg_arg a; memcpy(&a, p, sizeof a);
+    if (a.end) rcg_e(a.cb);
+    else { VkConditionalRenderingBeginInfoEXT bi = {VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT, .buffer = a.buf, .offset = a.off, .flags = a.flags}; rcg_b(a.cb, &bi); }
+}
+static void rcg_call(const rcg_arg *a) { if (!vka_enc_call(rcg_rec, a, sizeof *a)) rcg_rec(a); }
+void vka_rcg_end(void) {
+    if (!g_rcg_active) return;
+    g_rcg_active = 0;
+    if (g_cb) { rcg_arg a = {g_cb, VK_NULL_HANDLE, 0, 0, 1}; rcg_call(&a); }
+}
+static void rcg_begin(void) {
+    if (!vka_rcg.on || !g_cb) return;
+    if (!rcg_b) { rcg_b = (PFN_vkCmdBeginConditionalRenderingEXT)vk.vkGetDeviceProcAddr(V.dev, "vkCmdBeginConditionalRenderingEXT");
+                  rcg_e = (PFN_vkCmdEndConditionalRenderingEXT)vk.vkGetDeviceProcAddr(V.dev, "vkCmdEndConditionalRenderingEXT"); }
+    if (!rcg_b || !rcg_e) return;
+    rcg_arg a = {g_cb, vka_rcg.buf, vka_rcg.off, vka_rcg.inverted ? VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT : 0, 0}; rcg_call(&a);
+    g_rcg_active = 1; vka_rcg_draws++;
+}
 void vka_rp_end_at(const char *file, int line) {
     if (PC.n) pc_flush();
     if (!R.on) return;
+    vka_rcg_end();
     rps_count(file, line);
     vka_oq_pass_end();   // an occlusion query active in the pass ends inside it
     vk.vkCmdEndRendering(g_cb);
@@ -889,16 +914,17 @@ static int ssbo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
 // Graphics stages only: an indirect dispatch's counts are copied into its c0 by the GPU (vka_dispatch). A span lives until the submission's fence (vka_scratch_retire at
 // its commit), so the memo is forgotten at each submission's start (vka_draw_sub_begin)
 typedef struct { VkBuffer buf; VkDeviceSize off; } c0_at;
-static struct { int valid; vka_span s; uint8_t b[DMSH_DRV_SIZE]; } g_dm[VKA_NSTAGE][3];
+#define DRV_MEMO_BANKS (2 + VKA_PUSH_SLOTS)
+static struct { int valid; vka_span s; uint8_t b[DMSH_DRV_SIZE]; } g_dm[VKA_NSTAGE][DRV_MEMO_BANKS];
 static struct { int valid; uint64_t gen; vka_span s; } g_gm;
 static struct { int valid; uint32_t ref; vka_span s; } g_sm_ref;   // the support buffer with the alpha test's reference (stage_writes)
 static int g_drv_memo = 1; static uint64_t g_dm_hit, g_dm_miss;
-static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); }
+static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < DRV_MEMO_BANKS; b++) g_dm[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); }
 static int drv_seg(const vka_dstate *d, int st, int bank, int pool, VkDescriptorBufferInfo *bi, c0_at *c0) {
     size_t sz = vka_drv_size(bank); vka_span s;
-    // One memo slot per segment kind: c0, c2 and the push bank. Any other driver bank (an all-zero c17-style read of DMSH_DRV_SIZE bytes) takes the fill below: sharing
-    // the push bank's slot, an all-zero push block matched it and the 0x100-byte span was bound with a 0xA00-byte range (other draws' scratch, or past the buffer)
-    int bi_ = bank == 0 ? 0 : bank == 2 ? 1 : bank == DMSH_PUSH_BANK ? 2 : -1;
+    // One memo slot per segment kind: c0, c2 and the 8 NVN2 push / stage constant banks c[24..31]. Any other driver bank (an all-zero c17-style read of DMSH_DRV_SIZE bytes)
+    // takes the uncached fill below so a 0x100-byte push span is never reused for a 0xA00-byte bank.
+    int bi_ = bank == 0 ? 0 : bank == 2 ? 1 : (bank >= DMSH_PUSH_BANK && bank < DMSH_PUSH_BANK + VKA_PUSH_SLOTS) ? 2 + (bank - DMSH_PUSH_BANK) : -1;
     if (g_drv_memo && bi_ >= 0 && st != 5 && sz <= DMSH_DRV_SIZE) {
         static uint8_t tmp[DMSH_DRV_SIZE];
         vka_drv_fill(&d->b, st, bank, pool, tmp);
@@ -1319,7 +1345,7 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 int tid = r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG ? r[i].tid : 0;
                 VkFormat tbf = tid ? tbuf_img_fmt(&r[i], dim, st == 5) : VK_FORMAT_UNDEFINED;   // a buffer texture there: vka_tbuf.c's copy, made before the pass (tbuf_imgs)
                 if (tbf) v = vka_tbuf_img_view(tid, dim, tbf);
-                else if (tid) v = vka_tex_id_view_samp_rec(tid, storage ? 0 : r[i].sid, g_cb, dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW), &lay);   // (a shader image only read: not a GPU write)
+                else if (tid) v = vka_tex_id_view_samp_rec(tid, storage ? 0 : r[i].sid, g_cb, dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW) | (storage && (r[i].flags & DMSH_VK_BF_ATOMIC) ? VKA_VIEW_ATOMIC : 0), &lay);   // (a shader image only read: not a GPU write)
                 // A 2D texture in a 3D or cube slot: what the game leaves bound where a shader's branch does not sample (DKB's materials keep a 1x1 2D texture in their volume slot 12).
                 // It reads as unbound, zeros, as nvn_mtl.m's zero 3D / zero cube fallback does; noted once. Other mismatches are reported
                 int dd = r[i].dim & DMSH_VK_DIM_MASK, tt = tid && !v ? vka_tex_id_target(tid) : -1;
@@ -2003,6 +2029,7 @@ static int draw_off(vka_shader *const *sh, int n) {
     return 0;
 }
 void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
+    vka_rcg_end();   // (one a draw that returned early left begun)
     if (vka_hung()) SKIPQ();
     if (!g_cb || !draws_on() || !statics()) SKIPQ();
     if (!d->inited) vka_dstate_reset(d);
@@ -2202,10 +2229,13 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     }
     k.fs_variant = (uint8_t)variant; k.gs_fx = g_claim_words != 0;
     int src1_used = 0;
+    // The components each target takes: the game's channel mask and the components the pixel shader writes there (vka_foutcomp.h: Maxwell / Ampere leave the others
+    // as they were; a Vulkan output the shader does not store is undefined). DM_VK_FOUT_COMP=0: the channel mask alone, as before
+    uint32_t fcomp = fs && VKA_ENV("DM_VK_FOUT_COMP", 1) ? vka_shader_fout_comp((vka_shader *)fs) : VKA_FOUT_COMP_ALL;
     for (uint32_t i = 0; i < R.ncolor; i++) {
         k.cfmt[i] = R.cf[i];
         if (!R.cf[i]) continue;
-        uint32_t m = d->chmask.mask >> (4 * i) & 0xf;
+        uint32_t m = d->chmask.mask >> (4 * i) & 0xf & fcomp >> (4 * i);
         int written = fs && (fs->e->fout_mask >> i & 1);
         int out_cls = !fs ? 0 : variant == DMSH_VK_MOD_UINT || (variant == DMSH_VK_MOD_UINT_MIXED && (fs->e->uint_mask >> i & 1)) ? DMSH_VK_TYPE_UINT : (int)(fs->e->fout_types >> (2 * i) & 3);
         int att_cls = R.ckind[i] == 1 ? DMSH_VK_TYPE_UINT : R.ckind[i] == 2 ? DMSH_VK_TYPE_SINT : DMSH_VK_TYPE_FLOAT;
@@ -2387,6 +2417,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
                      (unsigned long long)n, R.area.extent.width, R.area.extent.height, sh[0] ? (unsigned long long)sh[0]->key : 0ull, sh[1] ? (unsigned long long)sh[1]->key : 0ull, (unsigned long long)vka_frame());
         }
     }
+    rcg_begin();   // (a render condition the GPU decides: vka_rcg)
     if (mesh && dw->ind) { ind_note(3, dw->ind, 0, 1, 0, sh[7] ? sh[7]->key : 0); vk.vkCmdDrawMeshTasksIndirectEXT(g_cb, mi.buf, mi.off, 1, 12); }   // the {count, 1, 1} record mesh_ind_args made
     else if (mesh) {   // count workgroups of the task shader, or of the mesh shader without one (the device's limit per dimension: maxTaskWorkGroupCount / maxMeshWorkGroupCount, 65535 on the Adreno 840)
         static uint32_t largest; if ((uint32_t)dw->count > largest) { largest = (uint32_t)dw->count; static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("mesh draw: largest so far %u workgroups (task %016llx mesh %016llx)", largest, sh[6] ? (unsigned long long)sh[6]->key : 0ull, (unsigned long long)sh[7]->key); }
@@ -2458,6 +2489,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
                    if (mdi) vk.vkCmdDrawIndexedIndirectCount(g_cb, b, o, mdi_buffer, mdi_offset, mdi_max, mdi_stride); else vk.vkCmdDrawIndexedIndirect(g_cb, b, o, 1, 20); }
         else vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst);
     }
+    vka_rcg_end();
     draw_log(d, sh, dw, di);
     if (R.scan && d->ds.dt) { R.scan = 0; vka_ndsr_scan_draw(d); }   // (DM_VK_NDSR_CAM_SCAN)
     R.ndraw++; if (d->ds.dt) { R.ndt++; if (d->ds.dw) R.ndw++; if (d->ds.df == 3) R.neq++; }

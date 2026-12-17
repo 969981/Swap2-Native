@@ -29,7 +29,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
             // so we should ignore any primitive vertex indexing for those.
             bool hasPrimitiveVertex = AttributeMap.HasPrimitiveVertex(context.TranslatorContext.Definitions.Stage, o) && !p;
 
-            if (!phys)
+            bool indexed = phys || srcA != RegisterConsts.RegisterZeroIndex;
+
+            if (!indexed)
             {
                 hasPrimitiveVertex &= HasPrimitiveVertex(imm11);
             }
@@ -45,9 +47,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     break;
                 }
 
-                if (phys)
+                if (indexed)
                 {
-                    Operand offset = context.ISubtract(GetSrcReg(context, srcA), Const(AttributeConsts.UserAttributeBase));
+                    int delta = (phys ? 0 : imm11) + index * 4;
+                    Operand addr = delta != 0 ? context.IAdd(GetSrcReg(context, srcA), Const(delta)) : GetSrcReg(context, srcA);
+                    Operand offset = context.ISubtract(addr, Const(AttributeConsts.UserAttributeBase));
                     Operand vecIndex = context.ShiftRightU32(offset, Const(4));
                     Operand elemIndex = context.BitwiseAnd(context.ShiftRightU32(offset, Const(2)), Const(3));
 
@@ -125,9 +129,12 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
                 Register rd = new(data + index, RegisterType.Gpr);
 
-                if (phys)
+                bool indexed = phys || srcA != RegisterConsts.RegisterZeroIndex;
+                if (indexed)
                 {
-                    Operand offset = context.ISubtract(GetSrcReg(context, srcA), Const(AttributeConsts.UserAttributeBase));
+                    int delta = (phys ? 0 : imm11) + index * 4;
+                    Operand addr = delta != 0 ? context.IAdd(GetSrcReg(context, srcA), Const(delta)) : GetSrcReg(context, srcA);
+                    Operand offset = context.ISubtract(addr, Const(AttributeConsts.UserAttributeBase));
                     Operand vecIndex = context.ShiftRightU32(offset, Const(4));
                     Operand elemIndex = context.BitwiseAnd(context.ShiftRightU32(offset, Const(2)), Const(3));
                     Operand invocationId = AttributeMap.HasInvocationId(context.TranslatorContext.Definitions.Stage, isOutput: true)

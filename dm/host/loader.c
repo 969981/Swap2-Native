@@ -792,6 +792,14 @@ static void lift_pac(module_t *m, uint8_t *p, uint64_t len) {
 #define lift_pac(m, p, len) ((void)0)   // (Apple: every CPU it runs on has PAuth)
 #endif
 
+#if PLAT_ANDROID
+#include "android/ktgl_scene_size.h"
+#else
+#define KTGL_SCENE_PAGE 0
+#define ktgl_scene_width(m) 0
+#define ktgl_scene_start(m, stub, width) 0
+#endif
+
 static uint8_t *slurp(const char *path, size_t *n) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) die("open %s", path);
@@ -806,6 +814,8 @@ static uint8_t *slurp(const char *path, size_t *n) {
 static void map_image(module_t *m, const char *dir) {
     char path[1024]; snprintf(path, sizeof path, "%s/%s.patched.bin", dir, m->name);
     size_t sz; uint8_t *raw = slurp(path, &sz);
+    unsigned scene_width = ktgl_scene_width(m);
+    size_t scene_extra = scene_width ? KTGL_SCENE_PAGE : 0;
     if (m->patch_off < 0) {
         // Patch area before the base: file = the first part of the image (text + ro + data) + patch area; bss and the key page are anonymous zero pages. The gap from the patch area's end to the base is left inaccessible (PROT_NONE)
         // With a back patch area (patch_nso.py TWO) the file ends with it, BACK_LEN bytes, copied to BACK_OFF in the image
@@ -813,11 +823,14 @@ static void map_image(module_t *m, const char *dir) {
         if (sz < fl + bl) die("%s is shorter than FILE_IMAGE_LEN %#llx + BACK_LEN %#llx", path, (unsigned long long)fl, (unsigned long long)bl);
         m->size = m->image_size; m->patch_len = (sz - bl - fl + 0x3FFF) & ~0x3FFFull;
         if (m->patch_len > pre) die("%s patch area of %#llx bytes does not fit in the %#llx before the base", path, (unsigned long long)m->patch_len, (unsigned long long)pre);
-        uint8_t *a = mmap(NULL, pre + m->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        size_t scene_off = scene_extra ? (m->size + 0x3fff) & ~0x3fffull : m->size;
+        uint8_t *a = mmap(NULL, pre + scene_off + scene_extra, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
         if (a == MAP_FAILED) die("%s mmap %#llx", m->name, (unsigned long long)(pre + m->size));
         m->base = a + pre;
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
-        free(raw); install_key_page(m); window_apply(m); text_patch_apply(m);
+        free(raw); install_key_page(m);
+        if (!ktgl_scene_start(m, scene_off, scene_width)) window_apply(m);
+        text_patch_apply(m);
         lift_pac(m, m->base, m->text_end & ~3ull); lift_pac(m, a, m->patch_len); if (bl) lift_pac(m, m->base + m->back_off, bl);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
         uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
@@ -827,9 +840,11 @@ static void map_image(module_t *m, const char *dir) {
         return;
     }
     m->size = (sz + 0x3FFF) & ~0x3FFFull;
-    m->base = mmap(NULL, m->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    m->base = mmap(NULL, m->size + scene_extra, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
-    memcpy(m->base, raw, sz); free(raw); install_key_page(m); window_apply(m); text_patch_apply(m);
+    memcpy(m->base, raw, sz); free(raw); install_key_page(m);
+    if (!ktgl_scene_start(m, m->size, scene_width)) window_apply(m);
+    text_patch_apply(m);
     lift_pac(m, m->base, m->text_end & ~3ull); lift_pac(m, m->base + m->patch_off, m->size - m->patch_off);
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);

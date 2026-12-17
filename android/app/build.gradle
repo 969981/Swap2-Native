@@ -166,7 +166,15 @@ def textPatchOf = { String game -> tsvRows(game, 'text_patch').collect { c ->
         long off = Long.decode(c[4].trim()), to
         if (c[6].trim().startsWith('b:')) { long d = Long.decode(c[6].trim().substring(2)) - off; to = 0x14000000L | ((d >> 2) & 0x3FFFFFFL) } else to = Long.decode(c[6].trim())
         [c[1].trim(), c[2].trim(), c[3].trim(), off, Long.decode(c[5].trim()), to].join(':') }.join('|') }
-def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), ndsrOf(g), sceneOf(g), ndsrDefaultOf(g), foliageOf(g), fpsHoldOf(g), releaseOf(g), meshKeysOf(g, 'grass_mesh'), meshKeysOf(g, 'plant_mesh'), effectsOf(g), lowRamOf(g, 'low_ram_place_part_mb'), lowRamOf(g, 'low_ram_img_cache_max_mb'), eventGateOf(g), imgParkOf(g), imgSupersedeOf(g), texSoftOf(g), eventWaitOf(g), textPatchOf(g)].join('\\t') }.join('\\n')
+def overlayBlockOf = { String game -> tsvRows(game, 'romfs_overlay_block').collect { c ->
+        if (c.size() != 5 || !(c[1] ==~ /[0-9]+/) || !(c[2] ==~ /[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*\.[A-Za-z0-9]+/) || !(c[3] ==~ /[1-9][0-9]{0,6}/) || !(c[4] ==~ /[a-f0-9]{64}/))
+            throw new GradleException("dm/games/$game/game.tsv: romfs_overlay_block takes <pack version> <relative file> <size> <SHA-256>")
+        c.drop(1).join(':') }.join('|') }
+def nativeSceneOf = { String game -> tsvRows(game, 'native_scene_size').collect { c ->
+        if (c.size() != 2 || !(c[1] ==~ /[0-9a-f]{32}/) || !tsvRows(game, 'build').any { it.drop(3).contains("main=${c[1]}".toString()) })
+            throw new GradleException("dm/games/$game/game.tsv: native_scene_size takes a known main build ID")
+        c[1] }.join(',') }
+def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), ndsrOf(g), sceneOf(g), ndsrDefaultOf(g), foliageOf(g), fpsHoldOf(g), releaseOf(g), meshKeysOf(g, 'grass_mesh'), meshKeysOf(g, 'plant_mesh'), effectsOf(g), lowRamOf(g, 'low_ram_place_part_mb'), lowRamOf(g, 'low_ram_img_cache_max_mb'), eventGateOf(g), imgParkOf(g), imgSupersedeOf(g), texSoftOf(g), eventWaitOf(g), textPatchOf(g), overlayBlockOf(g), nativeSceneOf(g)].join('\\t') }.join('\\n')
 def lockOf = { String key -> def f = new File(repo, 'dm/gfx/tools/dmsh_chain.lock'); f.isFile() ? (f.readLines().find { it.startsWith(key + '\t') }?.split('\t')?.getAt(1) ?: 'unknown') : 'unknown' }
 
 android {

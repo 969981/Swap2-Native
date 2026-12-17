@@ -508,8 +508,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
             // Preserve source width before descriptor-sized formats are resolved.
             // Other backends retain their existing surface-instruction handling.
             bool metalAtomics = context.TranslatorContext.Options.Flags.HasFlag(TranslationFlags.MetalImageAtomics);
+            bool supportsInt64 = context.TranslatorContext.GpuAccessor.QueryHostSupportsImageAtomicInt64();
+            bool is64 = size is SuatomSize.U64 or SuatomSize.S64 or SuatomSize.Sd64;
             if (metalAtomics &&
-                size is not (SuatomSize.U32 or SuatomSize.S32 or SuatomSize.Sd32))
+                size is not (SuatomSize.U32 or SuatomSize.S32 or SuatomSize.Sd32) &&
+                !(supportsInt64 && is64))
             {
                 throw new NotSupportedException("Metal image atomics require a 32-bit integer source size.");
             }
@@ -578,12 +581,33 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 sourcesList[xIndex] = context.ShiftRightS32(sourcesList[xIndex], Const(GetComponentSizeInBytesLog2(size)));
             }
 
-            // TODO: FP and 64-bit formats.
-            TextureFormat format = size is SuatomSize.Sd32 or SuatomSize.Sd64
-                ? (isBindless ? TextureFormat.Unknown : ShaderProperties.GetTextureFormatAtomic(context.TranslatorContext.GpuAccessor, imm, strict: metalAtomics))
-                : GetTextureFormat(size);
+            TextureFormat format;
+            if (is64 && supportsInt64)
+            {
+                if (size == SuatomSize.Sd64)
+                {
+                    TextureFormat descFmt = isBindless
+                        ? TextureFormat.Unknown
+                        : ShaderProperties.GetTextureFormatAtomic(context.TranslatorContext.GpuAccessor, imm, strict: false);
+                    format = descFmt == TextureFormat.R32G32Sint ? TextureFormat.R64Sint : TextureFormat.R64Uint;
+                }
+                else
+                {
+                    format = size == SuatomSize.S64 ? TextureFormat.R64Sint : TextureFormat.R64Uint;
+                }
+            }
+            else
+            {
+                format = size is SuatomSize.Sd32 or SuatomSize.Sd64
+                    ? (isBindless ? TextureFormat.Unknown : ShaderProperties.GetTextureFormatAtomic(context.TranslatorContext.GpuAccessor, imm, strict: metalAtomics))
+                    : GetTextureFormat(size);
+            }
 
             sourcesList.Add(Rb());
+            if (is64 && supportsInt64)
+            {
+                sourcesList.Add(Rb());
+            }
 
             Operand[] sources = sourcesList.ToArray();
 

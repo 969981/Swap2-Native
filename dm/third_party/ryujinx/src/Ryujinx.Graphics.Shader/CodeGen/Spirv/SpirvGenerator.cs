@@ -71,6 +71,29 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 context.AddCapability(Capability.Float64);
             }
 
+            // nxnative: 64-bit integer storage image atomics (VK_EXT_shader_image_atomic_int64, SURED.U64/S64)
+            bool hasImageInt64 = false;
+            foreach (TextureDefinition img in parameters.Properties.Images.Values)
+            {
+                if (img.Format is TextureFormat.R64Uint or TextureFormat.R64Sint)
+                {
+                    hasImageInt64 = true;
+                    break;
+                }
+            }
+
+            if (hasImageInt64)
+            {
+                if (!context.Properties.UsesPhysicalPointers)
+                {
+                    context.AddCapability(Capability.Int64);
+                }
+
+                context.AddCapability(Capability.Int64Atomics);
+                context.AddCapability(Capability.Int64ImageEXT);
+                context.AddExtension("SPV_EXT_shader_image_int64");
+            }
+
             if (parameters.Definitions.TransformFeedbackEnabled && parameters.Definitions.LastInVertexPipeline)
             {
                 context.AddCapability(Capability.TransformFeedback);

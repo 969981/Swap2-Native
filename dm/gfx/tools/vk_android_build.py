@@ -548,7 +548,14 @@ def facts_of(key, stage, m, job, res):
     fn = spv.functions_named(m)
     if 'dmsh_hmma16816_f16' in fn: f |= VK['F_HMMA']
     if job.get('no_facts'): f |= VK['F_NO_FACTS']
-    vin = {loc: t for loc, (_, t) in m.io(spv.SC_INPUT).items()} if stage == 'vs' else {}
+    vin = {}
+    if stage == 'vs':
+        for loc, (_, t) in m.io(spv.SC_INPUT).items():
+            if m.op(t) == spv.OP_TYPE_ARRAY:
+                n = m.consts.get(m.types[t][3], (0, [0]))[1][0]
+                elem = m.types[t][2]
+                for i in range(loc, min(loc + n, 32)): vin[i] = elem
+            else: vin[loc] = t
     fout = {loc: t for loc, (_, t) in m.io(spv.SC_OUTPUT).items()} if stage == 'ps' else {}
     def ty(t):
         it = m.int_type(m.scalar_of(t))
@@ -617,7 +624,7 @@ def finish(key, w, job, c1):
     if stage == 'vs':
         want_in = set().union(*[PS_INPUTS.get(p, set()) for p in PAIRS.get(key, ())]) if PAIRS.get(key) else set()
         pad = spv.init_outputs(m, want_in)
-    elif stage == 'ps': PS_INPUTS[key] = set(m.io(spv.SC_INPUT))
+    elif stage == 'ps': PS_INPUTS[key] = spv.io_locations(m, spv.SC_INPUT)
     prim = spv.per_primitive_inputs(m, MESH_PRIM[key]) if stage == 'ps' and key in MESH_PRIM else []
     gl = stage in ('vs', 'ds', 'gs') and spv.gl_depth(m, VK['SPEC_GL_DEPTH'])
     if stage == 'ms':   # the translator adds the constant itself (job gl_depth_spec: a mesh program may not read its outputs back)
@@ -806,7 +813,7 @@ def write_library(results):
 # fetch or a sample with a register offset is lowered), and NonUniform on an index into a texture, sampler or image array (a per-pixel pool or bindless slot index,
 # which differs across a subgroup; the device's ...ArrayNonUniformIndexing features, vka_dev.c). The Apple jobs carry none of these keys, so their translations stay as they were
 ANSWERS = {'subgroup_size': VK['SUBGROUP_SIZE'], 'ssbo_align': VK['SSBO_ALIGN'], 'gs_passthrough': False, 'shared_max': VK['SHARED_MAX'], 'offset_gather_only': True,
-           'nonuniform_index': True}
+           'nonuniform_index': True, 'image_atomic_int64': True}
 # the shaders the dump lacks (DMSH_VK_ABSENT_FILE: one key a line), kept out of the pair expansion (vk_android_delta.py package_keys); no file: the keys as before
 absent = set()
 if absent_file := os.environ.get('DMSH_VK_ABSENT_FILE'):
@@ -1023,7 +1030,7 @@ try:   # the package descriptors are closed however the translation ends (the ph
                     elif h and h.get('reused') and k in _need:   # kept from an older library: the inputs its base module reads, as finish() takes them
                         _r = read_result(k)[3]
                         _b = next(m for m in _r[1] if m[0] == VK['MOD_BASE'])
-                        PS_INPUTS[k] = set(spv.Module(delta.spirv(stored_bytes(_b[2]), _b[3], zstd)).io(spv.SC_INPUT))
+                        PS_INPUTS[k] = spv.io_locations(spv.Module(delta.spirv(stored_bytes(_b[2]), _b[3], zstd)), spv.SC_INPUT)
         batches = [_phase[i:i + BATCH] for i in range(0, len(_phase), BATCH)]
         with cf.ThreadPoolExecutor(NJ) as ex:
             for _ in ex.map(run_batch, batches): pass

@@ -29,7 +29,7 @@ CAPS = {1: 'Shader', 2: 'Geometry', 3: 'Tessellation', 25: 'ImageGatherExtended'
         68: 'GroupNonUniformQuad', 4423: 'SubgroupBallotKHR', 4431: 'SubgroupVoteKHR', 5251: 'GeometryShaderPassthroughNV', 5254: 'ShaderViewportIndexLayerEXT',
         5255: 'ShaderViewportMaskNV', 5347: 'PhysicalStorageBufferAddresses', 5363: 'FragmentShaderSampleInterlockEXT', 5372: 'FragmentShaderShadingRateInterlockEXT',
         5378: 'FragmentShaderPixelInterlockEXT', 5379: 'DemoteToHelperInvocation', 6022: 'CooperativeMatrixKHR', 6033: 'AtomicFloat32AddEXT',
-        5013: 'ImageGatherBiasLodAMD', 5568: 'IntegerFunctions2INTEL', 5283: 'MeshShadingEXT'}
+        5013: 'ImageGatherBiasLodAMD', 5016: 'Int64ImageEXT', 5568: 'IntegerFunctions2INTEL', 5283: 'MeshShadingEXT'}
 
 
 def string_at(words, i):
@@ -236,16 +236,34 @@ def vec4_const(m, f32, vals):
     return c
 
 
+def io_locations(m, sc):
+    """Locations covered by Location-decorated Input / Output variables of storage class sc, expanding user-attribute arrays on VS I/O and PS inputs."""
+    expand = (m.model == 'vs' and sc in (SC_INPUT, SC_OUTPUT)) or (m.model == 'ps' and sc == SC_INPUT)
+    locs = set()
+    for loc, (_, t) in m.io(sc).items():
+        if expand and m.op(t) == OP_TYPE_ARRAY:
+            n = m.consts.get(m.types[t][3], (0, [0]))[1][0]
+            if n > 0:
+                locs.update(range(loc, loc + n))
+                continue
+        locs.add(loc)
+    return locs
+
+
 def init_outputs(m, extra_locations=()):
     """Vertex outputs start as (0, 0, 0, 1) before the body runs, as an unwritten component reads on the hardware (dmsh_build.py vs_init); extra_locations get new
     vec4 outputs holding that value, for paired pixel shaders that read what this shader does not write (vs_pad). → the locations added"""
     outs = m.io(SC_OUTPUT)
+    covered = io_locations(m, SC_OUTPUT)
+    missing = sorted(set(extra_locations) - covered)
     f32 = m.find_type(OP_TYPE_FLOAT, 32)
-    if f32 is None: return []
+    if f32 is None:
+        if not missing: return []
+        f32 = m.add_type(OP_TYPE_FLOAT, 32)
     one = vec4_const(m, f32, (0.0, 0.0, 0.0, 1.0))
     vt = m.find_type(OP_TYPE_VECTOR, f32, 4)
     added = []
-    for loc in sorted(set(extra_locations) - set(outs)):
+    for loc in missing:
         ptr = m.add_type(OP_TYPE_POINTER, SC_OUTPUT, vt)
         v = m.new_id(); m._insert_decl([4 << 16 | OP_VARIABLE, ptr, v, SC_OUTPUT]); m.vars[v] = (ptr, SC_OUTPUT)
         at = next(k for k, y in enumerate(m.ins) if y[0] & 0xffff == OP_DECORATE)
@@ -254,7 +272,16 @@ def init_outputs(m, extra_locations=()):
         ep = m.entry; ep.append(v); ep[0] = len(ep) << 16 | OP_ENTRY_POINT
         outs[loc] = (v, vt); added.append(loc)
     k = first_block_insert_point(m, m.entry_function())
-    stores = [[3 << 16 | OP_STORE, v, one] for loc, (v, t) in sorted(outs.items()) if t == vt]
+    stores = []
+    for loc, (v, t) in sorted(outs.items()):
+        if t == vt:
+            stores.append([3 << 16 | OP_STORE, v, one])
+        elif m.op(t) == OP_TYPE_ARRAY and m.types[t][2] == vt:
+            n = m.consts.get(m.types[t][3], (0, [0]))[1][0]
+            if n > 0:
+                c = m.new_id(); m._insert_decl([(3 + n) << 16 | OP_CONSTANT_COMPOSITE, t, c, *([one] * n)])
+                k += 1   # declaration inserted before the first function shifted k by 1
+                stores.append([3 << 16 | OP_STORE, v, c])
     m.ins[k:k] = stores
     return added
 
@@ -335,7 +362,7 @@ def integer_only_inputs(m):
         return True
     out = {}
     for loc, (var, t) in m.io(SC_INPUT).items():
-        if m.int_type(m.scalar_of(t)): continue
+        if m.op(t) == OP_TYPE_ARRAY or m.int_type(m.scalar_of(t)): continue
         vals, ok = [], True
         for x, p in u.get(var, []):
             op = x[0] & 0xffff

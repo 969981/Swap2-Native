@@ -1,4 +1,4 @@
-# Pokemon Pokopia (Switch 2, update v655360). Plays on the Mac
+# Pokemon Pokopia (Switch 2, updates v655360 = 2.0.1 and v720896 = 3.0.0). Plays on the Mac
 # Koei Tecmo's KTGL (KTSL2 sound), SDK 20.5.25 built for the Switch 2 (Ounce), NVN2. Modules main + subsdk0 (NintendoSDK_movie: WebM movies) + sdk.
 # Packed from a dump folder (base/exefs, updates/<version>/) with scripts/pack_dump.py. RomFS: the newer RDB of ROMANCE OF THE THREE KINGDOMS 8 REMAKE under motor_asset_re/KIDS_PLATFORM_OUNCE
 
@@ -14,14 +14,21 @@ app_category	public.app-category.simulation-games
 pad_layout	full
 
 # ---- Versions ----
-# v655360 is the update's title version; a dump has no control data to name a display version
+# v655360 is update 2.0.1's title version (the title screen says Ver. 2.0.1); its dump had no control data to name a display version
+# v720896 is update 3.0.0 (a standalone NUP update: its own whole RomFS); only main changed, subsdk0 and sdk are 2.0.1's
 build	v655360	v655360	main=76a489f3bd3642fa5e18bd83d32c98ba	subsdk0=9646a69cb1024ba919fddaa4265e6bc5	sdk=cc7da00d672399efe7958790d17fae39
-package	v655360
-shader_versions	v655360
+build	v720896	3.0.0	main=24b7f2793553d9d274609fdd0db4b90f	subsdk0=9646a69cb1024ba919fddaa4265e6bc5	sdk=cc7da00d672399efe7958790d17fae39
+# The Android host implements this build's render target resize (scene_size.h).
+native_scene_size	24b7f2793553d9d274609fdd0db4b90f
+# The shader tables are the union of both updates (shader_split.py with 2.0.1's RomFS and main first); shader_optional.tsv names the keys only one of them has
+package	v720896
+shader_versions	v655360 v720896
 
 # ---- Files ----
 modules	main subsdk0 sdk
 romfs_marker	motor_asset_re/KIDS_PLATFORM_OUNCE/root.rdb
+# PT-BR v2.6.0's 2.0.1 LINKDATA index, verified against the distributed mod archive. This overlay hangs pack 720896 before audio starts.
+romfs_overlay_block	720896	LI_C0_R.IDX	393536	c6077d331714e61979b865d3819ebd7862899cbd1bfc3e696c16cd2bc2c512da
 zip_store	.fdata:.file:.rdb:.webm:.metallib
 
 # ---- Memory ----
@@ -45,6 +52,8 @@ mem_used	0x5600000
 # (the Android launcher's Game resolution; loader.c levels_apply), the table stays: the game's own maximum must stay, or the ground and objects break (README.md, Render size).
 # From Raphix91's BananaNative PR #29, same main build as upstream's
 res_levels	76a489f3bd3642fa5e18bd83d32c98ba	0x2849658	34	0x2804ff0:8	0x2805160:8	0x2805198:8	0x2805458:8	0x28055c0:8	0x2808b60:9	0x2808b69:10	0x2808b73:9	0x2808b7c:9
+# 3.0.0's main (nso_fnmap.py from 2.0.1's: the table and every list by all their adrp references, the same bytes; the picker main+0x247e98 and the getters main+0x126fa70 / +0x126fab0 checked by disassembly)
+res_levels	24b7f2793553d9d274609fdd0db4b90f	0x2992390	34	0x294bf00:8	0x294c068:8	0x294c0a0:8	0x294c370:8	0x294c4e0:8	0x294fe94:9	0x294fe9d:10	0x294fea7:9	0x294feb0:9
 
 # ---- Shader split (shader_split.py) ----
 shader_groups	/motor_asset_re/=rdb

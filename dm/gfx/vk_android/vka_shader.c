@@ -529,6 +529,7 @@ static void fsum(uint64_t key, int stage, uint32_t **w, size_t *nb) {
 // by address across the subgroup, one add per address in each of up to <rounds> rounds, the rest as before (vka_isum.h); needs the device's subgroup arithmetic
 // and ballot in compute
 #include "vka_isum.h"
+#include "vka_foutcomp.h"
 static void isum(uint64_t key, int stage, uint32_t **w, size_t *nb) {
     int rounds = stage == DMSH_VK_STAGE_CS ? (int)VKA_ENV("DM_VK_ISUM", 0) : 0;
     if (rounds <= 0) return;
@@ -636,6 +637,21 @@ int vka_shader_fs_inert(vka_shader *s) {
         free(w);
     }
     __atomic_store_n(&s->fs_inert, r + 1, __ATOMIC_RELAXED);
+    return r;
+}
+// A pixel shader's components written per colour location (vka_foutcomp.h), read once from its base module's code as vka_shader_fs_inert reads it: the write mask
+// of each target leaves out the components the shader does not write (vka_draw.c). All four everywhere for a module that cannot be read
+uint32_t vka_shader_fout_comp(vka_shader *s) {
+    if (!s || !s->e || s->e->stage != DMSH_VK_STAGE_FS) return VKA_FOUT_COMP_ALL;
+    uint64_t k = __atomic_load_n(&s->fout_comp, __ATOMIC_RELAXED);
+    if (k) return (uint32_t)k;
+    const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
+    char err[256]; size_t nb = 0; uint32_t *w = m ? spv_override(s->key, m->variant, &nb) : NULL;
+    if (!w && m) w = vka_shlib_spirv(s->lib, m, &nb, err, sizeof err);
+    uint32_t r = VKA_FOUT_COMP_ALL;
+    if (w) { mesh_fragment(s->e, w, &nb); r = vka_fout_comp(w, nb / 4); free(w); }
+    if (r != VKA_FOUT_COMP_ALL) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("pixel shader %016llx writes part of its colour outputs (components by location %08x): the other components of those targets are left as they are", (unsigned long long)s->key, r); }
+    __atomic_store_n(&s->fout_comp, (uint64_t)r | 1ull << 32, __ATOMIC_RELAXED);
     return r;
 }
 // The base vertex module with the inputs of umask / smask retyped (vka_spvpatch.c): made once per pair of masks, kept for the process like the base module
