@@ -1771,8 +1771,9 @@ static int copy_t2t_blocks(vka_img *s, vka_img *d, const VkImageCopy *r) {
         return 1;
     }
     if (s->samples != 1 || r->srcSubresource.layerCount != r->dstSubresource.layerCount) { VRED_ONCE("compressed texture copy to stage between images of unequal layer counts or several samples: not done"); return 0; }
-    VkDeviceSize cols = (se.width + bw - 1) / bw, rows = (se.height + bh - 1) / bh, bytes = cols * rows * se.depth * r->srcSubresource.layerCount * s->f.bpb;
-    vka_span b; if (!vka_scratch(bytes, vka_t2t_scratch_align(s->f.bpb), &b)) return 0;
+    uint32_t bpb = s->f.dec_blk ? s->f.dec_blk : s->f.bpb;
+    VkDeviceSize cols = (se.width + bw - 1) / bw, rows = (se.height + bh - 1) / bh, bytes = cols * rows * se.depth * r->srcSubresource.layerCount * bpb;
+    vka_span b; if (!vka_scratch(bytes, vka_t2t_scratch_align(bpb), &b)) return 0;
     VkBufferImageCopy in = {b.off, 0, 0, r->srcSubresource, r->srcOffset, se}, out = {b.off, 0, 0, r->dstSubresource, r->dstOffset, de};
     vk.vkCmdCopyImageToBuffer(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, b.buf, 1, &in);
     vka_barrier(g_cb);
@@ -1807,14 +1808,14 @@ static void copy_t2t(const p_copy_t2t *c) {
         if (sa == VK_IMAGE_ASPECT_COLOR_BIT) vk.vkCmdResolveImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
         else VRED_ONCE("depth resolve is not on Vulkan yet");
     } else if (c->sr.width == c->dr.width && c->sr.height == c->dr.height && !(c->flags & (NVN_COPY_FLAGS_MIRROR_X_BIT | NVN_COPY_FLAGS_MIRROR_Y_BIT | NVN_COPY_FLAGS_MIRROR_Z_BIT))
-               && s->samples == d->samples && s->f.bpb == d->f.bpb && s->f.bw == d->f.bw && s->f.bh == d->f.bh && s->f.tb == d->f.tb && !copy_reorders(s, d)) {   // (tb: BC decoded on the CPU, both sides into texels of one size)
+               && s->samples == d->samples && s->f.bpb == d->f.bpb && s->f.bw == d->f.bw && s->f.bh == d->f.bh && s->f.tb == d->f.tb && s->f.dec_blk == d->f.dec_blk && (!s->f.dec_blk || s->f.vk == d->f.vk) && !copy_reorders(s, d)) {   // (tb / dec_blk: BC decoded/transcoded on the CPU, both sides compatible)
         int64_t rz = nz;   // a 3D level's slices past the offset
         if (s3 && rz > (int64_t)(s->depth >> sl ? s->depth >> sl : 1) - c->sr.zoffset) rz = (int64_t)(s->depth >> sl ? s->depth >> sl : 1) - c->sr.zoffset;
         if (d3 && rz > (int64_t)(d->depth >> dl ? d->depth >> dl : 1) - c->dr.zoffset) rz = (int64_t)(d->depth >> dl ? d->depth >> dl : 1) - c->dr.zoffset;
         if (!inside || rz <= 0) { VRED_ONCE("texture copy with no region inside both textures: not done"); return; }
         if (cut) { static _Atomic int n; if (!atomic_exchange(&n, 1)) VLOG("texture copy %dx%d cut to %ux%u (serials %llu -> %llu, levels %ux%u -> %ux%u)", c->sr.width, c->sr.height, rw, rh, (unsigned long long)s->serial, (unsigned long long)d->serial, sw, sh, dw, dh); }
         VkImageCopy r = {ss, {c->sr.xoffset, c->sr.yoffset, s3 ? c->sr.zoffset : 0}, ds, {c->dr.xoffset, c->dr.yoffset, d3 ? c->dr.zoffset : 0}, {rw, rh, s3 ? (uint32_t)rz : 1}};
-        if ((s->f.bw > 1 || s->f.bh > 1) && !s->f.dec) { if (!copy_t2t_blocks(s, d, &r)) return; }   // (a BC format decoded on the CPU: its image holds texels)
+        if ((s->f.bw > 1 || s->f.bh > 1) && (!s->f.dec || s->f.dec_blk)) { if (!copy_t2t_blocks(s, d, &r)) return; }   // (a BC format decoded to texels holds texels; transcoded ASTC/EAC still holds 4x4 blocks)
         else vk.vkCmdCopyImage(g_cb, s->img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
     } else {   // a scaled, mirrored or format-changing copy: a blit (filtered with LINEAR_FILTER), or a draw into a depth format the driver cannot blit (vka_t2tpath.h)
         VkFormatProperties sp, dp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, s->f.vk, &sp); vk.vkGetPhysicalDeviceFormatProperties(V.pd, d->f.vk, &dp);

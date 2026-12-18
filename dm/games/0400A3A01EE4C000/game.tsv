@@ -44,6 +44,8 @@ core_mask	0x3f
 ideal_core	0
 # nninitStartup asks for pool - used memory and does not check the answer; the rewritten modules take 82 MB, more than the default 64 MB SetHeapSize checks the request against
 mem_used	0x5600000
+# Low-RAM devices (<=12 GiB): place large pools in 64 MiB parts (saved ~900 MiB of pool memory on 8 GB Redmi Note 12 Pro+)
+low_ram_place_part_mb	64
 
 # ---- Render size ----
 # KTGL's dynamic resolution: a table of 34 sizes at main+0x2849658 (u32 widths, then heights: level 0 = 960x540 up by 32x18 to level 30 = 1920x1080, then 1440p, 4K, 8K) and
