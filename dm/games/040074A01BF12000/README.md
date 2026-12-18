@@ -27,6 +27,7 @@ A Switch 2 game: update v458752 over the base game, SDK 20.5.19 built for the Sw
 ## Shaders
 
 The translator decodes Ampere code natively (job `arch: sm86`; [Ampere shader code](../../../docs/reference/shaders.md#ampere-shader-code-switch-2)): all 22,852 shaders translate (chain 6f41726ef36d). NVN2 keeps NVN's texture handle table in c[2] (0x20 + 8 slot) and the graphics stages' storage buffer tables in c[0] (0x110 vertex, 0x510 pixel); compute lays out c[0] per shader from its control section, push constants first ([Ampere shader code](../../../docs/reference/shaders.md#ampere-shader-code-switch-2)). The upscaler pushes (1 / w, 1 / h, w, h) of its target for its graphics passes and the source and destination rectangles for its compute network.
+- Shader library of vk chain `ae007b6c56ae` (0.2.6-beta's chain bump; WSL, 2026-12-18, a full build with the free-threaded Python): all 22,850 translate, 24,056 modules valid for `spirv-val`, 375.6 MB. [`vk_delta.tsv`](vk_delta.tsv) published with `from 223b4be0c856 128`: a phone with the `223b4be0c856` library translates 128 shaders (0.2.6/0.2.7-beta, which had no manifest of their version, translated all of them).
 
 ## Rendering
 
