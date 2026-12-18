@@ -158,14 +158,23 @@ def texSoftOf = { String game -> def v = tsvRows(game, 'tex_soft').collect { it[
 def eventWaitOf = { String game -> def v = tsvRows(game, 'event_wait').collect { it[1].trim() }.find() ?: ''
     if (v && !(v in ['on', 'off'])) throw new GradleException("dm/games/$game/game.tsv: event_wait must be on or off, not $v"); v }
 // and the word patches of the game's code (Profile.textPatch, PackTextPatch: a pack prepared before its profile's text_patch rows gets them at the next start): the profile's
-// text_patch rows as "<name>:<module>:<build>:<offset>:<word>:<new word>|…", numbers in decimal and a b:<offset> made its branch word as game.py does, empty without rows
-def textPatchOf = { String game -> tsvRows(game, 'text_patch').collect { c ->
-        if (c.size() != 7 || !(c[1].trim() ==~ /[a-z0-9_]{1,31}/) || !(c[2].trim() ==~ /[a-z0-9_]+/) || !(c[3].trim() ==~ /[0-9a-f]{32}/) || !(c[4].trim() ==~ /0x[0-9a-fA-F]+/)
-                || !(c[5].trim() ==~ /0x[0-9a-fA-F]{8}/) || !(c[6].trim() ==~ /(b:)?0x[0-9a-fA-F]+/))
-            throw new GradleException("dm/games/$game/game.tsv: text_patch takes <name> <module> <build ID> <offset> <word> <new word | b:<offset>>: ${c.join(' ')}")
-        long off = Long.decode(c[4].trim()), to
-        if (c[6].trim().startsWith('b:')) { long d = Long.decode(c[6].trim().substring(2)) - off; to = 0x14000000L | ((d >> 2) & 0x3FFFFFFL) } else to = Long.decode(c[6].trim())
-        [c[1].trim(), c[2].trim(), c[3].trim(), off, Long.decode(c[5].trim()), to].join(':') }.join('|') }
+// text_patch rows as "<name>:<module>:<build>:<offset>:<word>:<new word>|…", numbers in decimal, as game.py writes them: a b:/bl:<offset> made its branch word, a list of new
+// words one row per word at successive offsets, and a cave+<offset> row (the module's code cave, 0x4000 bytes before its base) written as module "cave"; empty without rows
+def textPatchOf = { String game -> tsvRows(game, 'text_patch').collectMany { c ->
+        def tgt = /((b|bl):(cave\+)?)?0x[0-9a-fA-F]+/
+        if (c.size() != 7 || !(c[1].trim() ==~ /[a-z0-9_]{1,31}/) || !(c[2].trim() ==~ /[a-z0-9_]+/) || !(c[3].trim() ==~ /[0-9a-f]{32}/) || !(c[4].trim() ==~ /(cave\+)?0x[0-9a-fA-F]+/)
+                || !(c[5].trim() ==~ /0x[0-9a-fA-F]{8}(,0x[0-9a-fA-F]{8})*/) || !(c[6].trim() ==~ /${tgt}(,${tgt})*/))
+            throw new GradleException("dm/games/$game/game.tsv: text_patch takes <name> <module> <build ID> <offset | cave+<offset>> <word>[,...] <new word | b:<offset> | bl:<offset>>[,...]: ${c.join(' ')}")
+        def at = { String v -> v.startsWith('cave+') ? Long.decode(v.substring(5)) - 0x4000L : Long.decode(v) }   // the distance from the module's base
+        boolean cave = c[4].trim().startsWith('cave+')
+        long off = Long.decode(cave ? c[4].trim().substring(5) : c[4].trim()), site = at(c[4].trim())
+        def news = c[6].trim().split(','), olds = c[5].trim().split(',')
+        if (olds.size() != 1 && olds.size() != news.size()) throw new GradleException("dm/games/$game/game.tsv: text_patch: ${olds.size()} old words for ${news.size()} new ones: ${c.join(' ')}")
+        (0..<news.size()).collect { k ->
+            String x = news[k]; long to
+            if (x.startsWith('b:') || x.startsWith('bl:')) { long d = at(x.substring(x.indexOf(':') + 1)) - (site + 4 * k); to = (x.startsWith('bl:') ? 0x94000000L : 0x14000000L) | ((d >> 2) & 0x3FFFFFFL) }
+            else to = Long.decode(x)
+            [c[1].trim(), cave ? 'cave' : c[2].trim(), c[3].trim(), off + 4 * k, Long.decode(olds[olds.size() > 1 ? k : 0]), to].join(':') } }.join('|') }
 def overlayBlockOf = { String game -> tsvRows(game, 'romfs_overlay_block').collect { c ->
         if (c.size() != 5 || !(c[1] ==~ /[0-9]+/) || !(c[2] ==~ /[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*\.[A-Za-z0-9]+/) || !(c[3] ==~ /[1-9][0-9]{0,6}/) || !(c[4] ==~ /[a-f0-9]{64}/))
             throw new GradleException("dm/games/$game/game.tsv: romfs_overlay_block takes <pack version> <relative file> <size> <SHA-256>")

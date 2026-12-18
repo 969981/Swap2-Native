@@ -11,7 +11,7 @@
 #define DM_GAME_RT_MAXWFN 16
 #define DM_GAME_RT_MAXRLV 16
 #define DM_GAME_RT_MAXRLV_LISTS 12
-#define DM_GAME_RT_MAXTPT 64
+#define DM_GAME_RT_MAXTPT 512
 
 struct dm_game_ver { const char *build, *ver; };
 struct dm_game_wfn { const char *build; uint64_t wfn, hfn; unsigned w, h; };

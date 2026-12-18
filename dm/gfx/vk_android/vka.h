@@ -145,7 +145,11 @@ int vka_guest_fp(void);                    // DM_VK_GUEST_FPCR=1 (diagnostic): t
 void vka_pcache_path(char *out, size_t n);   // the pipeline cache file of this run ("" = none or not open yet; vka_pso.c)
 int vka_ok(void);
 uint32_t vka_mem_type(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid);
-enum { VKA_NSLOT = 16 };   // submissions recorded ahead of the GPU (vka_exec.c, vka_draw.c: their command buffers and descriptor pools). Ocarina of Time makes 10 a frame: with gates, 8 held the replay a frame behind the GPU
+// The most submissions recorded ahead of the GPU (vka_exec.c, vka_draw.c: their command pools and buffers, timestamp queries and descriptor pools). Ocarina of Time makes 10 a
+// frame: with gates, 8 held the replay a frame behind the GPU (16, fixed, until 2026-12-18). The slots in use start at 8, grow while a frame waits for its own and shrink
+// when idle (vka_subslot.h), up to DM_VK_SUB_SLOTS
+#include "vka_subslot.h"
+enum { VKA_NSLOT = VKSS_MAX };
 VkResult vka_submit(VkCommandBuffer cb, uint64_t signal, uint32_t nwait, const VkSemaphore *wait, const uint64_t *wait_vals, const VkPipelineStageFlags *stages, VkSemaphore bin_signal);
 VkResult vka_submit_fence(VkCommandBuffer cb, uint64_t signal, VkFence fence, uint64_t gate);   // (vka_exec.c: an unsignalled commit's own fence; gate: the gate value it waits for, 0 = none)
 // Gates (vka_dev.c; upstream Banana Native): the GPU waits for an event word the CPU sets (vka_qsched.h "Waits for the CPU"). vka_gate_add: a gate on word w (the NVN predicate

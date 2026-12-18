@@ -732,16 +732,52 @@ static void window_apply(module_t *m) {
 
 // Word patches a host switch picks (profile key text_patch): DM_TEXT_PATCH=<name>[,<name>...] writes every row of those names whose module and build are this module's,
 // while the text is still writable (map_image, before the seal). A row writes only where the module holds the word it names: a fixed offset never acts on another build,
-// nor on a word the rewriter changed (that row is refused with a red line). For a game's own options that come down to one word (Donkey Kong Bananza's terrain and model
-// detail and its shadow passes, after Ounce2NX's patches, MIT). Not on iOS, as window_apply
-static void text_patch_apply(module_t *m) {
-    const char *e = getenv("DM_TEXT_PATCH");
-    if (!e || !*e) return;
+// nor on a word the rewriter changed. A name's rows go in together or not at all: one row whose word is neither its old nor its new one (another name already wrote its own
+// word there, or the rewriter changed it) refuses every row of the name with a red line, so a hook never runs without its code, nor its code without every hook it needs.
+// A word that already holds the row's new word counts as written (two names sharing a row or cave code). For a game's own options (Donkey Kong Bananza's terrain and model
+// detail, its shadow map, its unit heaps, after Ounce2NX's patches, MIT). Not on iOS, as window_apply.
+// Rows of module "cave" (game.py: a row whose offset is cave+<offset>) are words of the module's code cave: the TEXT_CAVE bytes right before the module's base, which
+// map_image maps only for a module whose build has such a row among the names DM_TEXT_PATCH gives (read-only + execute once written, inaccessible otherwise), and the
+// branches between the text and the cave are made by game.py with the cave at that fixed distance. Its words are zero until a row writes them
+#define TEXT_CAVE 0x4000ull
 #ifdef DM_GAME_RUNTIME
-    const struct dm_game_tpt *rows = dm_game.tpt;
+typedef struct dm_game_tpt tpt_row;
+static const tpt_row *tpt_rows(void) { return dm_game.tpt; }
 #else
-    static const struct { const char *name, *module, *build; uint64_t off; uint32_t word, to; } rows[] = DM_GAME_TEXT_PATCH;
+typedef struct { const char *name, *module, *build; uint64_t off; uint32_t word, to; } tpt_row;
+static const tpt_row k_tpt_rows[] = DM_GAME_TEXT_PATCH;
+static const tpt_row *tpt_rows(void) { return k_tpt_rows; }
 #endif
+
+static int text_patch_named(const char *e, const char *name) {   // the name as one item of the list (',' or ' ' between items)
+    size_t nl = strlen(name);
+    for (const char *p = e + strspn(e, ", "); *p; p += strspn(p, ", ")) {
+        size_t k = strcspn(p, ", ");
+        if (k == nl && !memcmp(p, name, nl)) return 1;
+        p += k;
+    }
+    return 0;
+}
+
+static int text_patch_mine(const tpt_row *r, const module_t *m) {   // a row of this module: its text, or (module "cave") its cave
+    return !strcmp(r->build, m->build_id) && (!strcmp(r->module, m->name) || !strcmp(r->module, "cave"));
+}
+
+// 1 when a name DM_TEXT_PATCH gives has a cave row for this module's build (map_image then maps the cave)
+static int text_cave_wanted(const module_t *m) {
+    const char *e = getenv("DM_TEXT_PATCH");
+    if (!e || !*e || !m->build_id[0]) return 0;
+    const tpt_row *rows = tpt_rows();
+    for (int i = 0; i < DM_GAME_NTEXT_PATCH; i++)
+        if (!strcmp(rows[i].module, "cave") && text_patch_mine(&rows[i], m) && text_patch_named(e, rows[i].name)) return 1;
+    return 0;
+}
+
+// cave: the TEXT_CAVE bytes before the base are mapped and writable. Returns 1 when a word of the cave was written (map_image makes it executable then)
+static int text_patch_apply(module_t *m, int cave) {
+    const char *e = getenv("DM_TEXT_PATCH");
+    if (!e || !*e) return 0;
+    const tpt_row *rows = tpt_rows();
     static int named;   // once: every name the switch gives has a row (a pack's profile from before its rows has none; the Android launcher adds the APK's, PackTextPatch)
     if (!named++) for (const char *p = e + strspn(e, ", "); *p; p += strspn(p, ", ")) {
         size_t k = strcspn(p, ", "); int has = 0;
@@ -749,22 +785,41 @@ static void text_patch_apply(module_t *m) {
         if (!has) LOG("[RED] DM_TEXT_PATCH: the game profile has no text_patch row named %.*s; nothing written for it", (int)k, p);
         p += k;
     }
+    int wrote_cave = 0;
     for (int i = 0; i < DM_GAME_NTEXT_PATCH; i++) {
-        size_t nl = strlen(rows[i].name); const char *p = e; int on = 0;
-        while (*p && !on) {   // the name as one item of the list (',' or ' ' between items)
-            size_t k = strcspn(p, ", ");
-            on = k == nl && !memcmp(p, rows[i].name, nl);
-            p += k; p += strspn(p, ", ");
+        if (!text_patch_mine(&rows[i], m) || !text_patch_named(e, rows[i].name)) continue;
+        int first = 1;   // each name once, at its first row of this module
+        for (int j = 0; j < i && first; j++) first = !(text_patch_mine(&rows[j], m) && !strcmp(rows[j].name, rows[i].name));
+        if (!first) continue;
+        // Check every row of the name first
+        const char *why = NULL; int bad = -1, n = 0, nc = 0, nw = 0; uint32_t had = 0;
+        for (int j = i; j < DM_GAME_NTEXT_PATCH && !why; j++) {
+            if (!text_patch_mine(&rows[j], m) || strcmp(rows[j].name, rows[i].name)) continue;
+            int in_cave = !strcmp(rows[j].module, "cave");
+            if (in_cave && !cave) { why = "no code cave before the module (map_image)"; bad = j; break; }
+            if (rows[j].off + 4 > (in_cave ? TEXT_CAVE : m->text_end)) { why = in_cave ? "outside the cave" : "outside its text"; bad = j; break; }
+            uint32_t w = *(const uint32_t *)(in_cave ? m->base - TEXT_CAVE + rows[j].off : m->base + rows[j].off);
+            if (w != rows[j].word && w != rows[j].to) { why = "holds another word"; bad = j; had = w; break; }
         }
-        if (!on || strcmp(rows[i].module, m->name) || strcmp(rows[i].build, m->build_id)) continue;
-        if (rows[i].off + 4 > m->text_end) { LOG("[RED] text_patch %s: %s+%#llx is outside its text; left as it is", rows[i].name, m->name, (unsigned long long)rows[i].off); continue; }
-        uint32_t *w = (uint32_t *)(m->base + rows[i].off);
-        if (*w != rows[i].word) {
-            LOG("[RED] text_patch %s: %s+%#llx holds %08x, not %08x; left as it is", rows[i].name, m->name, (unsigned long long)rows[i].off, *w, rows[i].word); continue;
+        if (why) {
+            const char *where = strcmp(rows[bad].module, "cave") ? m->name : "cave";
+            if (had || !strcmp(why, "holds another word"))
+                LOG("[RED] text_patch %s: %s+%#llx holds %08x, not %08x: none of the name's rows written", rows[i].name, where, (unsigned long long)rows[bad].off, had, rows[bad].word);
+            else LOG("[RED] text_patch %s: %s+%#llx: %s; none of the name's rows written", rows[i].name, where, (unsigned long long)rows[bad].off, why);
+            continue;
         }
-        *w = rows[i].to;
-        LOG("text_patch %s (DM_TEXT_PATCH): %s+%#llx %08x -> %08x", rows[i].name, m->name, (unsigned long long)rows[i].off, rows[i].word, rows[i].to);
+        for (int j = i; j < DM_GAME_NTEXT_PATCH; j++) {
+            if (!text_patch_mine(&rows[j], m) || strcmp(rows[j].name, rows[i].name)) continue;
+            int in_cave = !strcmp(rows[j].module, "cave");
+            uint32_t *w = (uint32_t *)(in_cave ? m->base - TEXT_CAVE + rows[j].off : m->base + rows[j].off);
+            n++; nc += in_cave;
+            if (*w == rows[j].to) continue;
+            *w = rows[j].to; nw++; wrote_cave |= in_cave;
+            if (!in_cave) LOG("text_patch %s (DM_TEXT_PATCH): %s+%#llx %08x -> %08x", rows[i].name, m->name, (unsigned long long)rows[j].off, rows[j].word, rows[j].to);
+        }
+        if (nc) LOG("text_patch %s (DM_TEXT_PATCH): %d words of %s's code cave (%s - %#llx), %d rows in all, %d written", rows[i].name, nc, m->name, m->name, TEXT_CAVE, n, nw);
     }
+    return wrote_cave;
 }
 
 #if PLAT_ANDROID
@@ -823,6 +878,9 @@ static void map_image(module_t *m, const char *dir) {
         if (sz < fl + bl) die("%s is shorter than FILE_IMAGE_LEN %#llx + BACK_LEN %#llx", path, (unsigned long long)fl, (unsigned long long)bl);
         m->size = m->image_size; m->patch_len = (sz - bl - fl + 0x3FFF) & ~0x3FFFull;
         if (m->patch_len > pre) die("%s patch area of %#llx bytes does not fit in the %#llx before the base", path, (unsigned long long)m->patch_len, (unsigned long long)pre);
+        // The text_patch cave is the gap's last TEXT_CAVE bytes, when the patch area leaves them free
+        int cave = text_cave_wanted(m);
+        if (cave && m->patch_len + TEXT_CAVE > pre) { LOG("[RED] text_patch: %s's patch area reaches its code cave (the %#llx bytes before the base); no cave", m->name, TEXT_CAVE); cave = 0; }
         size_t scene_off = scene_extra ? (m->size + 0x3fff) & ~0x3fffull : m->size;
         uint8_t *a = mmap(NULL, pre + scene_off + scene_extra, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
         if (a == MAP_FAILED) die("%s mmap %#llx", m->name, (unsigned long long)(pre + m->size));
@@ -830,26 +888,30 @@ static void map_image(module_t *m, const char *dir) {
         memcpy(m->base, raw, fl); memcpy(a, raw + fl, sz - bl - fl); if (bl) memcpy(m->base + m->back_off, raw + sz - bl, bl);
         free(raw); install_key_page(m);
         if (!ktgl_scene_start(m, scene_off, scene_width)) window_apply(m);
-        text_patch_apply(m);
+        int cave_code = text_patch_apply(m, cave);
         lift_pac(m, m->base, m->text_end & ~3ull); lift_pac(m, a, m->patch_len); if (bl) lift_pac(m, m->base + m->back_off, bl);
         if (bl && mprotect(m->base + m->back_off, bl, PROT_READ | PROT_EXEC)) die("%s mprotect back patch", m->name);
         uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
         if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
         if (mprotect(a, m->patch_len, PROT_READ | PROT_EXEC)) die("%s mprotect patch", m->name);
         if (pre > m->patch_len && mprotect(a + m->patch_len, pre - m->patch_len, PROT_NONE)) die("%s mprotect gap", m->name);
+        if (cave_code && mprotect(m->base - TEXT_CAVE, TEXT_CAVE, PROT_READ | PROT_EXEC)) die("%s mprotect code cave", m->name);
         return;
     }
     m->size = (sz + 0x3FFF) & ~0x3FFFull;
-    m->base = mmap(NULL, m->size + scene_extra, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (m->base == MAP_FAILED) die("%s mmap", m->name);
+    uint64_t cave = text_cave_wanted(m) ? TEXT_CAVE : 0;   // the text_patch cave: TEXT_CAVE bytes more, before the base (only when a row DM_TEXT_PATCH names needs it)
+    uint8_t *a = mmap(NULL, cave + m->size + scene_extra, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (a == MAP_FAILED) die("%s mmap", m->name);
+    m->base = a + cave;
     memcpy(m->base, raw, sz); free(raw); install_key_page(m);
     if (!ktgl_scene_start(m, m->size, scene_width)) window_apply(m);
-    text_patch_apply(m);
+    int cave_code = text_patch_apply(m, cave != 0);
     lift_pac(m, m->base, m->text_end & ~3ull); lift_pac(m, m->base + m->patch_off, m->size - m->patch_off);
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
     uint64_t po = m->patch_off & ~0x3FFFull;
     if (mprotect(m->base + po, m->size - po, PROT_READ | PROT_EXEC)) die("%s mprotect patch", m->name);
+    if (cave && mprotect(a, cave, cave_code ? PROT_READ | PROT_EXEC : PROT_NONE)) die("%s mprotect code cave", m->name);
 }
 #endif
 
