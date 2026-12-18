@@ -376,6 +376,8 @@ static int init_once(void) {
     if (x_cr) dext[ndext++] = VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME;
     int x_i64 = has_ext(de, nde, VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME);   // 64-bit integer image atomics (NVN2 SURED.U64 / S64)
     if (x_i64) dext[ndext++] = VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME;
+    int x_icc = has_ext(de, nde, VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME);   // compression off for an image whose views cannot share it (vka_tex.c, vka_comp_ctl)
+    if (x_icc) dext[ndext++] = VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME;
     free(de);
 
     // Every feature the device has, but robustness and capture-replay (they cost and nothing needs them); the shader side takes what it needs from the same device
@@ -393,10 +395,11 @@ static int init_once(void) {
     VkPhysicalDeviceAddressBindingReportFeaturesEXT fabr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT};
     VkPhysicalDeviceConditionalRenderingFeaturesEXT fcr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
     VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT fi64 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT};
+    VkPhysicalDeviceImageCompressionControlFeaturesEXT ficc = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_COMPRESSION_CONTROL_FEATURES_EXT};
     void *chain = placed ? &fmp : NULL;
 #define LINK(on, st) if (on) { (st).pNext = chain; chain = &(st); }
     struct { VkStructureType sType; void *pNext; VkBool32 queuePerfHint; } fph = {(VkStructureType)1000302001};   // VkPhysicalDeviceQueuePerfHintFeaturesQCOM (not in the NDK's headers yet)
-    LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_pexec, fpexec) LINK(x_fsr, ffsr) LINK(x_eds3, feds3) LINK(x_abr, fabr) LINK(x_cr, fcr) LINK(x_i64, fi64)
+    LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_pexec, fpexec) LINK(x_fsr, ffsr) LINK(x_eds3, feds3) LINK(x_abr, fabr) LINK(x_cr, fcr) LINK(x_i64, fi64) LINK(x_icc, ficc)
 #undef LINK
     VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = chain};
     VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
@@ -445,6 +448,7 @@ static int init_once(void) {
     }
     V.multi_vp = f2.features.multiViewport; V.a2c = 1; V.mesh = x_mesh && fmesh.meshShader; V.task = V.mesh && fmesh.taskShader;
     fcr.inheritedConditionalRendering = VK_FALSE; V.cond_render = x_cr && fcr.conditionalRendering;
+    { extern int vka_comp_ctl; vka_comp_ctl = x_icc && ficc.imageCompressionControl && VKA_ENV("DM_VK_COMP_CTL", 1); }
     V.img_atomic64 = x_i64 && fi64.shaderImageInt64Atomics;
     V.minmax = f12.samplerFilterMinmax;   // (enabled with the rest of f12: NVN's min / max sampler reduction, vka_tex.c sampler_of)
     V.vstores = f2.features.vertexPipelineStoresAndAtomics; V.fstores = f2.features.fragmentStoresAndAtomics;   // (enabled with the rest: texture pool reads, vka_tex.c)

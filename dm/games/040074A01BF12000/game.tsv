@@ -59,6 +59,71 @@ text_patch	model_lod_half	main	e25c90c1c136638885659fd55bf8a03b	0x1908138	0x52a8
 text_patch	model_lod_quarter	main	e25c90c1c136638885659fd55bf8a03b	0x1908138	0x52a84909	0x52a82909
 # shadow_off: the view's pass setup asks for no cascade pass (b.lt over the loop made a b): the sun's shadow map is drawn empty
 text_patch	shadow_off	main	e25c90c1c136638885659fd55bf8a03b	0x892bc	0x5400014b	b:0x892e4
+# The rows below branch to code in main's code cave (cave+<offset>: the 0x4000 bytes the loader maps right before main's base when a named row needs them; game.py).
+# Words and cave code from Ounce2NX commit d42c9c46c5 (MIT; games/bananza/asm/70-shadow.s, 75-terrain-lod.s, 20-unit-heap.s, cave offsets kept), for this same build;
+# not yet checked against our main's bytes (the loader refuses a name whose words differ) and not yet run on a phone
+# shadow_half / shadow_quarter: the sun's shadow map (and the light list's) at 1/2 or 1/4 of the game's size (1368 at a 1280x720 3D): the view factor is scaled before
+# fmul s1, s0, s2 (factor x base) at main+0x81918 and main+0x32f548, so width and height both shrink. Not both at once (the second is refused)
+text_patch	shadow_half	main	e25c90c1c136638885659fd55bf8a03b	0x81918	0x1e220801	b:cave+0x600
+text_patch	shadow_half	main	e25c90c1c136638885659fd55bf8a03b	0x32f548	0x1e220801	b:cave+0x618
+text_patch	shadow_half	main	e25c90c1c136638885659fd55bf8a03b	cave+0x600	0x00000000	0x1e2c1001,0x14000002,0x1e2a1001,0x1e210800,0x1e220801,b:0x8191c,0x1e2c1001,0x14000002
+text_patch	shadow_half	main	e25c90c1c136638885659fd55bf8a03b	cave+0x620	0x00000000	0x1e2a1001,0x1e210800,0x1e220801,b:0x32f54c
+text_patch	shadow_quarter	main	e25c90c1c136638885659fd55bf8a03b	0x81918	0x1e220801	b:cave+0x608
+text_patch	shadow_quarter	main	e25c90c1c136638885659fd55bf8a03b	0x32f548	0x1e220801	b:cave+0x620
+text_patch	shadow_quarter	main	e25c90c1c136638885659fd55bf8a03b	cave+0x600	0x00000000	0x1e2c1001,0x14000002,0x1e2a1001,0x1e210800,0x1e220801,b:0x8191c,0x1e2c1001,0x14000002
+text_patch	shadow_quarter	main	e25c90c1c136638885659fd55bf8a03b	cave+0x620	0x00000000	0x1e2a1001,0x1e210800,0x1e220801,b:0x32f54c
+# terrain_lod_half / terrain_lod_quarter: terrain_lod (the voxel terrain's distance LOD on) with its two LOD distances (Lod1Dist +0x100, Lod2Dist +0x11c of the mesh
+# object) scaled by 1/2 or 1/4 after the constructor stores them (main+0x1730dc, ldp w8, w9, [x19, #0x58]); 999999 (LOD off) stays past the world
+text_patch	terrain_lod_half	main	e25c90c1c136638885659fd55bf8a03b	0x1730dc	0x294b2668	b:cave+0x680
+text_patch	terrain_lod_half	main	e25c90c1c136638885659fd55bf8a03b	0x1731d8	0x39038a7f	0xd503201f
+text_patch	terrain_lod_half	main	e25c90c1c136638885659fd55bf8a03b	cave+0x680	0x00000000	0x1e2c1001,0x14000002,0x1e2a1001,0xbd410260,0x1e210800,0xbd010260,0xbd411e60,0x1e210800
+text_patch	terrain_lod_half	main	e25c90c1c136638885659fd55bf8a03b	cave+0x6a0	0x00000000	0xbd011e60,0x294b2668,b:0x1730e0
+text_patch	terrain_lod_quarter	main	e25c90c1c136638885659fd55bf8a03b	0x1730dc	0x294b2668	b:cave+0x688
+text_patch	terrain_lod_quarter	main	e25c90c1c136638885659fd55bf8a03b	0x1731d8	0x39038a7f	0xd503201f
+text_patch	terrain_lod_quarter	main	e25c90c1c136638885659fd55bf8a03b	cave+0x680	0x00000000	0x1e2c1001,0x14000002,0x1e2a1001,0xbd410260,0x1e210800,0xbd010260,0xbd411e60,0x1e210800
+text_patch	terrain_lod_quarter	main	e25c90c1c136638885659fd55bf8a03b	cave+0x6a0	0x00000000	0xbd011e60,0x294b2668,b:0x1730e0
+# unit_heap_lazy: the unit heap (made at main+0x401c40, FreeAll main+0x1a9d344) links its units into the free list only as they are handed out, not all when it is made:
+# the terrain's heaps (200-420 MiB each, 4 KiB units) then map only what they use (Ounce2NX: about 1 GiB less on entering play; their 0.1.6 notes also report no more
+# crash or endless loading on the way to the next layer). Unit 0 holds the first unit never handed out and a mark; the 24 inlined allocation sites (bl) go to a
+# helper that takes that unit when the list reaches it. Off by default: the units come out in another order (unit 0 last), and the 26 sites are unverified here
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x401da0	0x5100056a	b:cave+0x700
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x1a9d3d4	0x5100056a	b:cave+0x748
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x13e934	0xf94002c8	bl:cave+0x7e8
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x1612c	0xf9400328	bl:cave+0x860
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x164b8	0xf9400008	bl:cave+0x848
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x173b60	0xf9400348	bl:cave+0x86c
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x174a5c	0xf94002e8	bl:cave+0x83c
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x174ac0	0xf94002e8	bl:cave+0x80c
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x174b24	0xf94002a8	bl:cave+0x800
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x175e7c	0xf94002e8	bl:cave+0x83c
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x175ee0	0xf94002e8	bl:cave+0x830
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x184da4	0xf9400108	bl:cave+0x7dc
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x194d54	0xf94002c8	bl:cave+0x824
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x19fc4c	0xf9400268	bl:cave+0x7f4
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x207600	0xf9400328	bl:cave+0x860
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x2086bc	0xf94002a8	bl:cave+0x800
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x262410	0xf94002a8	bl:cave+0x800
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x2878b0	0xf9400348	bl:cave+0x86c
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x287db0	0xf9400328	bl:cave+0x860
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x2890fc	0xf94002c8	bl:cave+0x824
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x28a51c	0xf9400328	bl:cave+0x818
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x28bc44	0xf94002c8	bl:cave+0x824
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x3df9a4	0xf94002c8	bl:cave+0x824
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x40b610	0xf94002e8	bl:cave+0x83c
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x4a9f94	0xf9400308	bl:cave+0x854
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	0x4c0c48	0xf94002c8	bl:cave+0x824
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x700	0x00000000	0x5100056a,0x937d7d2c,0x71000d7f,0xfa50a988,0x540000cb,0x8b0c010d,0xd200f10e,0xa900390d
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x720	0x00000000	0xf900768d,0x14000006,0x3400008b,0xf100419f,0x5400004b,0xf900051f,b:0x401da4,0xaa1303e0
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x740	0x00000000	0xaa1403e1,b:0x401e24,0x5100056a,0x937d7d2c,0x71000d7f,0xfa50a988,0x540000cb,0x8b0c010d
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x760	0x00000000	0xd200f10e,0xa900390d,0xf900766d,0x14000006,0x3400008b,0xf100419f,0x5400004b,0xf900051f
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x780	0x00000000	b:0x1a9d3d8,b:0x1a9d408,0xf940694c,0xa940398d,0xeb0b01bf,0x540001a1,0xca0c01ce,0xd200f1ce
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x7a0	0x00000000	0xb500014e,0xb940cd4e,0xf9406d4f,0x8b0e01a8,0x8b0f018f,0xcb0801ef,0xeb0e01ff,0x540000a3
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x7c0	0x00000000	0xf9000188,0xd65f03c0,0xf9400168,0xd65f03c0,0xa9007d9f,0xaa0c03e8,0xd65f03c0,0xaa1303ea
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x7e0	0x00000000	0xaa0803eb,0x17ffffe9,0xaa1303ea,0xaa1603eb,0x17ffffe6,0xaa1403ea,0xaa1303eb,0x17ffffe3
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x800	0x00000000	0xaa1403ea,0xaa1503eb,0x17ffffe0,0xaa1403ea,0xaa1703eb,0x17ffffdd,0xaa1403ea,0xaa1903eb
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x820	0x00000000	0x17ffffda,0xaa1503ea,0xaa1603eb,0x17ffffd7,0xaa1503ea,0xaa1703eb,0x17ffffd4,0xaa1603ea
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x840	0x00000000	0xaa1703eb,0x17ffffd1,0xaa1703ea,0xaa0003eb,0x17ffffce,0xaa1703ea,0xaa1803eb,0x17ffffcb
+text_patch	unit_heap_lazy	main	e25c90c1c136638885659fd55bf8a03b	cave+0x860	0x00000000	0xaa1803ea,0xaa1903eb,0x17ffffc8,0xaa1903ea,0xaa1a03eb,0x17ffffc5
 # Advanced graphics (the Android launcher): Shadows and Distant detail, on by default; off writes their text_patch rows at the next start. POCO F7 Ultra, mining tunnel
 # (2026-12-15): Shadows off 18.0 -> 20.0 fps, GPU 41 -> 38 ms; Distant detail off 18.1 -> 18.7 fps, GPU 41 -> 40 ms (the tunnel is near; the open levels should gain more)
 graphics_off	shadows	text	shadow_off

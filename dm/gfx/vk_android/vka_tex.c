@@ -540,6 +540,7 @@ static int res_candidate(const tex_t *t, const vka_fmt *f, uint32_t base) {
     uint64_t lo = nvn_tex_level_offset(d, base), ly = t->L.layer_size > lo ? t->L.layer_size - lo : 0;
     return (double)ly * (t->L.layers ? t->L.layers : 1) >= VKA_ENVF("DM_VK_SPARSE_RES_MB", 32.0) * 1048576.0;
 }
+int vka_comp_ctl;   // VK_EXT_image_compression_control is on (vka_dev.c; DM_VK_COMP_CTL=0 leaves it off)
 static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int res, int *why, uint64_t *need);
 // A sparse texture with no residency image (its format has no sparse residency, or the residency image was refused) is a dense image from base: Mario Kart World's 8192x8192 x68
 // terrain arrays are 1.45 GB of ASTC 8x8 and 6.08 GB of BC6H each that way, of which the game maps 3-12%. The Adreno 840 gives sparse residency to no block-compressed format
@@ -683,6 +684,15 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     im->usage = u;
     VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = (alt || im->nx) && ubwc ? &fli : NULL, .flags = fl, .imageType = it, .format = f->vk, .extent = {im->w, im->h, im->depth}, .mipLevels = im->levels,
         .arrayLayers = im->layers, .samples = (VkSampleCountFlagBits)im->samples, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = u, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+    // An image stored through an R32_UINT view and sampled through an E5B9G9R9 one (Zelda: Ocarina of Time: a compute pass packs RGB9E5 words, agl's upscaler samples
+    // them): Turnip keeps RGB9E5 out of UBWC, yet compresses the image by its own format (B10G11R11), and the RGB9E5 view then reads compressed blocks as plain words:
+    // black and white blocks flickering before the UI (Banana Native 76159735, Link's house on the AYN Thor). The format list allows the views but cannot make their
+    // compression agree, so such an image is made uncompressed where the driver lets us ask (VK_EXT_image_compression_control); every other image keeps the driver's choice
+    VkImageCompressionControlEXT icc = {VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_CONTROL_EXT, .pNext = (void *)ci.pNext, .flags = VK_IMAGE_COMPRESSION_DISABLED_EXT};
+    if (vka_comp_ctl && ci.pNext == &fli && (u & VK_IMAGE_USAGE_STORAGE_BIT)) {
+        int e5 = 0, r32 = 0; for (int k = 0; k < nfl; k++) { e5 |= fls[k] == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32; r32 |= fls[k] == VK_FORMAT_R32_UINT; }
+        if (e5 && r32) { ci.pNext = &icc; static _Atomic int once; if (!atomic_exchange(&once, 1)) VLOG("texture serial %llu: stored as R32_UINT and sampled as RGB9E5: made uncompressed (VK_EXT_image_compression_control)", (unsigned long long)t->serial); }
+    }
     VkResult r = vk.vkCreateImage(V.dev, &ci, NULL, &im->img);
     if (r && res) { VRED_ONCE("sparse residency image of serial %llu: vkCreateImage %d: dense images instead", (unsigned long long)t->serial, r); *why = 2; free(im); return NULL; }
     if (r) { VRED("texture serial %llu %ux%ux%u format %#x (VkFormat %d) levels %u layers %u samples %u: vkCreateImage %d", (unsigned long long)t->serial, im->w, im->h, im->depth, d->format, f->vk, im->levels, im->layers, im->samples, r); free(im); return NULL; }
@@ -2910,6 +2920,10 @@ void vka_img_written_at(vka_img *im, const char *file, int line) {
     // A zero-shared image must have memory of its own before any write (vka_tex_own at the write's site): this one did not, so every image sharing its memory sees the write
     if (im->m.z) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("zero-shared image serial %llu %ux%u format %#x written at %s:%d without memory of its own (a write path without vka_tex_own): the images that share its memory see the write",
                                                                             (unsigned long long)im->serial, im->w, im->h, im->d.format, file, line); }
+    // Written again after a texture of another size was made over its storage (DM_VK_IMG_SUPERSEDE): its content is live again and the only copy, so it is no longer
+    // evictable as if it could be uploaded (the mark was never cleared, and an image the game went back to drawing into could be dropped and made again from stale
+    // guest storage; idea from Asterwake 58c5fad0 / d75e302c, which retire an image only after a real write over it)
+    if (im->superseded) im->superseded = 0;
     if (!im->gpu_owned && im->m.size >= big_min()) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 64)   // large images: the first GPU write (DM_VK_BIGIMG_MB)
         VLOG("large image serial %llu %ux%u layers %u format %#x (%.1f MiB): first GPU write at frame %llu (%s:%d), sampled by %u draws before, %u other textures over its storage", (unsigned long long)im->serial,
              im->w, im->h, im->layers, im->d.format, im->m.size / 1048576.0, (unsigned long long)vka_frame(), file, line, im->nsamp, im->novl); }
