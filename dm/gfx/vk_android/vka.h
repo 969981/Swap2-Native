@@ -275,7 +275,7 @@ typedef struct {
     uint8_t kind;          // 0 float / unorm / snorm, 1 uint, 2 sint, 3 depth, 4 stencil, 5 depth-stencil
     uint8_t srgb;          // stored as UNORM, cleared with an sRGB-encoded colour
     uint8_t bpb, bw, bh;   // the texel block as the game stores it (a BC format decoded on the CPU keeps its blocks here: its storage and copies are made of them)
-    uint8_t dec, tb;       // BC blocks decoded on the CPU for a GPU without BC textures (vka_bcdec.h): the decode (VKA_BC*, 0: none) and the decoded texel's bytes; vk is then the decoded format
+    uint8_t dec, tb, dec_blk; // BC blocks decoded or transcoded on the CPU for a GPU without BC textures (vka_bcdec.h): dec (VKA_BC*, 0: none), tb (decoded texel bytes, 0 when transcoded), dec_blk (transcoded 4x4 block bytes: 8 EAC R11, 16 ASTC 4x4 / EAC RG11; 0 when decoded to texels)
 } vka_fmt;
 int vka_fmt_of(int nvn_format, vka_fmt *f);         // 0 = no Vulkan format (logged once per format)
 // An image's memory (vka_imgmem.c): space in a shared block (blk, at off, units of 256 bytes) or a dedicated allocation (blk NULL, off 0); size = its memory requirements' size

@@ -83,7 +83,7 @@ static int plane_block(const vka_img *im, int pl, uint32_t *bw, uint32_t *bh, Vk
     case 3: *asp = VK_IMAGE_ASPECT_DEPTH_BIT; return pl ? 0 : im->f.vk == VK_FORMAT_D16_UNORM ? 2 : 4;
     case 4: *asp = VK_IMAGE_ASPECT_STENCIL_BIT; return pl ? 0 : 1;
     case 5: *asp = pl ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT; return pl ? 1 : 4;   // the depth aspect of D24S8 and D32S8 copies as 4 bytes a texel
-    default: *asp = VK_IMAGE_ASPECT_COLOR_BIT; if (pl) return 0; if (im->f.dec) { *bw = *bh = 1; return im->f.tb; }   /* BC decoded on the CPU: the image holds texels */ *bw = im->f.bw ? im->f.bw : 1; *bh = im->f.bh ? im->f.bh : 1; return im->f.bpb;
+    default: *asp = VK_IMAGE_ASPECT_COLOR_BIT; if (pl) return 0; if (im->f.dec) { if (im->f.dec_blk) { *bw = *bh = 4; return im->f.dec_blk; } *bw = *bh = 1; return im->f.tb; }   /* BC decoded or transcoded on the CPU */ *bw = im->f.bw ? im->f.bw : 1; *bh = im->f.bh ? im->f.bh : 1; return im->f.bpb;
     }
 }
 uint32_t vcap_subs(const vka_img *im, cap_tsub **subs, uint64_t *total) {

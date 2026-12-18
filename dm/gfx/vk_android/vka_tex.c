@@ -119,24 +119,42 @@ static int fmt_of_slow(int nf, vka_fmt *o) {
     if (e.vk == VK_FORMAT_D24_UNORM_S8_UINT && !(feats(e.vk) & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) e.vk = VK_FORMAT_D32_SFLOAT_S8_UINT;
     if (e.vk == VK_FORMAT_X8_D24_UNORM_PACK32 && !(feats(e.vk) & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) e.vk = VK_FORMAT_D32_SFLOAT;
     { VkFormat to; uint8_t t2; static int force = -1; if (force < 0) { const char *v = getenv("DM_VK_BC_DECODE"); force = v && atoi(v) > 0; }
-      if (vka_bc_kind(e.vk, &to, &t2) && (force || !(feats(e.vk) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))) goto decoded; }   // (BC without BC textures: decided below)
+      static int tx = -1; if (tx < 0) { const char *v = getenv("DM_VK_BC_TRANSCODE"); tx = v && *v ? atoi(v) : 1; }
+      if (vka_bc_kind(e.vk, &to, &t2) && (force || tx >= 2 || !(feats(e.vk) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))) goto decoded; }   // (BC without BC textures: decided below)
     if (e.vk == VK_FORMAT_UNDEFINED || !bpb || !(feats(e.vk) & (VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))) {
         static uint64_t logged[4]; unsigned b = (unsigned)nf & 255;
         if (!(__atomic_fetch_or(&logged[b >> 6], 1ull << (b & 63), __ATOMIC_RELAXED) >> (b & 63) & 1)) VRED("NVN format %#x has no Vulkan format on this device (VkFormat %d)", nf, e.vk);
         return 0;
     }
 decoded:;
-    // A BC format on a GPU without BC textures (Mali, Xclipse): the image is made in the decoded format and its blocks are decoded on the CPU at each upload (vka_bcdec.h,
-    // bc_copy below); the blocks' own layout stays in bpb / bw / bh. DM_VK_BC_DECODE=1 (restart, a diagnostic) decodes on a GPU that has BC, to run this path there
-    uint8_t dec = 0, tb = 0;
+    // A BC format on a GPU without BC textures (Mali, Xclipse): where the GPU has ASTC 4x4 / EAC (ETC2), BC1 / BC3 are transcoded to ASTC 4x4 and BC4 / BC5 to EAC R11 / RG11
+    // (2-4x less image memory than decoding to RGBA8 / R8 / RG8; DM_VK_BC_TRANSCODE=0 decodes all BC to uncompressed texels, =2 forces transcode even on GPUs with native BC).
+    // Other BC formats (BC2, BC6H, BC7) or formats whose target lacks support fall back to uncompressed CPU decode (vka_bcdec.h, bc_copy below); the blocks' own layout stays in bpb / bw / bh.
+    // DM_VK_BC_DECODE=1 (restart, a diagnostic) decodes to uncompressed on a GPU that has BC.
+    uint8_t dec = 0, tb = 0, dec_blk = 0;
     { VkFormat to = e.vk; uint8_t t2 = 0; int k = vka_bc_kind(e.vk, &to, &t2);
       static int force = -1; if (force < 0) { const char *v = getenv("DM_VK_BC_DECODE"); force = v && atoi(v) > 0; }
-      if (k && (force || !(feats(e.vk) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))) {
-          static _Atomic int told; if (!atomic_exchange(&told, 1)) VLOG("BC textures: %s: decoded on the CPU into uncompressed images (first: NVN format %#x into VkFormat %d; 4 to 8 times the blocks' memory)",
-                                                                        force ? "DM_VK_BC_DECODE=1" : "this GPU has none", nf, to);
-          dec = (uint8_t)k; tb = t2; e.vk = to; } }
+      static int tx = -1; if (tx < 0) { const char *v = getenv("DM_VK_BC_TRANSCODE"); tx = v && *v ? atoi(v) : 1; }
+      int no_bc = !(feats(e.vk) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+      if (k && (force || tx >= 2 || no_bc)) {
+          VkFormat tto = VK_FORMAT_UNDEFINED; uint8_t dblk = 0;
+          int tk = (!force && tx > 0 && (no_bc || tx >= 2)) ? vka_bc_transcode_kind(e.vk, &tto, &dblk) : 0;
+          const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+          if (tk && (feats(tto) & need) == need && (!e.srgb || (feats(srgb_twin(tto)) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))) {
+              static _Atomic int told_tx; if (!atomic_exchange(&told_tx, 1))
+                  VLOG("BC textures: %s: transcoded on the CPU to ASTC 4x4 / EAC where supported (first: NVN format %#x into VkFormat %d; DM_VK_BC_TRANSCODE=0: uncompressed decode)",
+                       tx >= 2 ? "DM_VK_BC_TRANSCODE=2" : "this GPU has none", nf, tto);
+              if (tk >= VKA_BC4U_EAC) bc_eac_warmup_start_dir(getenv("DM_TEMP"));
+              dec = (uint8_t)tk; tb = 0; dec_blk = dblk; e.vk = tto;
+          } else {
+              static _Atomic int told; if (!atomic_exchange(&told, 1))
+                  VLOG("BC textures: %s: decoded on the CPU into uncompressed images (first: NVN format %#x into VkFormat %d; 4 to 8 times the blocks' memory)",
+                       force ? "DM_VK_BC_DECODE=1" : "this GPU has none", nf, to);
+              dec = (uint8_t)k; tb = t2; dec_blk = 0; e.vk = to;
+          }
+      } }
     if (e.vk == VK_FORMAT_UNDEFINED || !bpb || !(feats(e.vk) & (VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))) return 0;
-    *o = (vka_fmt){e.vk, e.srgb ? srgb_twin(e.vk) : e.vk, e.kind, e.srgb, (uint8_t)bpb, (uint8_t)bw, (uint8_t)bh, dec, tb};
+    *o = (vka_fmt){e.vk, e.srgb ? srgb_twin(e.vk) : e.vk, e.kind, e.srgb, (uint8_t)bpb, (uint8_t)bw, (uint8_t)bh, dec, tb, dec_blk};
     return 1;
 }
 static VkImageAspectFlags aspect_of(int kind) { return kind == 3 ? VK_IMAGE_ASPECT_DEPTH_BIT : kind == 4 ? VK_IMAGE_ASPECT_STENCIL_BIT : kind == 5 ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT; }
@@ -578,6 +596,17 @@ static vka_img *img_create_(const tex_t *t, const vka_fmt *f, uint32_t base, int
     // 1D and 1D-array textures are one-row 2D / 2D-array images, as nvn_mtl.m makes them: the translator declares every such read as a 2D one (no Dim1D in any DKB module),
     // and Vulkan has no 2D view of a 1D image, so a 1D image read as unbound
     int is3d = d->target == NVN_TEXTURE_TARGET_3D, is1d = d->target == NVN_TEXTURE_TARGET_1D || d->target == NVN_TEXTURE_TARGET_1D_ARRAY;
+    // Transcoded ASTC/EAC formats may not support 3D images on Mali: fall back to uncompressed CPU decode for 3D BC textures when unsupported
+    vka_fmt f3d;
+    if (is3d && f->dec_blk) {
+        VkImageFormatProperties ip3;
+        if (vk.vkGetPhysicalDeviceImageFormatProperties(V.pd, f->vk, VK_IMAGE_TYPE_3D, VK_IMAGE_TILING_OPTIMAL,
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0, &ip3)) {
+            VkFormat to = VK_FORMAT_UNDEFINED; uint8_t t2 = 0;
+            int k = vka_bc_kind(fmt_ent_of(d->format).vk, &to, &t2);
+            if (k) { f3d = *f; f3d.vk = to; f3d.view = f3d.srgb ? srgb_twin(to) : to; f3d.dec = (uint8_t)k; f3d.tb = t2; f3d.dec_blk = 0; f = &f3d; im->f = f3d; }
+        }
+    }
     im->w = d->width ? d->width : 1; im->h = is1d ? 1 : d->height ? d->height : 1; im->depth = is3d ? (d->depth ? d->depth : 1) : 1;
     im->layers = is3d ? 1 : t->L.layers ? t->L.layers : 1; im->levels = d->levels ? d->levels : 1; im->samples = d->samples > 1 ? (uint32_t)d->samples : 1;
     if (base >= im->levels || is3d) base = 0;
@@ -1471,15 +1500,31 @@ static int img_edges_clean(vka_img *im) {   // 1 = only its shared end blocks we
 // layer ly at texel (px, py, pz), w x h texels a slice. src is read once, in order: the callers deswizzle into heap memory for a decoded image, not into scratch memory,
 // which a driver may map uncached (Mali's coherent type has no cached twin: reads from it are slow). Counted, and logged at each power of two of uploads
 static _Atomic uint64_t g_bc_n, g_bc_bytes, g_bc_ns;
+static _Atomic uint64_t g_bctx_n, g_bctx_bytes, g_bctx_ns;
 static int bc_copy(VkCommandBuffer cb, vka_img *im, const uint8_t *src, size_t pitch, uint32_t bx, uint32_t rows, uint32_t nz, uint32_t lv, uint32_t ly, int32_t px, int32_t py, int32_t pz, uint32_t w, uint32_t h) {
-    const vka_fmt *f = &im->f; size_t tp = (size_t)bx * 4 * f->tb, slice = tp * rows * 4; vka_span s;
+    const vka_fmt *f = &im->f;
     if (!f->dec || !bx || !rows || !nz) return 0;
+    if (f->dec_blk) {
+        size_t tp = (size_t)bx * f->dec_blk, slice = tp * rows; vka_span s;
+        if (!vka_scratch(slice * nz, 16, &s)) { VRED_ONCE("BC transcode: no scratch memory for %zu bytes of blocks (texture serial %llu): not uploaded", slice * nz, (unsigned long long)im->serial); return 0; }
+        uint64_t t0 = now_ns();
+        for (uint32_t k = 0; k < nz; k++) vka_bc_transcode_rows(f->dec, src + (size_t)k * pitch * rows, pitch, bx, rows, s.ptr + (size_t)k * slice, tp);
+        VkBufferImageCopy c = {s.off, bx * 4, rows * 4, {im->aspect, lv, ly, 1}, {px, py, pz}, {w, h, nz}};
+        vk.vkCmdCopyBufferToImage(cb, s.buf, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        uint64_t dt = now_ns() - t0;
+        uint64_t n = atomic_fetch_add(&g_bctx_n, 1) + 1, by = atomic_fetch_add(&g_bctx_bytes, slice * nz) + slice * nz, ns = atomic_fetch_add(&g_bctx_ns, dt) + dt;
+        if (n >= 64 && !(n & (n - 1))) VLOG("BC textures transcoded on the CPU (ASTC/EAC): %llu uploads, %.1f MiB of blocks, %.0f ms in all (%.0f MiB a second; EAC fits %llu)",
+            (unsigned long long)n, by / 1048576.0, ns / 1e6, ns ? by / 1048576.0 / (ns / 1e9) : 0, (unsigned long long)bc_eac_fits());
+        return 1;
+    }
+    size_t tp = (size_t)bx * 4 * f->tb, slice = tp * rows * 4; vka_span s;
     if (!vka_scratch(slice * nz, 16, &s)) { VRED_ONCE("BC decode: no scratch memory for %zu bytes of texels (texture serial %llu): not uploaded", slice * nz, (unsigned long long)im->serial); return 0; }
     uint64_t t0 = now_ns();
     for (uint32_t k = 0; k < nz; k++) vka_bc_rows(f->dec, src + (size_t)k * pitch * rows, pitch, bx, rows, s.ptr + (size_t)k * slice, tp);
     VkBufferImageCopy c = {s.off, bx * 4, rows * 4, {im->aspect, lv, ly, 1}, {px, py, pz}, {w, h, nz}};
     vk.vkCmdCopyBufferToImage(cb, s.buf, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-    uint64_t n = atomic_fetch_add(&g_bc_n, 1) + 1, by = atomic_fetch_add(&g_bc_bytes, slice * nz) + slice * nz, ns = atomic_fetch_add(&g_bc_ns, now_ns() - t0) + (now_ns() - t0);
+    uint64_t dt = now_ns() - t0;
+    uint64_t n = atomic_fetch_add(&g_bc_n, 1) + 1, by = atomic_fetch_add(&g_bc_bytes, slice * nz) + slice * nz, ns = atomic_fetch_add(&g_bc_ns, dt) + dt;
     if (n >= 64 && !(n & (n - 1))) VLOG("BC textures decoded on the CPU: %llu uploads, %.1f MiB of texels, %.0f ms in all (%.0f MiB a second)", (unsigned long long)n, by / 1048576.0, ns / 1e6, ns ? by / 1048576.0 / (ns / 1e9) : 0);
     return 1;
 }
@@ -2096,7 +2141,7 @@ static void img_first_use(vka_img *im, const tex_t *t, VkCommandBuffer cb, int m
     g_st_up[ST_ZERO]++;
     VkImageSubresourceRange rg = {im->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     if (im->f.kind >= 3) { VkClearDepthStencilValue z = {0, 0}; vk.vkCmdClearDepthStencilImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &rg); }
-    else if (!compressed(&im->f) || im->f.dec) { VkClearColorValue z = {{0}}; vk.vkCmdClearColorImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &rg); }   // (dec: BC decoded on the CPU, an uncompressed image)
+    else if (!compressed(&im->f) || (im->f.dec && !im->f.dec_blk)) { VkClearColorValue z = {{0}}; vk.vkCmdClearColorImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &rg); }   // (uncompressed, or BC decoded to uncompressed texels)
     else if (t->mem) { im->from_mem = 1; upload_fill(im, t, cb); cb = vka_up_cur(cb); }   // a compressed texture with no data yet: its storage (zeros) is a valid block pattern; Vulkan cannot clear it
     if (cb) vka_barrier(cb);
 }
@@ -3577,6 +3622,7 @@ static int cube_view_layers(const view_t *v, const vka_img *im, int tgt, int sha
 static VkImageView view_of(const treg_ent *e, vka_img *im, int vt_want, int storage, VkFormat over) {   // over: a storage view's format in place of the texture's (id_view)
     vka_fmt f; const view_t *v = e->has_v ? &e->v : NULL;
     if (!vka_fmt_of(v && v->set_format ? v->format : e->t.d.format, &f)) f = im->f;
+    if (im->f.dec && !im->f.dec_blk && f.dec_blk) { f.vk = im->f.vk; f.view = f.srgb ? srgb_twin(im->f.vk) : im->f.vk; f.dec = im->f.dec; f.tb = im->f.tb; f.dec_blk = 0; }   // (3D BC fallback image is uncompressed)
     uint32_t tl = im->base + im->levels, l0 = v && v->set_levels ? v->base_level : 0, nl = v && v->set_levels && v->nlevels ? v->nlevels : tl > l0 ? tl - l0 : 1;
     if (im->vtrack && !storage && l0 < im->vmin) { uint32_t cut = im->vmin - l0; nl = nl > cut ? nl - cut : 1; l0 = im->vmin; }   // a sparse texture: from its wholly mapped levels
     vkst_view(im->base, &l0, &nl);   // texture levels → the image's (a sparse or soft texture's left-out levels: from image level 0)

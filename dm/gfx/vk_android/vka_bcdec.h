@@ -11,8 +11,48 @@
 #define BCDEC_BC4BC5_PRECISE
 #define BCDEC_IMPLEMENTATION
 #include "../../third_party/bcdec/bcdec.h"
+#include "vka_bc1_astc.h"
+#include "vka_bc3_astc.h"
+#include "vka_bc_eac.h"
 
-enum { VKA_BC1 = 1, VKA_BC2, VKA_BC3, VKA_BC4U, VKA_BC4S, VKA_BC5U, VKA_BC5S, VKA_BC6U, VKA_BC6S, VKA_BC7 };
+enum {
+    VKA_BC1 = 1, VKA_BC2, VKA_BC3, VKA_BC4U, VKA_BC4S, VKA_BC5U, VKA_BC5S, VKA_BC6U, VKA_BC6S, VKA_BC7,
+    VKA_BC1_ASTC, VKA_BC3_ASTC, VKA_BC4U_EAC, VKA_BC4S_EAC, VKA_BC5U_EAC, VKA_BC5S_EAC
+};
+
+// Compressed block transcode for a BC VkFormat on a GPU with ASTC / ETC2 but without BC (ARM Mali, Samsung Xclipse):
+// keeps 4x4 blocks (2-4x less image memory than decoding to RGBA8 / R8 / RG8). 0 = no transcoder for this format
+static inline int vka_bc_transcode_kind(VkFormat f, VkFormat *to, uint8_t *dec_blk) {
+    switch (f) {
+    case VK_FORMAT_BC1_RGB_UNORM_BLOCK: case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+        *to = VK_FORMAT_ASTC_4x4_UNORM_BLOCK; *dec_blk = 16; return VKA_BC1_ASTC;
+    case VK_FORMAT_BC3_UNORM_BLOCK: case VK_FORMAT_BC3_SRGB_BLOCK:
+        *to = VK_FORMAT_ASTC_4x4_UNORM_BLOCK; *dec_blk = 16; return VKA_BC3_ASTC;
+    case VK_FORMAT_BC4_UNORM_BLOCK: *to = VK_FORMAT_EAC_R11_UNORM_BLOCK; *dec_blk = 8; return VKA_BC4U_EAC;
+    case VK_FORMAT_BC4_SNORM_BLOCK: *to = VK_FORMAT_EAC_R11_SNORM_BLOCK; *dec_blk = 8; return VKA_BC4S_EAC;
+    case VK_FORMAT_BC5_UNORM_BLOCK: *to = VK_FORMAT_EAC_R11G11_UNORM_BLOCK; *dec_blk = 16; return VKA_BC5U_EAC;
+    case VK_FORMAT_BC5_SNORM_BLOCK: *to = VK_FORMAT_EAC_R11G11_SNORM_BLOCK; *dec_blk = 16; return VKA_BC5S_EAC;
+    default: return 0;
+    }
+}
+
+// Transcode block rows [0, rows) of bx BC blocks (src_pitch bytes a block row) into bx ASTC/EAC blocks per row (dst_pitch bytes a block row)
+static inline void vka_bc_transcode_rows(int dec, const uint8_t *src, size_t src_pitch, uint32_t bx, uint32_t rows, uint8_t *dst, size_t dst_pitch) {
+    for (uint32_t y = 0; y < rows; y++) {
+        const uint8_t *s = src + (size_t)y * src_pitch;
+        uint8_t *d = dst + (size_t)y * dst_pitch;
+        switch (dec) {
+        case VKA_BC1_ASTC: bc1_to_astc(s, d, bx); break;
+        case VKA_BC3_ASTC: bc3_to_astc(s, d, bx); break;
+        case VKA_BC4U_EAC: bc4_to_eac(s, d, bx, 0); break;
+        case VKA_BC4S_EAC: bc4_to_eac(s, d, bx, 1); break;
+        case VKA_BC5U_EAC: bc5_to_eac(s, d, bx, 0); break;
+        case VKA_BC5S_EAC: bc5_to_eac(s, d, bx, 1); break;
+        default: break;
+        }
+    }
+}
 
 // The decode a BC VkFormat takes (0 = not BC) with the image's format and its texel's bytes
 static inline int vka_bc_kind(VkFormat f, VkFormat *to, uint8_t *tb) {
