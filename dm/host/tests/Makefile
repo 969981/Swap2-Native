@@ -449,8 +449,8 @@ $(B)/t_android_guestmap: t_android_guestmap.c ../plat/plat_guestmap.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_guestmap.c
 $(B)/t_android_placedkill: t_android_placedkill.c $(VKA)/vka_placedkill.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_placedkill.c
-$(B)/t_android_bcdec: t_android_bcdec.c $(VKA)/vka_bcdec.h ../../third_party/bcdec/bcdec.h | $(B)
-	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -I../../third_party/vulkan-headers/include -o $@ t_android_bcdec.c
+$(B)/t_android_bcdec: t_android_bcdec.c $(VKA)/vka_bcdec.h $(VKA)/vka_bc1_astc.c $(VKA)/vka_bc3_astc.c $(VKA)/vka_bc_eac.c ../../third_party/bcdec/bcdec.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -pthread -I.. -I../../third_party/vulkan-headers/include -o $@ t_android_bcdec.c $(VKA)/vka_bc1_astc.c $(VKA)/vka_bc3_astc.c $(VKA)/vka_bc_eac.c
 # Large memory pools placed by parts: the range arithmetic (vka_place.h; vka_mem.c mtl_pool_need)
 $(B)/t_android_place: t_android_place.c $(VKA)/vka_place.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_place.c

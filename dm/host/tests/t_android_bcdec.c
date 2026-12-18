@@ -50,6 +50,46 @@ int main(void) {
                                                   for (int k = 16; k < 20; k++) ok &= e[r * 20 + k] == 0xBEEF; }
         CHECK(ok, "BC6H: RGBA halves, alpha 1.0, inside the row");
     }
+    {   // Transcode kind mapping (ASTC 4x4 for BC1 / BC3, EAC for BC4 / BC5; BC2 / BC6H / BC7 stay decoded)
+        VkFormat tto; uint8_t dblk;
+        CHECK(vka_bc_transcode_kind(VK_FORMAT_BC1_RGBA_SRGB_BLOCK, &tto, &dblk) == VKA_BC1_ASTC && tto == VK_FORMAT_ASTC_4x4_UNORM_BLOCK && dblk == 16, "BC1 -> ASTC 4x4");
+        CHECK(vka_bc_transcode_kind(VK_FORMAT_BC3_UNORM_BLOCK, &tto, &dblk) == VKA_BC3_ASTC && tto == VK_FORMAT_ASTC_4x4_UNORM_BLOCK && dblk == 16, "BC3 -> ASTC 4x4");
+        CHECK(vka_bc_transcode_kind(VK_FORMAT_BC4_UNORM_BLOCK, &tto, &dblk) == VKA_BC4U_EAC && tto == VK_FORMAT_EAC_R11_UNORM_BLOCK && dblk == 8, "BC4U -> EAC R11 UNORM");
+        CHECK(vka_bc_transcode_kind(VK_FORMAT_BC4_SNORM_BLOCK, &tto, &dblk) == VKA_BC4S_EAC && tto == VK_FORMAT_EAC_R11_SNORM_BLOCK && dblk == 8, "BC4S -> EAC R11 SNORM");
+        CHECK(vka_bc_transcode_kind(VK_FORMAT_BC5_UNORM_BLOCK, &tto, &dblk) == VKA_BC5U_EAC && tto == VK_FORMAT_EAC_R11G11_UNORM_BLOCK && dblk == 16, "BC5U -> EAC RG11 UNORM");
+        CHECK(vka_bc_transcode_kind(VK_FORMAT_BC5_SNORM_BLOCK, &tto, &dblk) == VKA_BC5S_EAC && tto == VK_FORMAT_EAC_R11G11_SNORM_BLOCK && dblk == 16, "BC5S -> EAC RG11 SNORM");
+        CHECK(!vka_bc_transcode_kind(VK_FORMAT_BC7_UNORM_BLOCK, &tto, &dblk) && !vka_bc_transcode_kind(VK_FORMAT_BC2_UNORM_BLOCK, &tto, &dblk) && !vka_bc_transcode_kind(VK_FORMAT_BC6H_UFLOAT_BLOCK, &tto, &dblk), "BC2/BC6H/BC7 stay uncompressed decode");
+    }
+    {   // Transcode rows: verify row stride/padding and non-zero valid ASTC/EAC output blocks (never all-zero ASTC error block)
+        uint8_t src1[2 * 24] = {0}, dst1[2 * 48]; memset(dst1, 0x5A, sizeof dst1);
+        src1[0] = 0x00; src1[1] = 0xF8; src1[2] = 0x1F; src1[3] = 0x00;   // solid red/blue endpoints
+        vka_bc_transcode_rows(VKA_BC1_ASTC, src1, 24, 2, 2, dst1, 48);
+        int ok = 1;
+        for (int r = 0; r < 2; r++) {
+            for (int b = 0; b < 2; b++) {
+                int nz = 0; for (int i = 0; i < 16; i++) nz |= dst1[r * 48 + b * 16 + i];
+                ok &= (nz != 0);   // ASTC all-zero block is reserved error colour
+            }
+            for (int k = 32; k < 48; k++) ok &= (dst1[r * 48 + k] == 0x5A);
+        }
+        CHECK(ok, "BC1 -> ASTC rows valid and respect dst_pitch");
+
+        uint8_t src3[16] = {255, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0x00, 0x00, 0, 0, 0, 0}, dst3[24]; memset(dst3, 0x5A, sizeof dst3);
+        vka_bc_transcode_rows(VKA_BC3_ASTC, src3, 16, 1, 1, dst3, 24);
+        int nz3 = 0; for (int i = 0; i < 16; i++) nz3 |= dst3[i];
+        ok = nz3 != 0; for (int k = 16; k < 24; k++) ok &= (dst3[k] == 0x5A);
+        CHECK(ok, "BC3 -> ASTC valid and respects dst_pitch");
+
+        uint8_t src4[8] = {200, 10, 0, 0, 0, 0, 0, 0}, dst4[16]; memset(dst4, 0x5A, sizeof dst4);
+        vka_bc_transcode_rows(VKA_BC4U_EAC, src4, 8, 1, 1, dst4, 16);
+        ok = dst4[0] != 0 || dst4[1] != 0; for (int k = 8; k < 16; k++) ok &= (dst4[k] == 0x5A);
+        CHECK(ok, "BC4 -> EAC R11 valid and respects dst_pitch");
+
+        uint8_t src5[16] = {50, 0, 0, 0, 0, 0, 0, 0, 250, 0, 0, 0, 0, 0, 0, 0}, dst5[24]; memset(dst5, 0x5A, sizeof dst5);
+        vka_bc_transcode_rows(VKA_BC5U_EAC, src5, 16, 1, 1, dst5, 24);
+        ok = (dst5[0] != 0 || dst5[8] != 0); for (int k = 16; k < 24; k++) ok &= (dst5[k] == 0x5A);
+        CHECK(ok, "BC5 -> EAC RG11 valid and respects dst_pitch");
+    }
     printf("t_android_bcdec: %s\n", fails ? "FAILED" : "ok");
     return fails != 0;
 }
