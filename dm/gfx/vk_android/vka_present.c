@@ -449,7 +449,10 @@ static void swap_destroy(int surface_too) {
     g_swap = VK_NULL_HANDLE;
     if (surface_too && g_surf) { vk.vkDestroySurfaceKHR(V.inst, g_surf, NULL); g_surf = VK_NULL_HANDLE; }
 }
+enum { SWAP_TRIES = 3 };
+static int g_swap_fail; static VkResult g_swap_err;   // the same swapchain refusal in a row on this window, and which (swap_create); a new window starts over
 static int swap_create(void) {
+    if (g_swap_fail >= SWAP_TRIES) return 0;
     VkSurfaceCapabilitiesKHR caps; VkResult r = vk.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(V.pd, g_surf, &caps);
     if (r) { VRED("surface capabilities %d", r); return 0; }
     uint32_t nf = 0; vk.vkGetPhysicalDeviceSurfaceFormatsKHR(V.pd, g_surf, &nf, NULL);
@@ -484,7 +487,18 @@ static int swap_create(void) {
         for (uint32_t i = 0; i < g_nimg; i++) { vk.vkDestroySemaphore(V.dev, g_sdone[i], NULL); if (g_sview[i]) vk.vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
         g_nimg = 0; vk.vkDestroySwapchainKHR(V.dev, old, NULL); g_swap = VK_NULL_HANDLE;
     }
-    if (r) { VRED("vkCreateSwapchainKHR %ux%u format %d: %d", ext.width, ext.height, pick.format, r); return 0; }
+    if (r) {
+        // A refusal that a new window, not a new try, can change (PanVK G720 0.1.0-beta.2 refuses every window buffer, VK_ERROR_INVALID_EXTERNAL_HANDLE, also linear: issue #16)
+        // is not asked again every frame: 683 refusals a run there ended in a crash inside the driver. After SWAP_TRIES the same refusal on the same window, the present path
+        // waits for the next window (window_take). Out of date, a lost surface or a window in use stay retried: those pass by themselves
+        int transient = r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR || r == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
+        g_swap_fail = transient || r != g_swap_err ? 1 : g_swap_fail + 1; g_swap_err = r;
+        if (g_swap_fail <= SWAP_TRIES) VRED("vkCreateSwapchainKHR %ux%u format %d: %d", ext.width, ext.height, pick.format, r);
+        if (!transient && g_swap_fail == SWAP_TRIES)
+            VRED("vkCreateSwapchainKHR refused the window %d times with %d: no more tries until the window changes (the GPU driver cannot show this window; the system driver may)", SWAP_TRIES, r);
+        return 0;
+    }
+    g_swap_fail = 0; g_swap_err = VK_SUCCESS;
     g_swap = sw; g_swap_fmt = pick.format; g_ext = ext; g_pre = pre; g_sview_draw = draw_wanted();
     g_nimg = MAXIMG; vk.vkGetSwapchainImagesKHR(V.dev, sw, &g_nimg, g_simg);
     VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
@@ -509,7 +523,7 @@ static void window_take(void) {   // g_pmu held
     pthread_mutex_unlock(&g_pmu);
     swap_destroy(1);
     if (g_win) ANativeWindow_release(g_win);
-    g_win = w; g_fps_set = 0;
+    g_win = w; g_fps_set = 0; g_swap_fail = 0; g_swap_err = VK_SUCCESS;
     if (w && V.has_android_surface) {
         VkAndroidSurfaceCreateInfoKHR si = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, .window = w};
         VkResult r = vk.vkCreateAndroidSurfaceKHR(V.inst, &si, NULL, &g_surf); VkBool32 ok = VK_FALSE;
