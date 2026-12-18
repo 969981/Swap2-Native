@@ -157,6 +157,12 @@ static int dyn_filter_default(void) {
 static void drv_memo_reset(void);
 void vka_mdx_inval(void);
 void vka_qdx_inval(void);
+// A submission slot given back (vka_exec.c slot_release: its fence is done): its descriptor pools go back to the driver; a slot made again starts with none (Banana Native e3286c27, MIT)
+void vka_draw_slot_release(unsigned slot) {
+    if (slot >= VKA_NSLOT || !vk.vkDestroyDescriptorPool) return;
+    for (int i = 0; i < g_ndp[slot]; i++) { if (g_dp[slot][i]) vk.vkDestroyDescriptorPool(V.dev, g_dp[slot][i], NULL); g_dp[slot][i] = VK_NULL_HANDLE; }
+    g_ndp[slot] = g_cur_dp[slot] = 0;
+}
 void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
     g_cb = cb; g_slot = slot % NSLOT; vka_dyn_invalidate(); vka_mdx_inval(); vka_qdx_inval();
     { void vka_mem_rec_thread(void); vka_mem_rec_thread(); }   // the address lookups' cache outside TLS for the recording thread (vka_mem.c)
@@ -1660,6 +1666,7 @@ static void vb_set(uint32_t slot, VkBuffer b, VkDeviceSize o, VkDeviceSize sz, u
     if (!*nn) *n0 = slot;
     rb[*nn] = b; ro[*nn] = o; rs[*nn] = sz; (*nn)++;
 }
+uint64_t nvn_sparse_gen(void) __attribute__((weak));   // hle_nvn.c: the virtual pools' page tables changed (weak: the replay tools have none)
 static void vin_bind(const vka_dstate *d) {
     if (!VB.valid) memset(&VB, 0, sizeof VB);
     // The vertex input state too only when it changed (it was set every draw: up to 65 descriptions copied into the encoder's ring and the driver), and again after
@@ -1670,12 +1677,18 @@ static void vin_bind(const vka_dstate *d) {
         VB.vin_stale = 0;
     }
     VkBuffer rb[33]; VkDeviceSize ro[33], rs[33]; uint32_t n0 = 0, nn = 0;
+    // Each stream's last translation (address and size to buffer, offset and run), kept while the segment table and the virtual pools' page tables stand: most draws
+    // read their streams where the previous draw did, and each was looked up again (Peanuts Native f55afd16, an idea: 5.07 -> 4.78 us a draw)
+    static struct { uint64_t addr, size, sg, vp; VkBuffer b; VkDeviceSize o, sz; } memo[16];
+    uint64_t sg = vka_mem_gen(), vp = nvn_sparse_gen ? nvn_sparse_gen() : 0; int use_memo = VKA_ENV("DM_VK_VB_MEMO", 1);
     for (uint32_t st = 0; st < 16; st++) if (VI.used >> st & 1) {   // each stream at its address, as far as it is bound and placed
         VkBuffer b = g_zero.buf; VkDeviceSize o = g_zero.off, sz = 65536;
         uint64_t addr = d->vbuf[st].address, size = d->vbuf[st].size;
-        if (addr) { VkBuffer cb; VkDeviceSize co; uint64_t run = vka_gpu_addr_run(addr, size ? size : 1ull << 30, &cb, &co);
+        if (addr && use_memo && memo[st].addr == addr && memo[st].size == size && memo[st].sg == sg && memo[st].vp == vp) { b = memo[st].b; o = memo[st].o; sz = memo[st].sz; }
+        else if (addr) { VkBuffer cb; VkDeviceSize co; uint64_t run = vka_gpu_addr_run(addr, size ? size : 1ull << 30, &cb, &co);
                     if (!run) { mtl_pool_need((const void *)(uintptr_t)addr, size ? size : 1, "a vertex stream"); run = vka_gpu_addr_run(addr, size ? size : 1ull << 30, &cb, &co); }   // (addr_need)
-                    if (run) { b = cb; o = co; sz = run; } else VRED_ONCE("vertex stream at %#llx is not in placed guest RAM: it reads zeros", (unsigned long long)addr); }
+                    if (run) { b = cb; o = co; sz = run; memo[st].addr = addr; memo[st].size = size; memo[st].sg = vka_mem_gen(); memo[st].vp = vp; memo[st].b = b; memo[st].o = o; memo[st].sz = sz; }
+                    else VRED_ONCE("vertex stream at %#llx is not in placed guest RAM: it reads zeros", (unsigned long long)addr); }
         vb_set(st, b, o, sz, &n0, &nn, rb, ro, rs);
     }
     if (VI.zero) vb_set(VI.zb, g_vdef.buf, g_vdef.off, VDEF_SIZE, &n0, &nn, rb, ro, rs);

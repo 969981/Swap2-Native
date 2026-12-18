@@ -739,8 +739,12 @@ int vka_mem_release(uintptr_t lo, uintptr_t hi) {
 // The segments this thread found, by address block (the draws look up their vertex and uniform buffers, ~10 lookups a draw): valid while g_sg_gen stands.
 // A segment is unplaced only after the last fence reserved has completed (unplace), so one still in a cache that the generation has not caught yet is not freed under
 // a submission that uses it
-enum { NLC = 1024 };   // direct-mapped by 64 KiB block of the address: the level's ~8,000 draws read buffers in ~1,000 segments
+enum { NLC = 1024 };   // by 64 KiB block of the address, hashed: the level's ~8,000 draws read buffers in ~1,000 segments
+// A miss is kept too: the gap between the segments around the address (refs -1, buf none), so an address no segment holds (a buffer of a virtual pool, one not placed
+// yet) does not take the table's lock and its search at every lookup (idea from Peanuts Native a66cece1: misses were 16.5 % of lookups there). Hashed, not masked: a
+// mask sends every 64 MiB-apart block to one slot, and pools and buffers aligned that way kept evicting each other
 typedef struct { uint64_t gen; seg_t s[NLC]; } lcache;
+static inline unsigned blk_slot(uintptr_t a, unsigned shift, unsigned bits) { return (unsigned)(((uint64_t)(a >> shift) * 0x9E3779B97F4A7C15ull) >> (64 - bits)); }
 static __thread lcache *t_lc;
 // The recording thread's cache outside TLS: a __thread variable of a dlopen'ed library is reached through the dynamic TLS descriptor resolver at every access, and the
 // lookups run ~10 times a draw (profile p2: the lookup 8 % of the replay thread, the resolver in it). The first thread that records a submission (vka_mem_rec_thread) owns it
@@ -755,8 +759,8 @@ static const seg_t *lookup(uintptr_t a, seg_t *tmp) {   // the segment holding a
     if (__builtin_thread_pointer() == atomic_load_explicit(&g_rlc_tp, memory_order_relaxed)) c = &g_rlc;
     else { c = t_lc; if (!c) c = t_lc = calloc(1, sizeof *c); }
     uint64_t gen = atomic_load_explicit(&g_sg_gen, memory_order_acquire);
-    seg_t *e = c ? &c->s[(a >> 16) & (NLC - 1)] : NULL;
-    if (e && c->gen == gen && a >= e->lo && a < e->hi) return e;
+    seg_t *e = c ? &c->s[blk_slot(a, 16, 10)] : NULL;
+    if (e && c->gen == gen && a >= e->lo && a < e->hi) return e->refs < 0 ? NULL : e;
     if (pthread_rwlock_tryrdlock(&g_rw)) {   // contended: a table edit (or, under DM_VK_MEM_LOCK_WHOLE, a placement) holds it
         uint64_t t0 = mono_ns(); pthread_rwlock_rdlock(&g_rw);
         atomic_fetch_add_explicit(c == &g_rlc ? &g_lkw_rec_ns : &g_lkw_oth_ns, mono_ns() - t0, memory_order_relaxed);
@@ -766,6 +770,9 @@ static const seg_t *lookup(uintptr_t a, seg_t *tmp) {   // the segment holding a
     if (i >= 0 && a < g_sg[i].hi) {
         *tmp = g_sg[i]; r = tmp;
         if (c) { if (c->gen != gen) { memset(c->s, 0, sizeof c->s); c->gen = gen; } *e = g_sg[i]; }
+    } else if (c) {   // the gap a lies in, until the table changes (a placement there bumps g_sg_gen)
+        if (c->gen != gen) { memset(c->s, 0, sizeof c->s); c->gen = gen; }
+        *e = (seg_t){.lo = i >= 0 ? g_sg[i].hi : 0, .hi = i + 1 < g_nsg ? g_sg[i + 1].lo : UINTPTR_MAX, .refs = -1};
     }
     pthread_rwlock_unlock(&g_rw);
     return r;
@@ -999,9 +1006,11 @@ void mtl_pool_add(const void *mem, uint64_t size) {
 }
 // The GPU is given [addr, addr+len) (why: by what): every pool not placed yet that overlaps it is placed now, whole (its other addresses follow from this one), or, for a
 // pool placed by parts, the granules [addr, addr+len) touches. Returns once they are placed, also when another thread is placing one of them
-// Ranges a thread asked for with nothing left to place (no pool not placed yet overlaps them, or the parts they touch are placed), while g_lzgen stands (direct-mapped by
-// 64 KiB block): the asks that keep missing one placed segment (a buffer past its pool's end, one across two segments, a buffer of a sparse virtual pool) skip the scan of every pool
-enum { NNEG = 64, NDONE = 8 };
+// Ranges a thread asked for with nothing left to place (no pool not placed yet overlaps them, or the parts they touch are placed), while g_lzgen stands (by 4 KiB page,
+// hashed): the asks that keep missing one placed segment (a buffer past its pool's end, one across two segments, a buffer of a sparse virtual pool) skip the scan of every
+// pool. It was 64 slots by (a >> 16) & 63: every pool base 4 MiB-aligned fell in slot 0, so those asks evicted each other and took g_pmu and the scan every time
+// (Peanuts Native f16dbcb0, an idea: DOOM Eternal 24 -> 35 fps)
+enum { NNEG = 256, NDONE = 8 };
 // [a, e) of pool p (placed by parts) lies in granules all placed already: nothing to place, and no wait for a placement of another part (caller holds g_pmu)
 static int parts_placed(const pool_ent *p, uintptr_t a, uintptr_t e) {
     if (!p->gmap) return 0;
@@ -1069,7 +1078,7 @@ static void pool_need(const void *addr, uint64_t len, const char *why, int join)
     uintptr_t a = (uintptr_t)addr, e = a + (len ? len : 1);
     if (e < a) e = UINTPTR_MAX;
     if (vka_addr(a, e - a, NULL, NULL, NULL)) return;   // placed already (the common case: one lookup, cached per thread)
-    negent *ng = &t_neg[(a >> 16) & (NNEG - 1)];
+    negent *ng = &t_neg[blk_slot(a, 12, 8)];
     uint64_t gen = atomic_load_explicit(&g_lzgen, memory_order_acquire);
     if (vkp_neg_hit(ng->gen, ng->a, ng->e, ng->join, gen, a, e, join)) return;   // a record left by mtl_pool_place does not answer a joining ask
     uint64_t done[NDONE]; int ndone = 0;   // pools placed by parts this call has placed its part of (each is still not wholly placed: the scan skips it)
@@ -1807,17 +1816,21 @@ void dm_gfx_pool_fileback(const void *mem, uint64_t size, int kind) {   // hle_n
     pthread_mutex_unlock(&g_pl);
     char st[512];
     pthread_mutex_lock(&g_fbmu);
-    if (!r && !vkfb_tab_add(&g_fb, lo, hi, 0, fd)) r = -ENOMEM;   // (not in the table: it would never go back; a table that cannot grow is a failure, the pool is moved back below)
+    // unrec: moved, but the table could not take it (it would never go back): moved back below. Its own flag, not r == -ENOMEM: vkfb_to_file also fails with ENOMEM
+    // before moving anything (its staging map, when the process is out of mappings), and that pool, never moved, was then "moved back" from a file that holds only reserved
+    // blocks, read as holes: zero pages over the pool's bytes (idea from Asterwake 75c23524)
+    int unrec = 0;
+    if (!r && !vkfb_tab_add(&g_fb, lo, hi, 0, fd)) { r = -ENOMEM; unrec = 1; }
     int nlog = 0;
     if (!r) {
         fb_file_add(fd); g_fbs.pools++; g_fbs.moved += copied; atomic_store(&g_fb_n, g_fb.n); nlog = g_fbs.pools <= 8 || !(g_fbs.pools & 63);
         fbw_start(fd, 0, (int64_t)size);   // its dirty pages start to go to flash now (no wait, on the write-back thread), so they are clean, and droppable, sooner. Queued
                                            // under g_fbmu: a release or placement over the pool from here queues the file's punch or close after it
     } else g_fbs.fails++;
-    if (r && r != -ENOMEM) fbw_close(fd);   // not moved: its file goes, with the blocks reserved for it
+    if (r && !unrec) fbw_close(fd);   // not moved: its file goes, with the blocks reserved for it
     if (r || nlog) fb_line(st, sizeof st); else st[0] = 0;
     pthread_mutex_unlock(&g_fbmu);
-    if (r == -ENOMEM && known) {   // moved, but not recorded: back to anonymous memory now
+    if (unrec) {   // moved, but not recorded: back to anonymous memory now
         pthread_mutex_lock(&g_pl); swap_begin(lo, hi); prot_readonly(pr, npr); uint64_t c2; int l2;
         int r2 = vkfb_to_anon(fd, 0, lo, size, rr, nrr, &c2, &l2); if (!r2 || l2) plat_mem_name_guest((void *)lo, size); prot_apply(pr, npr); swap_end_ok(0); swap_end(); pthread_mutex_unlock(&g_pl);
         if (!r2 || l2) fbw_close(fd);   // (else the pool stays mapped from it, and it stays open)

@@ -683,6 +683,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** hooked (`hle_net.c`, `hle_offline.c`): the `nifm` IP queries with SDK 10's `socket::InAddr` / `in_addr` mangling; `prepo::AddSessionId` / `AddInternetConnectionStatus`; `ldn::GetNetworkConfig`; SDK 11's socket overloads with plain `sockaddr` / `int` arguments (`Connect`, `Accept`, `GetSockName`, `Get` / `SetSockOpt`, `Fcntl`, `Recv`, `Send`).
 - **Found on:** [Super Mario 3D World + Bowser's Fury](../../dm/games/010028600EBDA000/README.md) (SDK 10: `nifm`, `prepo`); [Big Brain Academy: Brain vs. Brain](../../dm/games/0100620012D6E000/README.md) (SDK 11.4.3: LDN, sockets).
 
+### `ldn::SetProtocol` after a failed `ldn::Initialize`
+
+- **Symptom:** a crash on entering Local Play: a null pointer read in the SDK at `sdk+0x6a492c`, under `nn::ldn::SetProtocol`.
+- **Cause:** the host fails `ldn::Initialize`, so the SDK never makes its ldn service object. `SetProtocol` had no hook, reached the SDK and used that object. Mario Tennis Fever calls `SetProtocol(4)` right after `Initialize` (upstream nxnative 65972a9b).
+- **Fix:** `hle_offline.c` takes `SetProtocol` over and fails it, as the other local-wireless calls fail offline.
+- **Validation:** open. Compiles; not yet run to the Local Play menu on a phone (2026-12-18).
+- **Found on:** [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md#found-on-this-game).
+
 ### Play reports sent with `prepo::PlayReport::Send`
 
 - **Symptom:** `[RED] sf: the game connects to service prepo:u itself, which the host does not serve`, then `nn::diag abort: Result 0xe15` at the end of `nn::prepo::detail::ipc` (Zelda's `sdk+0x5ab400`), the stack through `prepo::detail::ShimLibraryGlobal::GetInstance()::s_Instance`; after the prologue movie.

@@ -161,9 +161,10 @@ static inline int vkfb_cut(vkfb_tab *t, uintptr_t lo, uintptr_t hi, vkfb_piece *
         vkfb_piece p = t->p[i]; if (p.hi <= lo || p.lo >= hi) continue;
         uintptr_t a = p.lo > lo ? p.lo : lo, b = p.hi < hi ? p.hi : hi;
         if (k < max) out[k] = (vkfb_piece){a, b, p.off + (a - p.lo), p.fd}; k++;
-        if (p.lo < a && p.hi > b) {   // a hole in the middle: two pieces
+        if (p.lo < a && p.hi > b) {   // a hole in the middle: two pieces. Room for the second first: a failure after the first was cut left the tail untracked
+            if (t->n == t->cap) { int c = t->cap ? 2 * t->cap : 16; void *q = realloc(t->p, (size_t)c * sizeof *t->p); if (!q) return -1; t->p = q; t->cap = c; }
             t->p[i].hi = a;
-            if (!vkfb_tab_add(t, b, p.hi, p.off + (b - p.lo), p.fd)) return -1;
+            vkfb_tab_add(t, b, p.hi, p.off + (b - p.lo), p.fd);   // (cannot fail now)
         } else if (p.lo < a) t->p[i].hi = a;
         else if (p.hi > b) { t->p[i].lo = b; t->p[i].off = p.off + (b - p.lo); }
         else { memmove(&t->p[i], &t->p[i + 1], (size_t)(t->n - i - 1) * sizeof *t->p); t->n--; i--; }

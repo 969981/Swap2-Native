@@ -38,7 +38,7 @@ enum { BLK_SHIFT = 10, BLK = 1 << BLK_SHIFT, NBLK = 256, MAX_RANGE = BLK * NBLK 
 // Ranges are rounded to host pages (16 KB) but guest memory pools are only 4 KB aligned: adjacent pools share their first / last pages, so one address can fall in several registered ranges.
 // So: "is this texture tracked" looks for a range that holds its whole span; a fault / host pre-write unprotects and stamps every range covering that page; pool destruction identifies its range by the pool's exact start mem.
 // (Previously the first range containing the address was always taken: two SMBW ASTC 6x5 textures whose pool's first page is shared with a small preceding pool were judged untracked and re-uploaded on every use, about 6 MB per frame)
-typedef struct { uintptr_t base, end, mem; _Atomic uint8_t *state; _Atomic uint64_t *gen; uint8_t *ever; size_t cap; _Atomic int live, red, shared; } range_t;   // shared: how many other live ranges overlap it (a host page holds the end of one pool and the start of the next); red: a write protection in it failed (logged once)
+typedef struct { uintptr_t base, end, mem; _Atomic uint8_t *state; _Atomic uint64_t *gen; uint8_t *ever; size_t cap; _Atomic int live, red, shared; _Atomic uint64_t latest; } range_t;   // shared: how many other live ranges overlap it (a host page holds the end of one pool and the start of the next); red: a write protection in it failed (logged once)
 static _Atomic(range_t *) g_blk[NBLK];
 static inline range_t *rg(int i) { return &atomic_load_explicit(&g_blk[i >> BLK_SHIFT], memory_order_acquire)[i & (BLK - 1)]; }
 static _Atomic int g_nr;
@@ -134,8 +134,14 @@ static void block_bounds(const range_t *r, uintptr_t *p, uintptr_t *q) {
     if (b >= r->end) b = r->end - 1;
     *p = (a - r->base) >> g_shift; *q = (b - r->base) >> g_shift;
 }
+// latest: no page of the range has a generation above it (a bound, raised with every generation stored), so a check since a stamp at or past it returns at once without
+// reading the range's pages (Banana Native fbc3e414): most textures and buffers are clean at most checks, and a check walked every page of its span
+static void gen_set(range_t *r, uintptr_t p, uint64_t g) {
+    atomic_store(&r->gen[p], g);
+    uint64_t l = atomic_load(&r->latest); while (g > l && !atomic_compare_exchange_weak(&r->latest, &l, g)) {}
+}
 static void stamp_page(range_t *r, uintptr_t p) {
-    atomic_store(&r->gen[p], atomic_fetch_add(&g_now, 1) + 1);
+    gen_set(r, p, atomic_fetch_add(&g_now, 1) + 1);
     // Publish completion after the generation: a checker may have cached "clean" using the incremented clock before the generation store. Both fault and host-write paths
     // must invalidate that cached clock, as the page stays writable until the next upload protects it again.
     atomic_fetch_add(&g_now, 1);
@@ -324,7 +330,7 @@ void nvn_dirty_add_range(const void *mem, size_t size) {
     } else {
         memset((void *)state, 0, np); memset((void *)gen, 0, np * sizeof *gen); memset(ever, 0, np);
     }
-    r->base = base; r->end = end; r->mem = (uintptr_t)mem; r->state = state; r->gen = gen; r->ever = ever; atomic_store(&r->red, 0);
+    r->base = base; r->end = end; r->mem = (uintptr_t)mem; r->state = state; r->gen = gen; r->ever = ever; atomic_store(&r->red, 0); atomic_store(&r->latest, 0);
     int shared = 0;   // the live ranges this one shares host pages with, and they with it (nvn_dirty_protect: protect_shared)
     for (int i = 0; i < n; i++) { range_t *o = rg(i); if (i != slot && live_at(i) && o->base < end && o->end > base) { atomic_fetch_add(&o->shared, 1); shared++; } }
     atomic_store(&r->shared, shared);
@@ -379,7 +385,7 @@ static int protect_shared(uintptr_t lo, uintptr_t hi) {
             uint8_t state = atomic_load(&r->state[p]);
             if (state < PG_SHARED_NONE) continue;
             int ro = err && retry_pages && mp(r->base + (p << g_shift), g_pg, PROT_READ | PROT_WRITE);   // (Linux may have made part of the span read-only before failing)
-            if (err) atomic_store(&r->gen[p], GEN_UNPROT);
+            if (err) gen_set(r, p, GEN_UNPROT);
             else if (!blocked && atomic_load(&r->gen[p]) == GEN_UNPROT) stamp_page(r, p);
             atomic_store(&r->state[p], (blocked ? state == PG_SHARED_PROT : !err || ro) ? PG_PROT : PG_NONE);
         }
@@ -428,7 +434,7 @@ void nvn_dirty_protect(const void *addr, size_t len) {
                 int rerr = mp(ra, rn, PROT_READ | PROT_WRITE);
                 for (uintptr_t k = run; k < i; k++) {
                     int w = !rerr || !mp(r->base + (k << g_shift), g_pg, PROT_READ | PROT_WRITE);
-                    atomic_store(&r->gen[k], GEN_UNPROT); atomic_store(&r->state[k], w ? PG_NONE : PG_PROT); nstuck += !w;
+                    gen_set(r, k, GEN_UNPROT); atomic_store(&r->state[k], w ? PG_NONE : PG_PROT); nstuck += !w;
                 }
                 atomic_fetch_add(&g_now, 1);
                 if (!nfail++) { fa = ra; fn = rn; ferr = err; }
@@ -496,6 +502,7 @@ int nvn_dirty_since_span(const void *span, const void *addr, size_t len, uint64_
     range_t *r = (range_t *)span; uintptr_t a0 = (uintptr_t)addr;   // the kept handle still holds the span (a slot reused by another pool over the same memory is as good): no scan
     if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a0 < r->base || a0 + len > r->end) r = find_span(a0, len);
     if (!r) return 1;   // When untracked, conservatively treat as dirty: better to upload more than to show stale content
+    if (atomic_load(&r->latest) <= stamp) return 0;   // no page of the range written since
     uintptr_t a = (uintptr_t)addr, p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift;
     for (uintptr_t i = p; i <= q; i++) if (atomic_load(&r->gen[i]) > stamp) return 1;   // The generation of the last write before upload is <= the stamp; any later write must be > the stamp
     return 0;
@@ -507,6 +514,7 @@ int nvn_dirty_bounds_since(const void *span, const void *addr, size_t len, uint6
     range_t *r = (range_t *)span; uintptr_t a = (uintptr_t)addr;
     if (!r || !atomic_load_explicit(&r->live, memory_order_acquire) || a < r->base || a + len > r->end) r = find_span(a, len);
     if (!r) return 1;
+    if (atomic_load(&r->latest) <= stamp) return 0;
     uintptr_t p = (a - r->base) >> g_shift, q = (a + len - 1 - r->base) >> g_shift, f = UINTPTR_MAX, l = 0;
     for (uintptr_t i = p; i <= q; i++) if (atomic_load(&r->gen[i]) > stamp) { if (f == UINTPTR_MAX) f = i; l = i; }
     if (f == UINTPTR_MAX) return 0;

@@ -212,23 +212,40 @@ def header(g):
         if g.get('graphics_scale', ''): sys.exit(f'{g.id}: graphics_scale and res_levels are two levers for one setting: keep one')
     # Word patches a host switch picks (loader.c text_patch_apply): <name> <module> <module build ID> <offset> <the word there> <the word to write | b:<offset>>, rows add
     # up and a name may have several. DM_TEXT_PATCH=<name>[,<name>...] (the Android launcher's choices, or env.txt) writes the rows of those names when the module loads, each
-    # only where the word is the one the row names, so a fixed offset never acts on another build or on a word the rewriter changed. b:<offset> is a branch to that offset of
-    # the same module. For a game's own option with one word to change (Donkey Kong Bananza's terrain and model detail, after Ounce2NX)
+    # only where the word is the one the row names, so a fixed offset never acts on another build or on a word the rewriter changed; a name's rows go in together or not at all.
+    # b:<offset> / bl:<offset> is a branch (with link) to that offset of the same module. The new word may be a list (<word>,<word>,...: one row per word, at successive
+    # offsets; the old word then is one for all or a list as long). An offset written cave+<offset> is in the module's code cave, the TEXT_CAVE (0x4000) bytes right before
+    # its base that the loader maps when a row needs it (zero words until written; such rows are written as module "cave"), and a branch may go to cave+<offset> too.
+    # For a game's own options (Donkey Kong Bananza's terrain and model detail, its shadow map and its unit heaps, after Ounce2NX)
+    TEXT_CAVE = 0x4000
+    def tp_off(v):   # an offset of the module, or of its cave: the distance from the module's base
+        m = re.fullmatch(r'(cave\+)?(0x[0-9a-fA-F]+)', v)
+        if not m: return None
+        o = int(m[2], 16)
+        return (o - TEXT_CAVE, True, o) if m[1] else (o, False, o)
     tpt = []
     names = {w for r in g.values('modules') for c in r for w in c.split()}   # (the module names, read as rows: not a switch with a default)
+    usage = f'{g.id}: text_patch takes <name> <module> <module build ID (32 hex)> <offset | cave+<offset>> <word (0x + 8 hex)>[,<word>...] <new word | b:<offset> | bl:<offset>>[,...]'
     for r in g.values('text_patch'):
-        if len(r) != 6 or not re.fullmatch(r'[a-z0-9_]{1,31}', r[0]) or r[1] not in names or not re.fullmatch(r'[0-9a-f]{32}', r[2]) \
-                or not re.fullmatch(r'0x[0-9a-fA-F]+', r[3]) or not re.fullmatch(r'0x[0-9a-fA-F]{8}', r[4]) or not re.fullmatch(r'(b:)?0x[0-9a-fA-F]+', r[5]):
-            sys.exit(f'{g.id}: text_patch takes <name> <module> <module build ID (32 hex)> <offset> <word (0x + 8 hex)> <new word | b:<offset>>: {r}')
-        off = int(r[3], 16)
+        if len(r) != 6 or not re.fullmatch(r'[a-z0-9_]{1,31}', r[0]) or r[1] not in names or not re.fullmatch(r'[0-9a-f]{32}', r[2]) or tp_off(r[3]) is None \
+                or not re.fullmatch(r'0x[0-9a-fA-F]{8}(,0x[0-9a-fA-F]{8})*', r[4]) or not re.fullmatch(r'((b|bl):(cave\+)?)?0x[0-9a-fA-F]+(,((b|bl):(cave\+)?)?0x[0-9a-fA-F]+)*', r[5]):
+            sys.exit(f'{usage}: {r}')
+        site, cave, off = tp_off(r[3])
+        new, old = r[5].split(','), r[4].split(',')
+        if len(old) not in (1, len(new)): sys.exit(f'{g.id}: text_patch: {len(old)} old words for {len(new)} new ones: {r}')
         if off % 4: sys.exit(f'{g.id}: text_patch: the offset must be a multiple of 4: {r[3]}')
-        if r[5].startswith('b:'):
-            d = int(r[5][2:], 16) - off
-            if d % 4 or not -(1 << 27) <= d < (1 << 27): sys.exit(f'{g.id}: text_patch: a branch from {r[3]} cannot reach {r[5][2:]}')
-            word = 0x14000000 | ((d >> 2) & 0x3FFFFFF)
-        else: word = int(r[5], 16)
-        if word > 0xFFFFFFFF: sys.exit(f'{g.id}: text_patch: the new word is more than 32 bits: {r[5]}')
-        tpt.append('{' + f'{q(r[0])}, {q(r[1])}, {q(r[2])}, {off:#x}, {int(r[4], 16):#010x}, {word:#010x}' + '}')
+        if cave and off + 4 * len(new) > TEXT_CAVE: sys.exit(f'{g.id}: text_patch: past the code cave\'s {TEXT_CAVE:#x} bytes: {r[3]}')
+        for k, x in enumerate(new):
+            at = site + 4 * k
+            if x.startswith(('b:', 'bl:')):
+                kind, t = x.split(':', 1)
+                d = tp_off(t)[0] - at
+                if d % 4 or not -(1 << 27) <= d < (1 << 27): sys.exit(f'{g.id}: text_patch: a branch from {r[3]} (+{4 * k:#x}) cannot reach {t}')
+                word = (0x94000000 if kind == 'bl' else 0x14000000) | ((d >> 2) & 0x3FFFFFF)
+            else: word = int(x, 16)
+            if word > 0xFFFFFFFF: sys.exit(f'{g.id}: text_patch: the new word is more than 32 bits: {x}')
+            tpt.append('{' + f'{q(r[0])}, {q("cave" if cave else r[1])}, {q(r[2])}, {off + 4 * k:#x}, {int(old[k if len(old) > 1 else 0], 16):#010x}, {word:#010x}' + '}')
+    if len(tpt) > 512: sys.exit(f'{g.id}: text_patch: {len(tpt)} words, more than the host\'s 512 (game_profile.h DM_GAME_RT_MAXTPT)')
     api = g.get('device_api', '55.15')   # the NVN API major.minor version nvnDeviceGetInteger reports (hle_nvn.c)
     if not re.fullmatch(r'\d+\.\d+', api): sys.exit(f'{g.id}: device_api must be major.minor: {api}')
     src = f'dm/games/{g.id}' if g.dir.parent == HERE else str(g.dir)

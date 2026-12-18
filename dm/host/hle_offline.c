@@ -38,6 +38,9 @@ HLE_FORCE("_ZN2nn5prepo10PlayReport4SendERKNS_7account3UidE", "telemetry report 
 // ---------- ldn: local wireless. Initialization fails, state is always "none" ----------
 HLE_FORCE("_ZN2nn3ldn10InitializeEv", "local wireless (cut): initialization fails", Result, h_ldn_Init, void) { return RES_FAIL; }
 HLE_FORCE("_ZN2nn3ldn8FinalizeEv", "local wireless (cut)", void, h_ldn_Fini, void) {}
+// SetProtocol after a failed Initialize reaches the SDK's ldn service object, which was never made: Mario Tennis Fever calls SetProtocol(4) on entering Local Play and
+// dereferenced a null service pointer (sdk+0x6a492c; upstream nxnative 65972a9b). Offline it fails like the other calls
+HLE_FORCE("_ZN2nn3ldn11SetProtocolENS0_8ProtocolE", "local wireless (cut): protocol selection fails", Result, h_ldn_SetProto, uint32_t p) { (void)p; return RES_FAIL; }
 HLE_FORCE("_ZN2nn3ldn8GetStateEv", "local wireless (cut): state 0 (none)", int, h_ldn_State, void) { return 0; }
 HLE_FORCE("_ZN2nn3ldn22AttachStateChangeEventEPNS_2os15SystemEventTypeE", "local wireless state event: bound, never fires", void, h_ldn_Attach, void *ev) { hle_bind_system_event(ev, 0); (void)g_ev_ldn; }
 HLE_FORCE("_ZN2nn3ldn11OpenStationEv", "local wireless (cut)", Result, h_ldn_OpenSta, void) { return RES_FAIL; }

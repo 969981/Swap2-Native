@@ -1306,6 +1306,14 @@ The Vulkan layer (`dm/gfx/vk/hle_vk.m`) was written for Hades; Super Mario Galax
 - **Validation:** Redmi Note 12 Pro+ (Mali-G68 MC4, PanVK r10, Mesa 27.0.0-devel), 2026-12-07: Zelda's title screen with its menu at 9 fps, with the property unset. Before the fix the screen was black in every run. `PANVK_DEBUG=noafbc`, `wsi_no_afbc` and turning off BC emulation did not change it.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game).
 
+### Flickering black and white blocks where a packed RGB9E5 image is sampled (Android, Turnip)
+
+- **Symptom:** rectangular black and white blocks flicker over the scene before the UI is drawn (Zelda: Ocarina of Time in Link's house, AYN Thor with Turnip). Forcing sysmem rendering or serialising the draws leaves them.
+- **Cause:** a compute pass writes packed RGB9E5 words through an `R32_UINT` storage view, and agl's upscaler samples the same image through an `E5B9G9R9_UFLOAT_PACK32` view. Turnip keeps RGB9E5 out of UBWC, yet compresses the image by its own format (B10G11R11). The format list allows both views but cannot make their compression agree, so the RGB9E5 view reads compressed blocks as plain words (Banana Native 76159735).
+- **Fix:** `vka_dev.c` enables `VK_EXT_image_compression_control` where the driver has it. `vka_tex.c` then makes an image uncompressed (`VK_IMAGE_COMPRESSION_DISABLED_EXT`) only when it has a storage use and its view formats include both `R32_UINT` and `E5B9G9R9_UFLOAT_PACK32`, and logs it once. Every other image keeps the driver's choice. `DM_VK_COMP_CTL=0` leaves the extension off.
+- **Validation:** POCO F7 Ultra (Swap2-Turnip r41 and the trim build, 2026-12-18): the extension is there and the image is made uncompressed; Kokiri Forest held 30 fps with no new red line. The blocks were never seen on the POCO, so whether they are gone on the AYN Thor is open.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) (Banana Native, AYN Thor).
+
 ### A swapchain the driver refuses for every window buffer, asked again every frame (Android, PanVK)
 
 - **Symptom:** sound and no picture, and the log repeats `[RED] vk: vkCreateSwapchainKHR <w>x<h> format 37: -1000072003` (`VK_ERROR_INVALID_EXTERNAL_HANDLE`) once a frame: 683 times in a 10-minute run. The run then ends in `CRASH sig=11` inside `libvulkan_panfrost.so`. The `[vk] PanVK: window buffers in a linear layout` line is there, so linear buffers do not help.
