@@ -23,6 +23,7 @@ A Switch 2 game: updates v655360 (the title screen says Ver. 2.0.1) and v720896 
 
 - Resolved: `cc679c7b4d3e703c` did not translate (`LDC with a bindless bank or an address mode`): an indexed read of c1 with the bank in the address register, found on Hyrule Warriors: Age of Imprisonment, which ships the same shader ([LDC with the bank in its address register](../../../docs/reference/shaders.md#ldc-with-the-bank-in-its-address-register-is)); not rerun on this game. The census also lists f55 three times, two more of that LDC and 16 BRX with no target: whether they are the forms since translated ([Barrier moves around warp shuffles](../../../docs/reference/shaders.md#barrier-moves-around-warp-shuffles)) is not checked (open).
 - A `3D binding fallback` line fires once at about frame 2100: a 2D 8x8 texture in a 3D slot. The shader is not identified (open).
+- Shader library of vk chain `ae007b6c56ae` (0.2.6-beta's chain bump; WSL, 2026-12-18, a full build with the free-threaded Python): 131,502 of 131,518 translate, 172,659 modules valid for `spirv-val`, 6,028.7 MB. The 16 that fail are the same pixel shaders with the `BRX` c1 jump table. [`vk_delta.tsv`](vk_delta.tsv) published with `from 223b4be0c856 5251`: a phone with the `223b4be0c856` library translates 5,251 shaders (0.2.6/0.2.7-beta, which had no manifest of their version, translated all of them).
 
 ## Rendering
 
