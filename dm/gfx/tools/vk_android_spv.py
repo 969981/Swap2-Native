@@ -1001,10 +1001,19 @@ def _ipdom(succ, order):
             for s in succ[n] or ['exit']: acc &= pd.get(s, bit['exit'])
             v = acc | bit[n]
             if v != pd[n]: pd[n] = v; changed = True
+    # The closest strict post-dominator: the one with the most post-dominators of its own (the first in block order on a tie, as max() over the blocks took it). Each
+    # set is counted once and only the members of each block's set are visited: scanning every block for every block, counting each set again, never finished on
+    # Star Fox's compute cc5f1d7b2c3b95fa (16,110 blocks, vk chain ae007b6c56ae).
+    cnt = [pd[d].bit_count() for d in nodes]
     out = {}
     for n in order:
-        strict = pd[n] & ~bit[n]
-        out[n] = max((d for d in nodes if strict & bit[d]), key=lambda d: bin(pd[d]).count('1'))   # the closest: the one with the most post-dominators of its own
+        s = bin(pd[n] & ~bit[n])[:1:-1]   # bit i, block nodes[i]: lowest first
+        best, bc, i = None, -1, s.find('1')
+        while i >= 0:
+            if cnt[i] > bc: best, bc = nodes[i], cnt[i]
+            i = s.find('1', i + 1)
+        if best is None: raise ValueError(f'block {n}: no strict post-dominator')
+        out[n] = best
     return out
 
 

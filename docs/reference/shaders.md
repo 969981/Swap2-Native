@@ -1624,6 +1624,13 @@ See also [Android task/mesh execution without native mesh shading](#android-task
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md#found-on-this-game) (resolved).
 - **Check:** `test_shader_toolchain_cache.py` (`test_package_records_are_read_from_the_file_at_their_offsets`).
 
+### An Android library build that stops on one compute shader with a very large function
+
+- **Symptom:** a full Android shader library build (`vk_android_build.py`) stops making progress at one batch: the `progress` lines stop, no translator runs, and the builder's Python holds one core for as long as it is left (Star Fox's build of vk chain `ae007b6c56ae` sat at 1,361 of 2,856 shaders for over 30 minutes, twice). A Python stack (`PYTHONFAULTHANDLER=1`, then `SIGABRT`; the worker's with `py-spy record` launching the builder) shows the worker in `finish` → `shuffle_lds` → `subgroup_uniform_shuffles` → `_ipdom` (`vk_android_spv.py`).
+- **Cause:** `_ipdom` finds each block's immediate post-dominator from post-dominator sets kept as bit masks. For every block it scanned every block of the function and counted that block's set again (`bin(...).count('1')`): cubic in the number of blocks. Star Fox's compute `cc5f1d7b2c3b95fa` is translated into a function of 16,110 blocks (a 3.6 MB module), where that is about 4·10¹² bit operations; a 775-block function took 0.2 s.
+- **Fix:** each set is counted once, and only the members of a block's own set are visited, with the same choice (the most post-dominators, the first in block order on a tie). 4.6 s for `cc5f1d7b2c3b95fa`; the same answer as before on 3,000 random graphs and on every function of that batch. The libraries do not change, so the tools digest is kept as version `ae007b6c56ae` (`vk_android_same.tsv`, after full builds compared byte for byte).
+- **Found on:** [Star Fox](../../dm/games/0400E88025B1A000/README.md#found-on-this-game) (resolved).
+
 ### Concurrent warm tasks prepare each shader once
 
 - **Symptom:** startup tasks can prepare the same shader more than once, even though only one object enters the warm dictionary. A measured Tears of the Kingdom startup avoided 320 duplicate preparations; this is not a steady-frame-rate claim.
