@@ -3,6 +3,7 @@ compute shader with the translator's shuffle patterns (LDSM's four reads of one 
 around a function call), its structure (one store a value per block, the barriers), spirv-val of the result, what it leaves alone, and on this Mac's GPU (spirv-cross to
 MSL, 32-lane SIMD-groups) the rewritten module's output against the original's, bit for bit."""
 from pathlib import Path
+import random
 import shutil
 import struct
 import subprocess
@@ -209,6 +210,37 @@ class ShuffleLdsOnGpu(unittest.TestCase):
             diff = sum(1 for i in range(0, len(ref), 4) if ref[i:i + 4] != out[i:i + 4])
             self.assertEqual(diff, 0, f'{diff} of {len(ref) // 4} words differ')
             self.assertGreater(len(set(struct.unpack(f'<{len(ref) // 4}I', ref))), 1000)   # (the outputs carry data)
+
+
+class PostDominators(unittest.TestCase):
+    """_ipdom against the definition: a block's immediate post-dominator is the first block other than itself on every path to the function's end"""
+
+    def brute(self, succ, order):
+        def reaches_end_without(n, cut):
+            seen, todo = set(), [n]
+            while todo:
+                b = todo.pop()
+                if b == cut or b in seen: continue
+                if b == 'exit': return True
+                seen.add(b); todo += succ[b]
+            return False
+        strict = {n: {d for d in order + ['exit'] if d != n and not reaches_end_without(n, d)} for n in order}
+        strict['exit'] = set()
+        return {n: max(strict[n], key=lambda d: len(strict[d])) for n in order}
+
+    def test_random_graphs(self):
+        rng = random.Random(1)
+        for _ in range(300):
+            order = list(range(1, rng.randint(2, 24)))
+            # every block has a way forward, so each reaches the end; the second edge may go back (a loop)
+            succ = {n: [rng.choice([*order[i + 1:], 'exit'])] + ([rng.choice(order)] if rng.random() < 0.5 else []) for i, n in enumerate(order)}
+            self.assertEqual(spv._ipdom(succ, order), self.brute(succ, order))
+
+    def test_long_function(self):   # 8,000 blocks of ifs: counting every set again for every block took minutes here and over half an hour on a shader of 16,110
+        order = list(range(8000))
+        succ = {n: [n + 1 if n + 1 < 8000 else 'exit'] + ([n + 2] if n % 2 == 0 and n + 2 < 8000 else []) for n in order}
+        ipd = spv._ipdom(succ, order)
+        self.assertEqual(ipd, {n: n + 2 if n % 2 == 0 and n + 2 < 8000 else n + 1 if n + 1 < 8000 else 'exit' for n in order})
 
 
 if __name__ == '__main__':
