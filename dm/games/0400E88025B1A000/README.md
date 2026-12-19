@@ -27,6 +27,7 @@ There is no game-specific patch, and only v131072's build row: the base game, v0
 ## Shaders
 
 2,856 in [`shader_map.tsv`](shader_map.tsv): 1,483 vertex, 1,305 pixel, 68 compute; 2,828 one per archive member, no task or mesh shaders, and the rest from the two NDSR upscaler networks embedded in `VIPR` containers. All of them translate. Each member is the engine's shader binary (`_vrender_shader_binary_t`), read as a single-stage program and paired at draw time (`separable_pairs`: 1,480 cover pairs).
+- Shader library of vk chain `ae007b6c56ae` (0.2.6-beta's chain bump; WSL, 2026-12-18, a full build with the free-threaded Python): all 2,856 translate, 2,923 modules valid for `spirv-val`, 74.4 MB. [`vk_delta.tsv`](vk_delta.tsv) published with `from 223b4be0c856 319`: a phone with the `223b4be0c856` library translates 319 shaders (0.2.6/0.2.7-beta, which had no manifest of their version, translated all of them).
 
 ## Memory Footprint & Phone RAM Constraints
 

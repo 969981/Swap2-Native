@@ -27,6 +27,7 @@ The NRO and the archive need no key: the NSP script captures one and `shader_spl
 35,045 in [`shader_map.tsv`](shader_map.tsv): 26,096 from models (one FSHA each), 5,331 from `ssg_system`, 3,316 from effects, 138 from `shader/`, 124 from layouts, 40 in the NRO's data. All translate. A full build takes about an hour on an M4 Pro with another job running (not timed from an empty cache in one go). [`pso_manifest.tsv`](pso_manifest.tsv) (1,351 lines) is one Mac session: boot, the movie, the menus, a match.
 
 One does not load (current): `3032440e5027bbe5`, `shader/audience/audience_compute`, reads `array<texture2d<float>, 32> cp_t2d_cb0_0`, the compute texture handles of NVN2's per-shader `c[0]` indexed by its workgroup ID. `dmsh_reflect.py` `c2_array` only knows c2; fixing it is a chain change. The dispatch is skipped, a red line says so, and the crowd still draws; what the shader adds has not been seen.
+- Shader library of vk chain `ae007b6c56ae` (0.2.6-beta's chain bump; WSL, 2026-12-18, a full build with the free-threaded Python): all 35,045 translate, 35,729 modules valid for `spirv-val`, 291.1 MB. [`vk_delta.tsv`](vk_delta.tsv) published with `from 223b4be0c856 428`: a phone with the `223b4be0c856` library translates 428 shaders (0.2.6/0.2.7-beta, which had no manifest of their version, translated all of them).
 
 ## Rendering
 

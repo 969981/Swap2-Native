@@ -22,6 +22,7 @@ A Switch 2 game: update v65536 over the base game, SDK 21.4.4 built for the Swit
 ## Shaders
 
 27,192 of 27,195 build on chain `9bb5d8678204`. The 3 that do not (current): 1 on instruction 0x481, and 2 compute shaders of `agl_technique_pfx` that Metal refuses (`bracket nesting level exceeded`). `fa072659664b2d38` in `agl_common`, which the game asks for at boot, builds now.
+- Shader library of vk chain `ae007b6c56ae` (0.2.6-beta's chain bump; WSL, 2026-12-18, a full build with the free-threaded Python): all 27,190 translate, 28,133 modules valid for `spirv-val`, 447.8 MB. [`vk_delta.tsv`](vk_delta.tsv) published with `from 223b4be0c856 49`: a phone with the `223b4be0c856` library translates 49 shaders (0.2.6/0.2.7-beta, which had no manifest of their version, translated all of them).
 
 ## Rendering
 

@@ -38,6 +38,7 @@ Current, 2026-11-09: public 0.1.2-beta still has Android LOW_MEMORY exits before
   - 1: the mesh program `2582bd7ea6490d33` above (no mesh layout), resolved 2026-11-06: it is a point mesh, the kind Lichii found in this game (the garden hedges).
   - The full PC build of 2026-11-06 (`v-aa71bc111ed5`, 42,336 of 42,339 ok) failed only three. All three were resolved on 2026-11-06 and checked with the translator on the PC (they build and pass `spirv-val`): that mesh program; its task `5d3a096025e375a1` ([A task program reading back its own task memory](../../../docs/reference/shaders.md#a-task-program-reading-back-its-own-task-memory)); and agl's compute `d17eefaff4f0bc23` ([Register texel offsets on fetches and samples (Vulkan)](../../../docs/reference/shaders.md#register-texel-offsets-on-fetches-and-samples-vulkan)). Every 150th key of the map (283 keys, 474 shaders with their pairs) translates to the same modules as before the change.
   Once a build holds all of them, the manifest is that build's full one (vk_android_build.py writes it beside the library).
+- Shader library of vk chain `ae007b6c56ae` (0.2.6-beta's chain bump; WSL, 2026-12-18, a full build with the free-threaded Python): all 42,847 translate, 53,672 modules valid for `spirv-val`, 1,235.6 MB. [`vk_delta.tsv`](vk_delta.tsv) published with `from 223b4be0c856 1885`: a phone with the `223b4be0c856` library translates 1,885 shaders (0.2.6/0.2.7-beta, which had no manifest of their version, translated all of them).
 
 ## Found on this game
 
