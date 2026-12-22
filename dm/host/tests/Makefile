@@ -89,6 +89,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_rcix
 	$(B)/t_android_oqflush
 	$(B)/t_android_addrmap
+	$(B)/t_android_malifault
 	$(B)/t_android_smap
 	$(B)/t_android_lowram
 	$(B)/t_android_texlimit
@@ -509,6 +510,10 @@ $(B)/t_android_rcix: t_android_rcix.c $(VKA)/vka_rcix.h $(VKA)/vka_oqbatch.h | $
 run: $(B)/t_android_oqflush
 $(B)/t_android_oqflush: t_android_oqflush.c $(VKA)/vka_oqflush.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_oqflush.c
+# The GPU faults Arm's Mali driver prints, read back from the log (vka_mali_fault.h; vka_dev.c mali_fault_main)
+run: $(B)/t_android_malifault
+$(B)/t_android_malifault: t_android_malifault.c $(VKA)/vka_mali_fault.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_malifault.c
 # GPU address ranges the driver reports (VK_EXT_device_address_binding_report): what a page fault's address is in, or was in (vka_addrmap.h; vka_dev.c DM_VK_ADDR_REPORT)
 run: $(B)/t_android_addrmap
 $(B)/t_android_addrmap: t_android_addrmap.c $(VKA)/vka_addrmap.h | $(B)
