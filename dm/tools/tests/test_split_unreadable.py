@@ -37,6 +37,27 @@ class NlgLayout(unittest.TestCase):
                 ss.nlg_dict(d, '/a.dict')
 
 
+class NarcLayout(unittest.TestCase):
+    def test_valid_empty_archive(self):
+        d = b'NARC' + bytes(8) + struct.pack('<HH', 16, 2)
+        d += b'BTAF' + struct.pack('<II', 12, 0) + b'GMIF' + struct.pack('<I', 8)
+        out = []
+        ss.scan_blob(d, '/a.narc', out)
+        self.assertEqual(out, [])
+
+    def test_malformed_archive_is_named(self):
+        header = lambda n: b'NARC' + bytes(8) + struct.pack('<HH', 16, n)
+        cases = {
+            'cut header': b'NARC',
+            'missing sections': header(0),
+            'short section': header(1) + b'BTAF' + struct.pack('<I', 4),
+            'short member table': header(2) + b'BTAF' + struct.pack('<II', 12, 1) + b'GMIF' + struct.pack('<I', 8),
+        }
+        for name, d in cases.items():
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, r'^\[RED\] /a\.narc:'):
+                ss.scan_blob(d, '/a.narc', [])
+
+
 class ScanFile(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()); self.addCleanup(lambda: __import__('shutil').rmtree(self.tmp))
