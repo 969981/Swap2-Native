@@ -41,6 +41,8 @@ final class GameGraphics {
     static Boolean scaledUp(Context c, String id) {
         try {
             android.graphics.Rect r = c.getSystemService(android.view.WindowManager.class).getMaximumWindowMetrics().getBounds();
+            Profile prof = id == null ? null : Profile.of(id);
+            if (prof != null && prof.unrealResolution()) return null;   // its choice is the 3D scene's size, not the picture's
             return GraphicsMode.scaledUp(id == null ? Prefs.window(c) : Prefs.gameWindow(c, id), Math.max(r.width(), r.height()), Math.min(r.width(), r.height()), stretch(c, id));
         } catch (RuntimeException e) { return null; }
     }
@@ -226,7 +228,7 @@ final class GameGraphics {
     static android.view.View levelRow(Context c, String id, Runnable again) {
         if (GraphicsMode.index(mode(c, id)) == 0) return null;
         Profile prof = id == null ? null : Profile.of(id);
-        if (id == null ? !Profile.anyResolution() : prof == null || !prof.hasResolution()) return null;
+        if (id == null ? !Profile.anyResolution() : prof == null || !prof.hasResolution() || prof.unrealResolution()) return null;   // (an Unreal game's own scene sizes: Game resolution lists them)
         int n = id != null && !prof.supports540p() ? 2 : 3, off = id == null ? 0 : 1;
         String cur = id == null ? Prefs.window(c) : Prefs.gameWindow(c, id);
         int at = Arrays.asList(LEVELS).subList(0, n).indexOf(cur);

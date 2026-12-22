@@ -121,6 +121,7 @@ Current, 2026-11-18 (POCO F7 Ultra, Adreno 830):
 
 ## Found on this game
 
+- [Workgroup barriers after lane exits](../../../docs/reference/shaders.md#workgroup-barriers-after-lane-exits-android): compute shader `805b4332ea11578a`, a stall at startup upstream on Adreno 740; rewritten as it is loaded (2026-12-22).
 - [`ldn::SetProtocol` after a failed `ldn::Initialize`](../../../docs/reference/services.md#ldnsetprotocol-after-a-failed-ldninitialize): the Local Play menu dereferenced the SDK's missing ldn service; hooked, open (not run on the phone).
 - [Command-buffer setup spends time allocating overflow blocks](../../../docs/reference/nvn-objects.md#command-buffer-setup-spends-time-allocating-overflow-blocks): the 1.1.1 practice transition generated fewer callbacks with a higher initial command-memory minimum.
 - A game that decodes its code at run time and NRR version 1.

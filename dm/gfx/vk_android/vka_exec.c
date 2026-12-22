@@ -18,6 +18,7 @@
 #include "vka_rcix.h"   // render conditions: the newest report in flight by address (t_android_rcix.c)
 #include "vka_oqbatch.h"   // occlusion queries: a completed list's reads and resets in batches (t_android_rcix.c)
 #include "vka_oqflush.h"   // occlusion queries handed back at every submission's end (peanuts-native eafa425e, MIT; t_android_oqflush.c)
+#include "vka_updepth.h"
 #include "vka_dlss.h"   // NVN2's DLSS stand-ins (vka_dlss.c, vka_fsr3.c): dlss_eval
 #include "vka_ndsr.h"   // vka_ndsr_note_rt (OP_SET_RT)
 #include <sys/prctl.h>
@@ -380,6 +381,7 @@ static uint32_t oqk_find(uint64_t key, uint64_t f1) {   // the entry's index + 1
 }
 // A report's content keys (vka_oq_draw): the first draw after its reset or the report before
 static uint64_t g_oq_sk1, g_oq_sk2; static uint32_t g_oq_sent; static int g_oq_sk_set, g_oq_keyon = -1;
+int vka_oq_counting(void) { return g_oq == 1 && (g_oq_count || g_oq_open); }   // vka_draw: whether a report may count the samples of the draw being recorded
 int vka_oq_key_wanted(void) {   // vka_draw: whether this draw's content keys are wanted (the first draw of a counted segment, with the reuse or the trace on)
     if (g_oq_keyon < 0) g_oq_keyon = VKA_ENV("DM_VK_OQ_TRACE", 0) > 0;
     return g_oq_count && g_cb && !g_oq_sk_set && (g_oq_keyon || g_oq_reuse > 1);
@@ -1947,14 +1949,14 @@ static void dlss_eval(const p_dlss *o) {
     {   // once per change: what the game hands DLSS (NGX's feature flags: 1 IsHDR, 2 MVLowRes, 4 MVJittered, 8 DepthInverted, 0x20 DoSharpening, 0x40 AutoExposure)
         static uint64_t last; uint64_t sig = (uint64_t)ct->d.format << 48 | (uint64_t)ot->d.format << 32 | o->flags;
         if (sig != last) { last = sig;
-            VLOG("DLSS stand-in: colour NVN format %#x (VkFormat %d, %s), output NVN format %#x (VkFormat %d, %s), flags %#x (%s, auto exposure %s), pre-exposure %.3f",
+            VLOG("DLSS stand-in: colour NVN format %#x (VkFormat %d, %s), output NVN format %#x (VkFormat %d, %s), flags %#x (%s, %s depth, auto exposure %s), pre-exposure %.3f",
                  ct->d.format, s->f.vk, in_srgb ? "sRGB: read decoded" : "linear", ot->d.format, d->f.vk, enc ? "sRGB: written encoded" : "linear", o->flags,
-                 o->flags & 1 ? "HDR" : "LDR", o->flags & 0x40 ? "on" : "off", o->pre_exposure); }
+                 o->flags & 1 ? "HDR" : "LDR", upd_forward(o->flags) ? "forward" : "reversed", o->flags & 0x40 ? "on" : "off", o->pre_exposure); }
     }
     if (mode >= 4) {   // FSR 3.1 (vka_fsr3.c): its inputs as a copy record's rectangles; FSR 1 / bilinear when it cannot run
         p_dlss_t2t f = {0};
         f.c.src = ct; f.c.dst = ot; f.c.sr = (NVNcopyRegion){sx, sy, 0, iw, ih, 1}; f.c.dr = (NVNcopyRegion){dx, dy, 0, ow, oh, 1};
-        f.depth = o->tex[DLSS_DEPTH]; f.motion = o->tex[DLSS_MOTION]; memcpy(f.jitter, o->jitter, sizeof f.jitter); memcpy(f.mv, o->mv, sizeof f.mv); f.reset = o->reset;
+        f.depth = o->tex[DLSS_DEPTH]; f.motion = o->tex[DLSS_MOTION]; memcpy(f.jitter, o->jitter, sizeof f.jitter); memcpy(f.mv, o->mv, sizeof f.mv); f.reset = o->reset; f.depth_forward = (uint32_t)upd_forward(o->flags);
         vka_img *z = f.depth ? vka_tex_get(f.depth, g_cb) : NULL, *m = f.motion ? vka_tex_get(f.motion, g_cb) : NULL;
         if (!o->base[DLSS_DEPTH][0] && !o->base[DLSS_DEPTH][1] && !o->base[DLSS_MOTION][0] && !o->base[DLSS_MOTION][1] && vka_dlss_fsr3(g_cb, s, sfmt, d, enc, z, m, &f)) { vka_img_written(d); g_stat_ops++; return; }
         mode = vka_dlss_mode_after(mode, 1);

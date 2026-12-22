@@ -585,3 +585,10 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Cause:** frame generation fed its chain with a Vulkan blit, which decodes an sRGB source to linear values; the present samples the same encoded bytes through an UNORM view, so only the generated frames lost their encoding.
 - **Fix:** `vka_framegen.c` copies the encoded bytes into the chain's input when the window is RGBA8 and not scaled, otherwise first into an image of the format's UNORM twin (kept per frame slot, `fg_image`), which the blit then scales and swizzles. From Banana Native #836 (MIT).
 - **Found on:** upstream Banana Native's sRGB RGBA8 and BGRA8 Vulkan fixtures (red 64 from the old blit where the frame has 137); applies to every game with an sRGB window.
+
+### Fixed Unreal scene sizes on Android
+
+- **Symptom:** an Unreal game has no Game resolution choices, or changes the size it renders at again when a level loads.
+- **Cause:** the size of the 3D scene is not the window's: Unreal scales it by a screen percentage, which its dynamic resolution moves between two bounds. Any of the three can be set again by the game, and a lower bound held alone can raise the resolution instead.
+- **Fix:** `ue_set` rows ([the profile's keys](../../dm/games/README.md)) hold `r.ScreenPercentage`, `r.DynamicRes.MinScreenPercentage` and `r.DynamicRes.MaxScreenPercentage` at one value, all of a size under one switch, `DM_UE_RES_1280X720` and so on; the launcher lists the sizes in Game resolution. The rewriter finds the variables by name (`dm/tools/ue_cvar.py`), and the host applies a switch only when the pack names all of its variables: a pack prepared before needs Prepare again. Measure the scene's viewport at a known percentage before adding rows.
+- **Found on:** [Yoshi and the Mysterious Book](../../dm/games/0400245021D2C000/README.md#game-resolution), upstream (Banana Native 942f8c97, 925afe38). Ported 2026-12-22.

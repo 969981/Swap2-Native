@@ -1969,6 +1969,34 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Check:** `t_android_auto` (WSL). Not run here: this fork's phones run 891.x and Turnip.
 - **Found on:** Peanuts Native (Untitled Goose Game, Sea of Stars, Hollow Knight: Silksong, TRIANGLE STRATEGY; Switch 1). Applies to every game on those drivers.
 
+### Pushed descriptors corrupt the driver's heap on older Qualcomm drivers (Android)
+
+- **Symptom:** Qualcomm's system driver before 512.800 (upstream: 512.676, Adreno 740) crashes in its own code some time into a scene with many pipelines: in `vkEndCommandBuffer`, in `vkResetCommandBuffer` freeing a bad pointer, or reading address `0x10` inside the driver. The point varies from run to run and validation reports nothing.
+- **Cause:** a use after free in the driver's push descriptor path, found upstream with a guard allocator: when a command buffer's push set layout differs from its last one, the driver frees an array it goes on using, and a later push writes into memory given to something else.
+- **Fix:** a workaround for a driver bug: `vka_pso.c` makes the draws' and dispatches' pipeline layouts with descriptor sets in place of push descriptors on such a driver (`vka_qcom_old`; `DM_VK_PUSH_DRAW` overrides). The replay's own fixed-layout passes still push. Newer drivers and Turnip are unchanged.
+- **Found on:** [Star Fox](../../dm/games/0400E88025B1A000/README.md#found-on-this-game), upstream (Banana Native 369776e3) on the AYN Thor: its opening played to the end in six runs, against four crashes in four with pushes. Ported 2026-12-22; no phone here has such a driver. Forced on with `DM_VK_PUSH_DRAW=0`, Star Fox drew right on the POCO's 891.x driver.
+
+### Non-filterable float views in combined samplers (Android)
+
+- **Symptom:** the validation layer reports `VUID-vkCmdDrawIndexed-magFilter-04553` for a float image view, and what the driver returns for such a read is undefined.
+- **Cause:** a float shader input does not say that the view's format can be filtered linearly (32-bit float formats need not be), and one NVN sampler ID is used with views of any format.
+- **Fix:** `vka_tex.c` asks the format's features for each view; a weighted, non-comparison sampler used with a view that cannot be filtered takes a nearest variant with the same border colour, addressing and LOD limits (`DM_VK_NEAREST_UNFILTERED`; one log line a format, `views of VkFormat … cannot be filtered`). The hardware's limit stays: such a read is not smoothed.
+- **Found on:** [Star Fox](../../dm/games/0400E88025B1A000/README.md#found-on-this-game), upstream (Banana Native 39e9924a). Ported 2026-12-22.
+
+### Early tests for read-only depth bounds (Android)
+
+- **Symptom:** a pass of many full-screen draws, each kept to a narrow depth range by the depth bounds test, costs almost as much GPU time as shading the whole target every time.
+- **Cause:** a pixel shader that can discard may make the GPU run it before the depth bounds test rejects its samples.
+- **Fix:** a single-sampled draw with the depth bounds test on, depth writes, stencil, alpha test and alpha-to-coverage off, gets a pipeline of its own whose pixel shader asks for `EarlyFragmentTests` (`vka_draw.c`, `vka_shader_early_module`). `vka_spv_early_bounds` refuses a module whose result the order could change: a depth or coverage export, a memory write, a lane-dependent operation. `DM_VK_EARLY_BOUNDS`: `1` (the default) not while samples are counted, `2` then too, `0` never.
+- **Found on:** Jamboree TV (no profile in this repository), upstream (Banana Native 1c64793b). Ported 2026-12-22.
+
+### FSR 3.1 read a forward-Z game's depth as reversed (Android)
+
+- **Symptom:** with FSR 3.1 in place of DLSS (`DM_VK_DLSS=4`), a game that draws with forward depth shows ghosts and smears behind moving objects.
+- **Cause:** the FSR 3.1 passes are built for reversed depth (`dm/tools/fsr3_shaders.py`, `INVERTED_DEPTH`), and the call's own flag (NGX's DepthInverted, 8) was only logged. With the direction wrong, near and far swap in the disocclusion test.
+- **Fix:** a call whose flag is clear has its depth written as 1 − z into an R32F image the passes read instead (`fsr/fsr3_zflip.comp`, `vka_updepth.h`); reversed-depth calls are as before. `DM_VK_FSR3_DEPTH` overrides the flag, and the log says which it took (`FSR 3.1: depth …`). GSR2 reads the depth as reversed too: open for a forward-depth game.
+- **Found on:** upstream (Banana Native 4b68882b), by review. Ported 2026-12-22; no local game is known to use forward depth with DLSS, so only the pass itself ran (Star Fox with `DM_VK_FSR3_DEPTH=forward`, whose depth is reversed).
+
 ### CPU texel reads on the Vulkan replay (Android)
 
 - **Symptom:** (Android) a game's sky, built from textures it reads back on the CPU, is black around the clouds (Pokémon Pokopia); the log has `[RED] gfx: mtl_read_texels not yet on Android` once.

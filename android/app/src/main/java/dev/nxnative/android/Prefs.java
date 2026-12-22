@@ -53,6 +53,7 @@ final class Prefs {
             WINDOW_SHORT_TEXTS = {R.string.s2s_window_1080p_short, R.string.s2s_window_original_short, R.string.s2s_window_720p_short, R.string.s2s_window_540p_short};
     static String windowName(Context c, String v, boolean shortName) {
         int i = java.util.Arrays.asList(WINDOWS).indexOf(v);
+        if (i < 0 && v != null && v.matches("[0-9]+x[0-9]+")) return shortName ? v.substring(v.indexOf('x') + 1) + "p" : v.substring(v.indexOf('x') + 1) + "p (" + v + ")";   // a profile's own size (Profile.windowChoices)
         return i < 0 ? v : c.getString((shortName ? WINDOW_SHORT_TEXTS : WINDOW_NAME_TEXTS)[i]);
     }
     static String windowName(Context c, int i) { return c.getString(WINDOW_NAME_TEXTS[i]); }

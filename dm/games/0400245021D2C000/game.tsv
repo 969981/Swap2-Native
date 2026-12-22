@@ -29,6 +29,23 @@ zip_store	.pak:.ucas:.utoc:.mp4:.webm:.txt:.metallib
 # ---- Graphics ----
 # The game sets near-zero NVN depth (nvnDeviceSetDepthMode); offline pipeline bases use main0_z.
 depth_mode	zero
+# Fixed sizes of the 3D scene for the launcher's Game resolution, one switch each (from Banana Native 942f8c97, 925afe38): the screen percentage and both bounds of Unreal's dynamic
+# resolution held together, or a level's load moves it again. The sizes are those upstream measured in console mode, a 1920x1080 window: the scene is 1536x864 at 100 %
+ue_set	r.ScreenPercentage	100.0	DM_UE_RES_1536X864
+ue_set	r.DynamicRes.MinScreenPercentage	100.0	DM_UE_RES_1536X864
+ue_set	r.DynamicRes.MaxScreenPercentage	100.0	DM_UE_RES_1536X864
+ue_set	r.ScreenPercentage	83.3333	DM_UE_RES_1280X720
+ue_set	r.DynamicRes.MinScreenPercentage	83.3333	DM_UE_RES_1280X720
+ue_set	r.DynamicRes.MaxScreenPercentage	83.3333	DM_UE_RES_1280X720
+ue_set	r.ScreenPercentage	62.5	DM_UE_RES_960X540
+ue_set	r.DynamicRes.MinScreenPercentage	62.5	DM_UE_RES_960X540
+ue_set	r.DynamicRes.MaxScreenPercentage	62.5	DM_UE_RES_960X540
+ue_set	r.ScreenPercentage	55.5555	DM_UE_RES_854X480
+ue_set	r.DynamicRes.MinScreenPercentage	55.5555	DM_UE_RES_854X480
+ue_set	r.DynamicRes.MaxScreenPercentage	55.5555	DM_UE_RES_854X480
+ue_set	r.ScreenPercentage	50.0	DM_UE_RES_768X432
+ue_set	r.DynamicRes.MinScreenPercentage	50.0	DM_UE_RES_768X432
+ue_set	r.DynamicRes.MaxScreenPercentage	50.0	DM_UE_RES_768X432
 
 # ---- Memory ----
 # Unreal Engine 5.4: nninitStartup reserves one 62 GB region for the engine; the rewriter's engine-wide rules cut the FMallocBinned3 constructor call (the host runs Unreal's heap on a malloc zone, dm/tools/ue_malloc.py,

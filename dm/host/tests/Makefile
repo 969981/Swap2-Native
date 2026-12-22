@@ -90,6 +90,8 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_oqflush
 	$(B)/t_android_addrmap
 	$(B)/t_android_malifault
+	$(B)/t_android_spv_rewrites
+	$(B)/t_android_updepth
 	$(B)/t_android_smap
 	$(B)/t_android_lowram
 	$(B)/t_android_texlimit
@@ -614,3 +616,14 @@ $(B)/t_android_mipcopy: t_android_mipcopy.c $(VKA)/vka_mipcopy.h ../../gfx/tex/n
 
 $(B)/t_err_code: t_err_code.c ../err_code.h | $(B)
 	$(CLANG) -O1 -Wall -Werror -o $@ $<
+
+# Shader rewrites ported from Banana Native: compute reductions with early-exiting lanes, single-assignment if-blocks as selects, early depth-bounds tests
+run: $(B)/t_android_spv_rewrites
+$(B)/t_android_spv_rewrites: t_android_spv_rewrites.c $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_spv_rewrites.c $(VKA)/vka_spvpatch.c
+
+# The depth convention FSR 3.1 takes a DLSS call's depth in (vka_updepth.h; vka_fsr3.c P_ZFLIP): the call's flags, DM_VK_FSR3_DEPTH, and a pipeline or image that could not
+# be made
+run: $(B)/t_android_updepth
+$(B)/t_android_updepth: t_android_updepth.c $(VKA)/vka_updepth.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_updepth.c

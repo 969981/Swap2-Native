@@ -96,8 +96,9 @@ def stampOf = { String game -> def f = new File(repo, "dm/games/$game/vk_delta.t
     ls.contains("version\t${defineOf('dm/gfx/nvn/dmsh_chain_vk.h', 'DMSH_VK_CHAIN')}".toString()) ? ls.findAll { it ==~ /stamp\t[0-9a-f]{12}\t[0-9a-f]{64}\t[0-9a-f]{64}/ }.collect { it.split('\t').drop(1).join(':') }.join(';') : '' }
 // and last what Game resolution sets for it (Profile.resolutionEnv): "window" with window_fn or res_levels rows (DM_WINDOW_SIZE: the window, or a cap on a dynamic
 // resolution), "scale:<choice>=<scale>/<console|handheld>,…" with graphics_scale rows (DM_GRAPHICS_SCALE and DM_OPMODE), empty when it has none (the launcher then offers
-// no Game resolution for it)
-def resolutionOf = { String game -> !tsvRows(game, 'window_fn').isEmpty() || !tsvRows(game, 'res_levels').isEmpty() ? 'window' : tsvRows(game, 'graphics_scale').with { rs -> rs.isEmpty() ? '' : 'scale:' + rs.collect { c -> "${c[1].trim()}=${c[2].trim()}/${c[3].trim()}" }.join(',') } }
+// no Game resolution for it), and "ue:<W>x<H>,…" with ue_set rows whose switches are DM_UE_RES_<W>X<H> (an Unreal game's fixed scene sizes, in the profile's order)
+def ueSizesOf = { String game -> tsvRows(game, 'ue_set').findAll { c -> c.size() == 4 && c[3].trim() ==~ /DM_UE_RES_[0-9]+X[0-9]+/ }.collect { c -> c[3].trim().substring('DM_UE_RES_'.length()).replace('X', 'x') }.unique() }
+def resolutionOf = { String game -> !ueSizesOf(game).isEmpty() ? 'ue:' + ueSizesOf(game).join(',') : !tsvRows(game, 'window_fn').isEmpty() || !tsvRows(game, 'res_levels').isEmpty() ? 'window' : tsvRows(game, 'graphics_scale').with { rs -> rs.isEmpty() ? '' : 'scale:' + rs.collect { c -> "${c[1].trim()}=${c[2].trim()}/${c[3].trim()}" }.join(',') } }
 // then agl's NDSR upscaler networks (the game settings' Upscaler, Profile.ndsrEnv): when the profile's shader_map.tsv has them (agl_ndsr*.pck), the encoding of their input
 // for the FSR 1 stand-in (DM_VK_NDSR_INPUT: the profile's ndsr_input, sqrt or linear; linear, the host's default, without the key), else empty (the option is not offered)
 def ndsrOf = { String game -> def f = new File(repo, "dm/games/$game/shader_map.tsv"); if (!f.isFile() || !f.text.contains('/agl_ndsr')) return ''

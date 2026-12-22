@@ -25,7 +25,7 @@ final class Profile {
     final int shaderTotal;
     String delta = "";   // the shader delta manifest's "from" rows: "version=shaders to translate", ',' between them (ShaderLibs.toTranslate)
     String stamp = "";   // its "stamp" rows: "version:old SHA-256:new SHA-256", ';' between them (ShaderLibs.restamp)
-    String resolution = "";   // what Game resolution sets (build.gradle resolutionOf): "window", "scale:<choice>=<scale>/<console|handheld>,…" or "" (nothing: not offered)
+    String resolution = "";   // what Game resolution sets (build.gradle resolutionOf): "window", "scale:<choice>=<scale>/<console|handheld>,…", "ue:<W>x<H>,…" or "" (nothing: not offered)
     String ndsr = "";    // agl's NDSR networks (build.gradle ndsrOf): the FSR stand-in's input encoding (profile ndsr_input: sqrt or linear) when the shader map has them, else ""
     String lowRamPart = "", lowRamImg = "";   // the low-RAM keys (build.gradle lowRamOf): low_ram_place_part_mb / low_ram_img_cache_max_mb, MiB, or "" (the pack's own); the launcher passes them as DM_VK_LOW_RAM_PART_MB / DM_VK_LOW_RAM_IMG_MAX_MB
     String fpsHold = "";   // the frame hold (build.gradle fpsHoldOf): the profile's fps_hold row, "on" / "off", or "" (the pack's own); the launcher passes it as DM_FPS_HOLD
@@ -62,14 +62,26 @@ final class Profile {
         if (!d.eventWait.isEmpty()) eventWait = d.eventWait;
     }
 
-    /** Whether Game resolution does something for this game (its profile has window_fn, res_levels or graphics_scale rows) */
-    boolean hasResolution() { return resolution.equals("window") || resolution.startsWith("scale:"); }
+    /** Whether Game resolution does something for this game (its profile has window_fn, res_levels or graphics_scale rows, or ue_set's scene sizes) */
+    boolean hasResolution() { return unrealResolution() || resolution.equals("window") || resolution.startsWith("scale:"); }
+
+    /** An Unreal game whose Game resolution holds its 3D scene at one of the profile's sizes ("ue:<W>x<H>,…": ue_set rows, a switch DM_UE_RES_<W>X<H> a size); its output stays the game's */
+    boolean unrealResolution() { return resolution.startsWith("ue:"); }
+
+    /** Game resolution's choices for this game, among the launcher's (all): an Unreal game's own sizes after Original; no 540p where a fixed scale table has none */
+    List<String> windowChoices(String[] all) {
+        List<String> out = new ArrayList<>();
+        if (unrealResolution()) { out.add("original"); out.addAll(List.of(resolution.substring(3).split(","))); return out; }
+        for (String w : all) if (!"960x540".equals(w) || supports540p()) out.add(w);
+        return out;
+    }
 
     /** Fixed graphics-scale tables cannot invent a new render size; arbitrary window-size profiles can. */
     boolean supports540p() { return resolution.equals("window") || resolution.startsWith("scale:") && resolution.substring(6).contains("960x540="); }
 
     /** A global 540p choice falls back to the verified 720p scale on fixed-scale profiles, never silently to a larger original size. */
     String windowChoice(String choice) {
+        if (unrealResolution()) return List.of(resolution.substring(3).split(",")).contains(choice) ? choice : "original";   // (1080p among them: the game's own scene size)
         if (!"960x540".equals(choice) || !resolution.startsWith("scale:") || supports540p()) return choice;
         return resolution.substring(6).contains("1280x720=") ? "1280x720" : "original";
     }
@@ -151,11 +163,14 @@ final class Profile {
     /**
      * The host's environment lines for a Game resolution choice (Prefs.WINDOWS: "1920x1080", "original", "1280x720", "960x540"): DM_WINDOW_SIZE=&lt;choice&gt; for a game with
      * window_fn rows (its window size) or res_levels rows (a cap on its dynamic resolution); DM_GRAPHICS_SCALE and DM_OPMODE from the choice's graphics_scale row for a game that sizes its scenes by the graphics scale (none for a choice
-     * without a row: the game's own); none for a game with neither.
+     * without a row: the game's own); the size's DM_UE_RES switch for an Unreal game with scene sizes (none for Original); none for a game with none of these.
      */
     List<String> resolutionEnv(String choice) {
         List<String> env = new ArrayList<>();
-        if (resolution.equals("window")) env.add("DM_WINDOW_SIZE=" + choice);
+        if (unrealResolution()) {
+            String size = windowChoice(choice);
+            if (!"original".equals(size)) env.add("DM_UE_RES_" + size.replace('x', 'X') + "=1");
+        } else if (resolution.equals("window")) env.add("DM_WINDOW_SIZE=" + choice);
         else if (resolution.startsWith("scale:")) {
             for (String r : resolution.substring(6).split(",")) {
                 int eq = r.indexOf('='), sl = r.indexOf('/');
@@ -280,6 +295,7 @@ final class Profile {
         String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "", texSoft = "", eventWait = "";
         List<String> presets = new ArrayList<>(), foliage = new ArrayList<>(), grass = new ArrayList<>(), plants = new ArrayList<>(), effects = new ArrayList<>();
         List<String> builds = new ArrayList<>(), scale = new ArrayList<>();
+        java.util.LinkedHashSet<String> ueSizes = new java.util.LinkedHashSet<>();   // ue_set rows of a scene size (DM_UE_RES_<W>X<H>), each size once
         boolean window = false;
         for (String[] c : rows) {
             if (c[0].equals("ndsr_input") && c.length > 1) ndsrInput = c[1];
@@ -307,6 +323,7 @@ final class Profile {
                 for (int i = 3; i < c.length; i++) b.append(' ').append(c[i]);
                 builds.add(b.toString());
             } else if (c[0].equals("window_fn") || c[0].equals("res_levels")) window = true;   // res_levels: DM_WINDOW_SIZE caps the dynamic resolution
+            else if (c[0].equals("ue_set") && c.length > 3 && c[3].matches("DM_UE_RES_[0-9]+X[0-9]+")) ueSizes.add(c[3].substring("DM_UE_RES_".length()).replace('X', 'x'));
             else if (c[0].equals("graphics_scale") && c.length > 3) scale.add(c[1] + "=" + c[2] + "/" + c[3]);
         }
         int shaders = 0;
@@ -316,7 +333,7 @@ final class Profile {
                 if (!line.isEmpty() && !line.startsWith("#") && !line.startsWith("package\t")) { shaders++; ndsr |= line.contains("/agl_ndsr"); }
         } catch (IOException e) { /* no shader map yet: Prepare counts what the split finds */ }
         Profile p = new Profile(id, name, shaders, "unknown", String.join(";", builds), "", "bring-up");
-        p.resolution = window ? "window" : scale.isEmpty() ? "" : "scale:" + String.join(",", scale);
+        p.resolution = !ueSizes.isEmpty() ? "ue:" + String.join(",", ueSizes) : window ? "window" : scale.isEmpty() ? "" : "scale:" + String.join(",", scale);
         p.ndsr = ndsr ? ndsrInput : "";
         p.scene = scene.isEmpty() || presets.isEmpty() ? scene : scene + "/" + String.join("|", presets);
         p.upscaler = upscaler;

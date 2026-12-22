@@ -1345,13 +1345,13 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             break; }
         case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: case VK_DESCRIPTOR_TYPE_SAMPLER: case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: {
             int storage = r[i].desc == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; uint64_t ti_ = g_prof ? cntvct() : 0;
-            VkImageView v = VK_NULL_HANDLE; VkSampler s = VK_NULL_HANDLE; VkImageLayout lay = VK_IMAGE_LAYOUT_GENERAL;
+            int nearest = 0; VkImageView v = VK_NULL_HANDLE; VkSampler s = VK_NULL_HANDLE; VkImageLayout lay = VK_IMAGE_LAYOUT_GENERAL;
             uint8_t dim = st == 5 ? rt_dim(r[i].binding, r[i].dim) : r[i].dim;   // (an image retyped for its integer texture: img_retype_of)
             if (r[i].desc != VK_DESCRIPTOR_TYPE_SAMPLER) {
                 int tid = r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG ? r[i].tid : 0;
                 VkFormat tbf = tid ? tbuf_img_fmt(&r[i], dim, st == 5) : VK_FORMAT_UNDEFINED;   // a buffer texture there: vka_tbuf.c's copy, made before the pass (tbuf_imgs)
                 if (tbf) v = vka_tbuf_img_view(tid, dim, tbf);
-                else if (tid) v = vka_tex_id_view_samp_rec(tid, storage ? 0 : r[i].sid, g_cb, dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW) | (storage && (r[i].flags & DMSH_VK_BF_ATOMIC) ? VKA_VIEW_ATOMIC : 0), &lay);   // (a shader image only read: not a GPU write)
+                else if (tid) v = vka_tex_id_view_samp_rec(tid, storage ? 0 : r[i].sid, g_cb, dim, wbf_view_of_binding(storage, r[i].flags, DMSH_VK_BF_RW) | (storage && (r[i].flags & DMSH_VK_BF_ATOMIC) ? VKA_VIEW_ATOMIC : 0), &lay, &nearest);   // (a shader image only read: not a GPU write)
                 // A 2D texture in a 3D or cube slot: what the game leaves bound where a shader's branch does not sample (DKB's materials keep a 1x1 2D texture in their volume slot 12).
                 // It reads as unbound, zeros, as nvn_mtl.m's zero 3D / zero cube fallback does; noted once. Other mismatches are reported
                 int dd = r[i].dim & DMSH_VK_DIM_MASK, tt = tid && !v ? vka_tex_id_target(tid) : -1;
@@ -1365,8 +1365,9 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
             }
             if (r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER || r[i].desc == VK_DESCRIPTOR_TYPE_SAMPLER) {
                 // An integer view (a uint or sint binding: id_view gives one only to those) takes the sampler's nearest twin: Vulkan filters no integer format
-                // (VUID-vkCmdDispatch-magFilter-04553 / mipmapMode-04770) and Ampere filters none either (vka_tex.c sampler_of). A separate sampler binding does not know its image
-                s = r[i].sid ? vka_samp_id_rec(r[i].sid, r[i].desc == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && (dim & (DMSH_VK_DIM_SINT | DMSH_VK_DIM_UINT))) : VK_NULL_HANDLE;
+                // (VUID-vkCmdDispatch-magFilter-04553 / mipmapMode-04770) and Ampere filters none either (vka_tex.c sampler_of). A float view whose format this device cannot filter takes a nearest twin of its own. A separate sampler
+                // binding does not know its image
+                s = r[i].sid ? vka_samp_id_rec(r[i].sid, r[i].desc != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? 0 : dim & (DMSH_VK_DIM_SINT | DMSH_VK_DIM_UINT) ? 1 : nearest ? 2 : 0) : VK_NULL_HANDLE;
                 if (!s) s = vka_samp_default();
             }
             *ii = (VkDescriptorImageInfo){s, v, lay};
@@ -2241,6 +2242,13 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         if ((fu | fsm) && vka_shader_fout_retyped((vka_shader *)fs, fu, fsm)) variant = VKA_FS_RETYPE;
     }
     k.fs_variant = (uint8_t)variant; k.gs_fx = g_claim_words != 0;
+    // A draw the depth bounds select pixels for (a deferred material resolve), testing before its shader runs (vka_shader.c "Early depth-bounds tests"): nothing written to depth
+    // or stencil, one sample, no alpha test or alpha to coverage. A shader that discards changes how many samples pass, so not while a report counts them.
+    // DM_VK_EARLY_BOUNDS (live, default 1): 0 off, 2 also while samples are counted
+    if (fs && V.depth_bounds && k.dfmt && d->dbnd.on && !d->ds.dw && !d->ds.st && !k.a2c && !k.alpha_func && k.samples == 1 && variant != VKA_FS_RETYPE) {
+        float bb[2]; int eb = VKA_ENV("DM_VK_EARLY_BOUNDS", 1);
+        k.early_bounds = (eb >= 2 || (eb == 1 && !vka_oq_counting())) && dbnd_resolve(1, d->dbnd.lo, d->dbnd.hi, bb) == DBND_TEST && vka_shader_early_ok((vka_shader *)fs);
+    }
     int src1_used = 0;
     // The components each target takes: the game's channel mask and the components the pixel shader writes there (vka_foutcomp.h: Maxwell / Ampere leave the others
     // as they were; a Vulkan output the shader does not store is undefined). DM_VK_FOUT_COMP=0: the channel mask alone, as before

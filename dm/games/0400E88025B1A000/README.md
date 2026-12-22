@@ -80,6 +80,8 @@ Current, 2026-11-17 (POCO F7 Ultra, Adreno 830 target):
 
 ## Found on this game
 
+- [Pushed descriptors corrupt the driver's heap on older Qualcomm drivers](../../../docs/reference/rendering.md#pushed-descriptors-corrupt-the-drivers-heap-on-older-qualcomm-drivers-android): upstream, crashes in the opening on 512.676.
+- [Non-filterable float views in combined samplers](../../../docs/reference/rendering.md#non-filterable-float-views-in-combined-samplers-android): upstream, by the validation layer.
 - [Bindless reads whose handle phi also carries other values](../../../docs/reference/shaders.md#bindless-reads-whose-handle-phi-also-carries-other-values): open, not run on the phone (2026-12-21). 17 of the sampled shaders lost texture reads up to vk chain `ae007b6c56ae`; none does with the new translator.
 - [Shared fonts depend on the phone's fonts (one Roboto for six types)](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/tag/v0.3.42/docs/reference/services.md#shared-fonts-depend-on-the-phones-fonts-one-roboto-for-six-types): issue #223; the APK's Noto Sans is now `standard.ttf`, per-type order in the host. Phone check open.
 - SDK 21 socket initialization and overloads, and socket poll with nothing to wait on.

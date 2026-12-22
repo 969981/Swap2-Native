@@ -137,7 +137,10 @@ static int layout_slow(vka_shader *const sh[VKA_NSTAGE], int compute, vka_layout
     vka_layout *L = km_get(&g_layouts, &k, h);
     if (L) { *out = *L; pthread_mutex_unlock(&g_mu); return out->layout != VK_NULL_HANDLE; }
     L = calloc(1, sizeof *L);
-    L->ndesc = ndesc; L->push = V.push_desc && ndesc <= V.max_push;
+    // Qualcomm's driver before 512.800 (seen on 512.676, Adreno 740) writes into memory it freed when a command buffer's push descriptor layout changes, and faults later in
+    // vkEndCommandBuffer, vkResetCommandBuffer or the push itself (Star Fox's opening; Banana Native 369776e3, MIT): the draws' and dispatches' descriptors go into sets there.
+    // The replay's own few pushes of one fixed layout stay. DM_VK_PUSH_DRAW=0 / 1 (restart) wins
+    L->ndesc = ndesc; L->push = V.push_desc && ndesc <= V.max_push && VKA_ENV("DM_VK_PUSH_DRAW", !vka_qcom_old(V.driver_id, V.props.driverVersion));
     VkDescriptorSetLayoutBinding *lb = calloc(k.n ? k.n : 1, sizeof *lb);
     for (uint32_t i = 0; i < k.n; i++) lb[i] = (VkDescriptorSetLayoutBinding){k.b[i].binding, (VkDescriptorType)k.b[i].desc, k.b[i].count, k.b[i].stages, NULL};
     VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .flags = L->push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0, .bindingCount = k.n, .pBindings = lb};
@@ -727,6 +730,7 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         else if (order[i] == 2 && k->gs_fx) { mod = vka_shader_gs_module(s); id.what = 2; }
         else if (fs && k->fs_variant == VKA_FS_RETYPE && (fu | fsm)) { mod = vka_shader_fout_module(s, fu, fsm); id.what = 3; id.a = fu; id.b = fsm; }
         else { int v = fs && k->fs_variant != VKA_FS_RETYPE ? k->fs_variant : DMSH_VK_MOD_BASE; mod = vka_shader_module(s, v); id.what = 16 + (uint32_t)v; }
+        if (fs && k->early_bounds && k->fs_variant != VKA_FS_RETYPE) { VkShaderModule em = vka_shader_early_module(s, k->fs_variant); if (em) { mod = em; id.what = 5; id.a = k->fs_variant; } }
         if (!mod && order[i] == 2 && k->gs_fx) { mod = vka_shader_module(s, DMSH_VK_MOD_BASE); id.what = 16 + DMSH_VK_MOD_BASE; }   // no module with the claim (logged): the shader as it is
         if (!mod) return 0;
         // A pixel module that reports its pool reads was given early depth tests where they give the late ones' result; alpha to coverage, or its alpha test on, takes the
@@ -1776,7 +1780,7 @@ static void pw_explain(int kind, vka_shader *const sh[5], const vka_gkey *k, uin
         {"alpha to coverage", offsetof(vka_gkey, a2c), offsetof(vka_gkey, logic_en)}, {"logic op", offsetof(vka_gkey, logic_en), offsetof(vka_gkey, gl_depth)},
         {"GL depth", offsetof(vka_gkey, gl_depth), offsetof(vka_gkey, fs_variant)}, {"fragment variant", offsetof(vka_gkey, fs_variant), offsetof(vka_gkey, alpha_func)},
         {"alpha func", offsetof(vka_gkey, alpha_func), offsetof(vka_gkey, gs_fx)}, {"geometry claim", offsetof(vka_gkey, gs_fx), offsetof(vka_gkey, vin_u)},
-        {"vertex input retype", offsetof(vka_gkey, vin_u), offsetof(vka_gkey, tex_u)}, {"texture retype", offsetof(vka_gkey, tex_u), offsetof(vka_gkey, att)},
+        {"vertex input retype", offsetof(vka_gkey, vin_u), offsetof(vka_gkey, early_bounds)}, {"early depth bounds", offsetof(vka_gkey, early_bounds), offsetof(vka_gkey, tex_u)}, {"texture retype", offsetof(vka_gkey, tex_u), offsetof(vka_gkey, att)},
         {"blend", offsetof(vka_gkey, att), offsetof(vka_gkey, vin_static)},
         {"static vertex input", offsetof(vka_gkey, vin_static), sizeof(vka_gkey)}};
     enum { NF = sizeof F / sizeof F[0] };

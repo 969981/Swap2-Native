@@ -2072,3 +2072,17 @@ See also [Android task/mesh execution without native mesh shading](#android-task
 - **Fix:** the size is in the control section at +0x68 (`dmsh_ampere.compute_local_memory`); `dmsh_build.py` `job_for` passes it as `lmem` and `Program.cs` answers `QueryComputeLocalMemorySize` with it; without it the size stays 0x1000 (upstream nxnative `14decbda`, MIT). Task and mesh programs already take theirs from the program header.
 - **Validation:** `LocalMemory` in `dm/gfx/tests/test_dmsh_ampere_mem.py`. Of 1,742 compute shaders with local memory in nine games, +0x50 is 32 times +0x68 in every one; one of Ocarina of Time (4,752 bytes) and two of Yoshi (30,256 at most) are over 4 KiB. Not run on a phone yet.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) and [Yoshi and the Mysterious Book](../../dm/games/0400245021D2C000/README.md#found-on-this-game).
+
+### Workgroup barriers after lane exits (Android)
+
+- **Symptom:** the GPU stalls on a compute dispatch early in startup, on Qualcomm's driver (upstream: Adreno 740).
+- **Cause:** in a reduction over shared memory the lanes that are done return between rounds, and the others then wait at a workgroup barrier that not every lane reaches, which Vulkan does not allow.
+- **Fix:** when a module that uses workgroup memory is loaded, `vka_spv_reduction_barriers` (`vka_spvpatch.c`) turns a straight run of such rounds into one where every lane passes every barrier: the exit conditions add up, and each round's work is guarded by them. Other control flow is refused and left as it is. Our translator keeps the exit condition in a function variable, which upstream's version did not take; it is read before the guarded round here. `DM_VK_REDUCE_BARRIERS=0` turns it off.
+- **Found on:** [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md#found-on-this-game), upstream (Banana Native 1c64793b), compute shader `805b4332ea11578a`: the only one of the nine local libraries it rewrites. Ported 2026-12-22.
+
+### Huge compute shaders fail to compile on older Qualcomm drivers (Android)
+
+- **Symptom:** Qualcomm's driver before 512.800 fails or crashes while it compiles very large compute shaders.
+- **Cause:** the driver's compiler, inside its own code: thousands of small branches that each choose one value.
+- **Fix:** a workaround for a driver bug: in compute modules of 256 KiB and more, an `if` whose only effect is to pick a value becomes an `OpSelect` (`vka_spv_local_selects`, `vka_spvpatch.c`), on such a driver only. `DM_VK_LOCAL_SELECTS` overrides it.
+- **Found on:** upstream (Banana Native 1d98fac4). Ported 2026-12-22; no phone here has such a driver, so not run with it. Checked with spirv-val on every module it changes in the nine local libraries.

@@ -257,6 +257,12 @@ public final class LauncherJvmTest {
         Profile sc = Profile.parse("0400C3F00006E000\tM\t0\tx\t\t\t\t\t\tscale:1920x1080=0/handheld,1280x720=2/handheld").get(0);
         check(sc.hasResolution() && sc.resolutionEnv("1920x1080").equals(List.of("DM_GRAPHICS_SCALE=0", "DM_OPMODE=0"))
                 && sc.resolutionEnv("1280x720").equals(List.of("DM_GRAPHICS_SCALE=2", "DM_OPMODE=0")), "graphics_scale rows: " + sc.resolutionEnv("1280x720"));
+        Profile ue = Profile.parse("0400245021D2C000\tY\t0\tx\t\t\t\t\t\tue:1536x864,1280x720,960x540,854x480,768x432").get(0);
+        String[] all = {"1920x1080", "original", "1280x720", "960x540"};
+        check(ue.hasResolution() && ue.windowChoices(all).equals(List.of("original", "1536x864", "1280x720", "960x540", "854x480", "768x432")), "Unreal scene sizes: " + ue.windowChoices(all));
+        check(ue.resolutionEnv("original").isEmpty() && ue.resolutionEnv("1920x1080").isEmpty() && ue.resolutionEnv("1536x864").equals(List.of("DM_UE_RES_1536X864=1"))
+                && ue.resolutionEnv("768x432").equals(List.of("DM_UE_RES_768X432=1")) && ue.windowChoice("1920x1080").equals("original"), "an Unreal scene size: its switch");
+        check(win.windowChoices(all).equals(List.of(all)) && sc.windowChoices(all).equals(List.of("1920x1080", "original", "1280x720")), "the other games' choices as before: " + sc.windowChoices(all));
         check(sc.resolutionEnv("original").isEmpty() && sc.resolutionEnv("2560x1440").isEmpty(), "a choice without a row: the game's own");
         check(Profile.parse("0400C3F00006E000\tM\t0\tx\t\t\t\t\t\tscale:original=1/console").get(0).resolutionEnv("original").equals(List.of("DM_GRAPHICS_SCALE=1", "DM_OPMODE=1")), "console");
         check(Profile.versionName(0).equals("the base game") && Profile.versionName(458752).equals("update 458752"), "versionName");
