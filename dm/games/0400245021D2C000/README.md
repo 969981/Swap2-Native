@@ -96,8 +96,8 @@ Current, 2026-11-18:
 - Buffer textures behind handles in uniform buffers, and rows of finalized descriptors: flat-coloured objects, and a new Metal texture per bind.
 - A deferred write under a false guard: the white-out from bloom.
 - Ampere forms with a handle in a register, and SURED's other operations.
-- [TXD through a uniform register kept no handle](https://git.eden-emu.dev/moceure/BananaNative/src/tag/eden/v0.3.42/docs/reference/shaders.md#txd-through-a-uniform-register-kept-no-handle): reads deleted in 14,079 shaders the playtests have not reached.
-- [Layer entry points with the point size passed by reference](https://git.eden-emu.dev/moceure/BananaNative/src/tag/eden/v0.3.42/docs/reference/shaders.md#layer-entry-points-with-the-point-size-passed-by-reference): 38 vertex shaders without them.
+- [TXD through a uniform register kept no handle](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/tag/v0.3.42/docs/reference/shaders.md#txd-through-a-uniform-register-kept-no-handle): reads deleted in 14,079 shaders the playtests have not reached.
+- [Layer entry points with the point size passed by reference](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/tag/v0.3.42/docs/reference/shaders.md#layer-entry-points-with-the-point-size-passed-by-reference): 38 vertex shaders without them.
 - Handles built under a guard the read's guard cannot be tied to: the water on Chapter 1's page.
 - VOTEU writes the uniform predicate: 7,560 of its shaders change, no picture does so far; in the keys asked in play only `cbd80cb96ad38a61`, whose uniform registers under the vote are unused.
 - Texture views re-made for finalized textures every submission: resolved. Its menus read finalized textures' buffers as 2D rows (114,091 binds to frame 5,100 from an empty save); kept by the memory they view they made 40,308 rows views, kept with the texture 788.

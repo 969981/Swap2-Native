@@ -1,7 +1,7 @@
 # Swap2-Native: license notice for the Android build
 
 Swap2-Native (the Android launcher in `android/app` and the host it builds, `libnxhost.so`) is a fork of
-[Banana Native](https://github.com/moceure/BananaNative) v0.1.1 by moceure (commit `d154da1`), whose Android port is based on
+[Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative) v0.1.1 by moceure (commit `d154da1`), whose Android port is based on
 [nxnative](https://github.com/seedds/nxnative) by seedds. Both are MIT-licensed ([LICENSE](../LICENSE)); the repository's overview of what is MIT and what is
 GPL is in [NOTICE.md](../NOTICE.md).
 
@@ -48,7 +48,7 @@ Some fixes follow other projects' findings without copying their code: [kartnati
 GPU-written sparse textures (`dm/gfx/vk_android/vka_tex.c`) and the per-primitive header of mesh programs (`dm/gfx/tools/shader_split.py`), and
 [switch2mac](https://github.com/azmasm/switch2mac) by azmasm (MIT outside `nx2_lower`) for the SPIR-V mesh entry points marked in the translator. Thanks to them.
 
-Code adapted from later [Banana Native](https://github.com/moceure/BananaNative) releases (MIT, Copyright (c) 2026 seedds), each marked with the commit at the place:
+Code adapted from later [Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative) releases (MIT, Copyright (c) 2026 seedds), each marked with the commit at the place:
 `dm/host/lse_unaligned.h`, its test `dm/host/tests/t_lse_unaligned.c` and the unaligned-atomic branch of `on_crash` in `dm/host/crash.c` (v0.3.40, commit `e6b6f0d0`).
 `vka_spv_gs_fill` in `dm/gfx/vk_android/vka_spvpatch.c` and its use in `vka_shader.c` (`gs_fill`): a geometry shader that emits nothing emits a degenerate primitive (commit `0749171c`).
 `android/host/adreno_binder_compat.c` (`libbinder_compat_hook.so`) and its test `dm/tools/tests/test_android_binder_compat.py`: the API 36 Binder annotation Qualcomm's 891.x drivers import, for Android 15 and older (commit `f71720e0`).
