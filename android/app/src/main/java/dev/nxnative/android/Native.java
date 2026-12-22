@@ -37,6 +37,9 @@ final class Native {
     /** A launcher line in the host's log. */
     static native void note(String line);
 
+    /** Stop for a game that saves on Exit (ExitRequest): blocks up to timeoutMs. 0: no exit handling section, 1: the game left it, 2: timed out, -1: no host. */
+    static native int requestExit(int timeoutMs);
+
     /** The game screen's surface for the host (nxhost_set_window), null when it goes. */
     static native void setSurface(Surface surface);
 

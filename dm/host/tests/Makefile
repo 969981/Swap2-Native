@@ -93,6 +93,9 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_spv_rewrites
 	$(B)/t_android_updepth
 	$(B)/t_android_smap
+	$(B)/t_android_color_alias
+	$(B)/t_android_tbuf_index
+	$(B)/t_aac_asc
 	$(B)/t_android_lowram
 	$(B)/t_android_texlimit
 	$(B)/t_android_softtex
@@ -524,6 +527,18 @@ $(B)/t_android_addrmap: t_android_addrmap.c $(VKA)/vka_addrmap.h | $(B)
 run: $(B)/t_android_smap
 $(B)/t_android_smap: t_android_smap.c $(VKA)/vka_smap.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_smap.c
+# Two colour slots naming the same view: which one keeps it (vka_color_alias.h, Banana Native 3cda7e23)
+run: $(B)/t_android_color_alias
+$(B)/t_android_color_alias: t_android_color_alias.c $(VKA)/vka_color_alias.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_color_alias.c
+# Images of buffer textures: hash lookup, packing, idle and least-recent drops (vka_tbuf_index.h)
+run: $(B)/t_android_tbuf_index
+$(B)/t_android_tbuf_index: t_android_tbuf_index.c $(VKA)/vka_tbuf_index.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_tbuf_index.c
+# AAC packets of 1024 or 2048 samples, SBR named or implicit (aac_asc.h, Banana Native eb08d240)
+run: $(B)/t_aac_asc
+$(B)/t_aac_asc: t_aac_asc.c ../aac_asc.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_aac_asc.c
 # Texture follow: the modes, the first-use shape, the GPU-written range set, the re-upload decision and the rule's hold on images mode 0 tracks (vka_texfollow.h; vka_tex.c; Peanuts Native 513d1579 / 3476a783, MIT)
 run: $(B)/t_android_texfollow
 $(B)/t_android_texfollow: t_android_texfollow.c $(VKA)/vka_texfollow.h | $(B)

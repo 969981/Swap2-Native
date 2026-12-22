@@ -6,6 +6,7 @@
 // What is not here yet, each logged once: SINT attachments and integer vertex formats (no variants), transform feedback, DrawTexture, line loops and indexed or multi-draw quads through indirect draws,
 // tessellation's patch size, texel buffers, viewport swizzles other than a y flip
 #if defined(__ANDROID__)
+#include "vka_color_alias.h"
 #include "vka.h"
 #include "vka_selftest_spv.h"   // SPV_MESHCOUNT_COMP (mesh_ind_args)
 #include "vka_ndsr.h"           // vka_ndsr_pipeline (vka_dispatch)
@@ -211,6 +212,7 @@ static struct {
     int swrite;                                          // a draw of the pass wrote memory (storage buffers or images, raw global stores, a geometry shader's claim)
     int bar_pending;                                     // a game barrier came inside the pass and was taken there (vka_rp_game_barrier): the draws after it are checked (bar_hazard)
     int dnone;                                           // its depth attachment ends with storeOp NONE ("Depth the pass only reads"): a draw that writes depth, or a depth clear, ends it first
+    uint8_t omitted;                                     // colour slots naming the same view as another slot, left empty for this pass (rp_begin, vka_color_alias.h)
     int dwrote; vka_img *dimg; uint32_t dlv;             // the pass wrote its depth / stencil attachment, that attachment's image and level ("Depth sampled after the pass wrote it")
     vka_img *fbim[9]; uint32_t fblv[9]; int nfb;         // its attachments as given to vka_tex_feedback (put back after dfeed_sampled's depth-only query)
     struct { vka_img *im, *sh; uint32_t lv, l0, nl, bw, bh; } bc[8]; int nbc;   // block-compressed targets drawn through their shadows (bcrt_attach), copied back at the pass end
@@ -479,7 +481,15 @@ static void rt_range(const vka_img *im, const view_t *v, int has_v, uint32_t *lv
     if (*l0 + *nl > all) *nl = *l0 < all ? all - *l0 : 0;
 }
 // Opens the pass over the bound targets: 0 = it cannot (no target can be an attachment), logged
-static int rp_begin(const p_set_rt *rt, int has_rt, const vka_dstate *d) {
+// The colour locations a draw's pixel shader writes, as bits: its outputs that the channel mask and the components it stores leave something of (as the pipeline key, pipe_key)
+static uint8_t draw_rast_colors(const vka_shader *fs, const vka_dstate *d) {
+    if (d->rast_discard || !fs || !fs->e) return 0;
+    uint32_t fcomp = VKA_ENV("DM_VK_FOUT_COMP", 1) ? vka_shader_fout_comp((vka_shader *)fs) : VKA_FOUT_COMP_ALL;
+    uint8_t writes = 0;
+    for (unsigned i = 0; i < 8; i++) if ((fs->e->fout_mask >> i & 1) && (d->chmask.mask >> (4 * i) & fcomp >> (4 * i) & 15)) writes |= (uint8_t)(1u << i);
+    return writes;
+}
+static int rp_begin(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_shader *fs) {
     if (R.on && R.dnone && d->ds.dt && d->ds.dw) { g_dnone_splits++; vka_rp_end(); }   // a depth write in a pass whose depth is not stored ("Depth the pass only reads")
     uint64_t srk = V.fsr_att ? vka_vrs_key(d) : 0;
     if (R.on && R.srate != srk) vka_rp_end();   // a pass is of one shading rate state (vka_vrs.c)
@@ -518,6 +528,23 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const vka_dstate *d) {
         R.cnl[i] = nl; R.cext[i] = (VkExtent2D){lw, lh};
         if (lw < w) w = lw; if (lh < h) h = lh; if (nl < layers) layers = nl;
         vka_img_written(im);
+    }
+    // Two colour slots naming the same view (Breath of the Wild's shrine passes bind such pairs): a tiler stores every attachment at the pass end, and when the copy this
+    // draw did not write is stored last, the picture is lost. With at most one writer among them, that slot (or the first) keeps the view, the others are left empty
+    // and their pending clears go to it, in order; a later draw that writes an empty slot ends the pass (draw), which begins again with that draw as the writer.
+    // Several writers keep their own attachments, as before (Banana Native 3cda7e23, peanuts-native #3646)
+    uint8_t grouped = 0;
+    for (int i = 0; i + 1 < n; i++) if (ca[i].imageView && !(grouped & (1u << i))) {
+        uint8_t views = (uint8_t)(1u << i);
+        for (int j = i + 1; j < n; j++) if (ca[j].imageView == ca[i].imageView) views |= (uint8_t)(1u << j);
+        if (views == (1u << i)) continue;
+        grouped |= views;
+        int owner = vka_rp_color_owner(views, draw_rast_colors(fs, d));
+        if (owner < 0) continue;
+        for (int j = i; j < n; j++) if (j != owner && (views >> j & 1)) {
+            for (int k = 0; k < PC.n; k++) if (PC.c[k].ci == j) PC.c[k].ci = owner;
+            ca[j].imageView = VK_NULL_HANDLE; R.cf[j] = VK_FORMAT_UNDEFINED; R.omitted |= (uint8_t)(1u << j);
+        }
     }
     R.ncolor = (uint32_t)n;
     VkRenderingAttachmentInfo *dp = NULL, *sp = NULL;
@@ -2198,11 +2225,12 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         SKIP("indirect mesh draw: its record at %#llx is not aligned placed guest RAM (or no scratch memory): skipped", (unsigned long long)dw->ind);
     vka_span qi = {0};   // an indirect quad draw's VkDrawIndexedIndirectCommand, made outside the pass (qdx_args)
     if (quad_ind && !qdx_args(ind, &qi)) SKIP("indirect quad draw: its record at %#llx is not aligned placed guest RAM (or no conversion pipeline or scratch memory): skipped", (unsigned long long)ind);
+    if (R.on && R.omitted && (R.omitted & draw_rast_colors(sh[1], d))) vka_rp_end();   // (it writes a slot this pass left empty: rp_begin again, with it as the writer)
     uint64_t rp0 = vka_n_rp;
-    if (!rp_begin(rt, has_rt, d)) SKIPQ();
+    if (!rp_begin(rt, has_rt, d, sh[1])) SKIPQ();
     if (vka_n_rp != rp0 && R.dwrote && dfeed_on && vka_dfeed_split(dfeed_sampled(sh, d), R.dwrote, dfeed_on)) {   // a pass just begun with a depth / stencil clear this draw samples:
         dfeed_note(sh[1]); vka_rp_end();                                                                           // the clear ends it, and the draw's pass loads it
-        if (!rp_begin(rt, has_rt, d)) SKIPQ();
+        if (!rp_begin(rt, has_rt, d, sh[1])) SKIPQ();
     }
     if (dfeed_writes(d)) R.dwrote = 1;   // ("Depth sampled after the pass wrote it")
     vka_pscan_draw(sh[1] ? sh[1]->key : 0);   // (diagnostic: DM_VK_PASSSCAN)

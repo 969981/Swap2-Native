@@ -53,6 +53,8 @@ typedef struct { const char *name; void *fn; const char *why; } hle_force_ent;
     static ret cname(__VA_ARGS__)
 // The game's call site inside a HLE_FORCE_BIG implementation: pass __builtin_return_address(0), which after a stack switch is the entry's own (hle_bigstack.c)
 void *dm_bigstack_caller(void *ra);
+int dm_oe_request_exit(void);         // hle_oe.c: 1 if the game holds an exit request handling section (message 4 is sent), 0 if a stop need not wait
+int dm_oe_wait_exit(int timeout_ms);  // 1 once the game left its outermost exit handling section, 0 at the timeout
 
 // Operation mode (0 handheld / 1 docked): owned by hle_oe.c, and the hid controller style follows it; the front end can switch it at runtime
 int dm_opmode(void);

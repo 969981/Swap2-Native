@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
-typedef struct img { int id; uint32_t smap_n; } img;
+typedef struct img { int id; uint32_t smap_n; uint64_t serial; } img;   // serial: the image's own (vksm_single), 0 here unless a case sets it
 #define VKA_SMAP_IM img
 #include "../../gfx/vk_android/vka_smap.h"
 
@@ -20,7 +20,7 @@ static size_t scan_im(const vksm *m, const img *im) { size_t n = 0; for (size_t 
 static void check_ims(const vksm *m, const img *ims, int n) {   // each image's own count is what a scan of the table finds
     for (int k = 0; k < n; k++) CHECK(ims[k].smap_n == scan_im(m, &ims[k]) && vksm_count_im(m, &ims[k]) == (int)ims[k].smap_n, "image %d: smap_n %u, scan %zu", k, ims[k].smap_n, scan_im(m, &ims[k]));
 }
-static void reset_ims(img *ims, int n) { for (int k = 0; k < n; k++) ims[k] = (img){k, 0}; }   // (a table freed with entries in it leaves counts behind)
+static void reset_ims(img *ims, int n) { for (int k = 0; k < n; k++) ims[k] = (img){.id = k}; }   // (a table freed with entries in it leaves counts behind)
 static void check_counts(const vksm *m) {
     size_t l = 0, t = 0; for (size_t i = 0; i < m->cap; i++) { if (m->e[i].serial == VKSM_TOMB) t++; else if (m->e[i].serial) l++; }
     CHECK(l == m->live && t == m->tomb, "counts live %zu/%zu tomb %zu/%zu", l, m->live, t, m->tomb);
@@ -76,5 +76,14 @@ int main(void) {
     // 4. the set (cpuw): add twice, remove once
     {   vksm m = {0}; vksm_put(&m, 5, NULL); vksm_put(&m, 5, NULL); CHECK(m.live == 1, "set live %zu", m.live);
         CHECK(vksm_del(&m, 5) && !vksm_del(&m, 5) && !vksm_get(&m, 5), "set remove"); free(m.e); }
+    // 5. one entry: taken directly only while it is the image's own serial; an alias left after the original went is found by the scan (Banana Native c3c6da31)
+    {   vksm m = {0}; img a = {.serial = 1}, b = {.serial = 2};
+        vksm_put(&m, 1, &a); vksm_put(&m, 3, &a);
+        CHECK(!vksm_single(&m, &a), "two entries: both serials must be visited");
+        vksm_put(&m, 1, &b);   // (serial 1 now names b: a keeps only its alias 3)
+        CHECK(!vksm_single(&m, &a) && vksm_del_im(&m, &a) == 1 && !vksm_get(&m, 3), "only an alias remains");
+        vksm_put(&m, 2, &b); vksm_del(&m, 1);
+        CHECK(vksm_single(&m, &b) && vksm_del_im(&m, &b) == 1 && !m.live && !b.smap_n, "the original serial alone");
+        check_counts(&m); free(m.e); }
     printf(fails ? "t_android_smap: %d FAILED\n" : "t_android_smap: OK\n", fails); return fails != 0;
 }

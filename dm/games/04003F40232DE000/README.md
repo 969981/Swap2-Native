@@ -63,6 +63,7 @@ Run headless: `DM_WINDOW` set to anything, `0` too, opens a window, and a covere
 
 - [MUFU.F16 with its half select read as a half pair's swizzle](../../../docs/reference/shaders.md#mufuf16-with-its-half-select-read-as-a-half-pairs-swizzle): about 11,000 shaders were wrong on 0.2.4-beta (resolved in 0.2.4.1-beta; not checked on the phone).
 - [GameChat at boot](../../../docs/reference/services.md#gamechat-at-boot): boot aborts.
+- [Stop loses the progress a game saves on Exit](../../../docs/reference/game-state.md#stop-loses-the-progress-a-game-saves-on-exit): the game holds an exit request handling section; since ports-2026-12-22b Stop sends it Exit and it leaves the section in about 1 s (POCO, 2026-12-22; resolved).
 - No Game language row in an app packed from a NUP or a dump: its NUP has no NACP. With `DM_LANG` it boots in German, Dutch and Simplified Chinese; Russian and Portuguese, which it lacks, show English.
 - [Whether the language selection is limited](../../../docs/reference/services.md#whether-the-language-selection-is-limited).
 - [The target frame rate (graphics frame length)](../../../docs/reference/services.md#the-target-frame-rate-graphics-frame-length).
