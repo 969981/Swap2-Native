@@ -77,6 +77,10 @@ int dm_game_load(const char *path) {
         if (!strcmp(c[0], "TEXT_PATCH") && nc == 7 && dm_game.ntpt < DM_GAME_RT_MAXTPT && num(c[4], &a) && num(c[5], &b) && num(c[6], &w) && b <= 0xFFFFFFFFu && w <= 0xFFFFFFFFu && !(a & 3)) {
             dm_game.tpt[dm_game.ntpt++] = (struct dm_game_tpt){strdup(c[1]), strdup(c[2]), strdup(c[3]), a, (uint32_t)b, (uint32_t)w}; continue;
         }
+        // UE_SET <variable> <value> [<switch>]: hle_uecvar.c dm_ue_set_tick
+        if (!strcmp(c[0], "UE_SET") && (nc == 3 || nc == 4) && dm_game.nueset < DM_GAME_RT_MAXUESET) {
+            dm_game.ueset[dm_game.nueset++] = (struct dm_game_ueset){strdup(c[1]), strdup(c[2]), strdup(nc == 4 ? c[3] : "")}; continue;
+        }
         if (!strcmp(c[0], "SHARED_FONT_TTF") && nc == 2 && num(c[1], &a)) { dm_game.shared_font_ttf = (int)a; continue; }
         if (!strcmp(c[0], "NVN_API_MAJOR") && nc == 2 && num(c[1], &a)) { dm_game.nvn_api_major = (int)a; continue; }
         if (!strcmp(c[0], "NVN_API_MINOR") && nc == 2 && num(c[1], &a)) { dm_game.nvn_api_minor = (int)a; continue; }

@@ -2,7 +2,7 @@
 
 ## Swap2-Native
 
-Swap2-Native is the Android fork of [Banana Native](https://github.com/moceure/BananaNative) v0.1.1 (commit `d154da1`), itself built on
+Swap2-Native is the Android fork of [Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative) v0.1.1 (commit `d154da1`), itself built on
 [nxnative](https://github.com/seedds/nxnative). Issues and pull requests are welcome; the Android code is in `android/` and `dm/gfx/vk_android`
 ([android/README.md](android/README.md)).
 

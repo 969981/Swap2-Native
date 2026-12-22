@@ -154,6 +154,7 @@ static class SwshXlate
         public int QueryComputeLocalSizeY() => Local(1);
         public int QueryComputeLocalSizeZ() => Local(2);
         public int QueryComputeSharedMemorySize() => _job["shared"] is JsonNode n ? (int)n : 0;   // the shared memory size in the compute shader's control section (shader_split.py)
+        public int QueryComputeLocalMemorySize() => _job["lmem"] is JsonNode n && (int)n > 0 ? (int)n : 0x1000;   // a compute shader's bytes of local memory a thread (NVN2: dmsh_ampere.compute_local_memory)
         static AttributeType Attr(string s) => s switch { "sint" => AttributeType.Sint, "uint" => AttributeType.Uint, _ => AttributeType.Float };
         public bool QueryGeometryInputFixed() => _job["geometry_topology"] != null;
         // Compute lowering must emit passthrough vertices explicitly: Metal

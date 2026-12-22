@@ -17,6 +17,8 @@ CODE = ('.c', '.m', '.h', '.inc', '.swift', '.py', '.sh', '.S')
 NAME = r'DM_[A-Z0-9_]*[A-Z0-9]'
 READ = r'(?:getenv\(|environ(?:\.get\(|\[))\s*["\'](' + NAME + r')["\']'   # a literal name in getenv(…), os.environ.get(…) or os.environ[…]
 
+sys.path.insert(0, str(REPO / 'dm/games')); from game import UE_SET_UPSTREAM   # noqa: E402
+
 
 def tracked():
     out = subprocess.run(['git', 'ls-files', 'dm', 'scripts', 'docs', 'README.md'], cwd=REPO, capture_output=True, text=True, check=True).stdout.split('\n')
@@ -32,6 +34,10 @@ def scan():
         text = path.read_text(errors='replace')
         if p.endswith('.md'):
             for n in set(re.findall(r'`(' + NAME + r')', text)): docs.setdefault(n, set()).add(p)
+            continue
+        if p.endswith('/game.tsv'):   # a profile's ue_set rows name the switch the host looks up for them (hle_uecvar.c), those of UE_SET_UPSTREAM's variables aside
+            for v, n in re.findall(r'^ue_set\t([^\t\n]+)\t[^\t\n]+\t(' + NAME + r')\s*$', text, re.M):
+                if v not in UE_SET_UPSTREAM: reads.setdefault(n, set()).add(p)
             continue
         if not p.endswith(CODE) and not p.startswith('scripts/'): continue
         # names the code defines as preprocessor macros (the generated profile header's DM_GAME_*, host constants) are not switches, unless something also reads

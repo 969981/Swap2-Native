@@ -78,3 +78,10 @@ int vka_spv_declares_int64(const uint32_t *w, size_t nw);   // 1 = the module de
 // A pixel shader's subgroup shuffles within the reader's quad read through quad operations, in which helper invocations take part (vka_spvpatch.c vka_spv_quad_shuffle):
 // a malloc'd copy (*out_nw words, *changed 1); NULL with err empty when there is nothing to do, NULL with the reason in err when it cannot be made
 uint32_t *vka_spv_quad_shuffle(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
+// A pixel shader that discards and has no other effect (no depth, sample mask or stencil export, no memory write, no lane-dependent operation, no pool read) with
+// EarlyFragmentTests: for a draw whose depth and stencil writes are off, whose samples nobody counts. NULL: as it is (vka_shader.c vka_shader_early_module)
+uint32_t *vka_spv_early_bounds(const uint32_t *w, size_t nw, size_t *out_nw);
+// If-blocks that only assign one scalar to a function variable read right after, as OpSelect (huge compute shaders on Qualcomm's drivers before 512.800). NULL: none
+uint32_t *vka_spv_local_selects(const uint32_t *w, size_t nw, size_t *out_nw);
+// A compute reduction whose lanes return between workgroup barriers, made to reach every barrier with the retired lanes' work skipped. NULL: not of that form
+uint32_t *vka_spv_reduction_barriers(const uint32_t *w, size_t nw, size_t *out_nw);

@@ -2,7 +2,7 @@
 
 The three compute shaders here (`gsr2_convert.comp`, `gsr2_activate.comp`, `gsr2_upscale.comp`) and their SPIR-V (`vka_gsr2_spv.h`) are Qualcomm's
 [Snapdragon Game Super Resolution 2](https://github.com/SnapdragonStudios/snapdragon-gsr), the 3-pass compute version (`sgsr/v2/include/glsl_3_pass_cs`, commit `d926f074`),
-adapted for NVN2's DLSS stand-in by [Banana Native](https://github.com/moceure/BananaNative) (commits `86d75790` and `849d2fb3`, tag `eden/v0.3.45`; each shader's
+adapted for NVN2's DLSS stand-in by [Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative) (commits `86d75790` and `849d2fb3`, tag `eden/v0.3.45`; each shader's
 header lists its changes) and taken here unchanged from Banana Native.
 
 Copyright (c) 2023-2024, Qualcomm Innovation Center, Inc. All rights reserved. SPDX-License-Identifier: BSD-3-Clause. The license's full text, its conditions and

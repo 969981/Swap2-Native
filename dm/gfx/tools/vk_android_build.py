@@ -666,6 +666,7 @@ def finish(key, w, job, c1):
     if stage == 'cs':   # its subgroup shuffles through workgroup memory, for drivers without an arbitrary-index shuffle instruction (vk_android_spv.py shuffle_lds)
         x = spv.Module(m.data())
         if spv.shuffle_lds(x, VK['SHARED_MAX']): mods.append((VK['MOD_SHUFFLE_LDS'], x.data()))
+    if stage in ('cs', 'ts', 'ms'): mods = [(v, spv.plain_workgroup_arrays(d)) for v, d in mods]   # no memory layout on workgroup memory (vk_android_spv.py)
     for variant, data in mods:
         err = validate(data, w, f'{key}_{variant}')
         if err: return 'spirv-val failed', err, None

@@ -165,6 +165,47 @@ static void am_describe(uint64_t va, char *out, size_t n) {
     uint64_t now_ns(void);
     pthread_mutex_lock(&g_am_mu); vkam_describe(g_am, va, now_ns(), am_name, out, n); pthread_mutex_unlock(&g_am_mu);
 }
+// Arm's own Mali driver prints its GPU faults to the standard output and goes on, often without VK_ERROR_DEVICE_LOST (vka_mali_fault.h). Where that output is the log
+// file (the app: nxlaunch.c log_open), a thread reads the log's new bytes ten times a second through a descriptor of its own and names what holds the address of each
+// fault or held it, as the KGSL report does: the placed segments and the driver's ranges. The writers are left alone; it looks up to 0.1 s after the fault, and an
+// object freed in between is named with its age. Each address is reported at its 1st, 10th, 100th ... fault. Off with DM_VK_ADDR_REPORT=0;
+// =2 reads the log on any driver (to try the path: a line in the driver's form appended to the log is named like a fault)
+#include "vka_mali_fault.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static vkmf_table g_mf;   // (the thread's alone)
+static void mali_fault(uint64_t addr, uint32_t status, void *u) {
+    (void)u; uint32_t c = vkmf_count(&g_mf, addr, status); char k[160], d[320], a[1024];
+    if (g_mf.other == 1) VRED_ONCE("GPU fault (Mali): more than %d addresses: the others are not named", VKMF_ADDRS);
+    if (!c) return;
+    vkmf_status(status, k, sizeof k);
+    if (!vkmf_is_memory(status)) { VRED("GPU fault (Mali): %s, sideband %#llx, %u time%s (%u faults in all)", k, (unsigned long long)addr, c, c == 1 ? "" : "s", g_mf.all); return; }
+    void vka_mem_describe_gpu(uint64_t, char *, size_t); vka_mem_describe_gpu(addr, d, sizeof d);
+    VRED("GPU page fault (Mali): address %#llx, %s, %u time%s (%u faults in all): %s", (unsigned long long)addr, k, c, c == 1 ? "" : "s", g_mf.all, d);
+    am_describe(addr, a, sizeof a);
+    if (*a) VRED("GPU page fault (Mali): address %#llx, the driver's ranges: %s", (unsigned long long)addr, a);
+}
+static void *mali_fault_main(void *arg) {
+    int fd = (int)(intptr_t)arg; pthread_setname_np(pthread_self(), "vk-malifault"); vka_host_fp("vk-malifault");
+    static vkmf_scan sc; static char b[16384]; off_t at = lseek(fd, 0, SEEK_END); if (at < 0) at = 0;
+    for (;;) {
+        ssize_t n = pread(fd, b, sizeof b, at);
+        if (n > 0) { at += n; vkmf_feed(&sc, b, (size_t)n, mali_fault, NULL); continue; }
+        if (n < 0 && errno != EINTR) { VLOG("GPU faults (Mali): the log cannot be read (%s): not named any more", strerror(errno)); close(fd); return NULL; }
+        struct stat st; if (!fstat(fd, &st) && st.st_size < at) at = st.st_size;   // (truncated)
+        nanosleep(&(struct timespec){0, 100000000}, NULL);
+    }
+}
+static void mali_fault_start(void) {   // after the device is made
+    int on = VKA_ENV("DM_VK_ADDR_REPORT", 1); if (!on || (V.driver_id != VK_DRIVER_ID_ARM_PROPRIETARY && on != 2)) return;
+    struct stat st; int fd = -1; pthread_t th;
+    if (fstat(1, &st) || !S_ISREG(st.st_mode)) { VLOG("GPU faults (Mali): the standard output is not a file: the driver's faults are not named"); return; }
+    if ((fd = open("/proc/self/fd/1", O_RDONLY | O_CLOEXEC)) < 0) { VLOG("GPU faults (Mali): the log cannot be opened for reading (%s): the driver's faults are not named", strerror(errno)); return; }
+    if (pthread_create(&th, NULL, mali_fault_main, (void *)(intptr_t)fd)) { close(fd); VLOG("GPU faults (Mali): the reading thread did not start"); return; }
+    pthread_detach(th); VLOG("GPU faults (Mali): the driver's GROUP_ERROR lines are read from the log and their addresses named (DM_VK_ADDR_REPORT=0 off)");
+}
 // DM_VK_DESC_LOCK: descriptor writes one thread at a time on Qualcomm's own driver before 512.800 (Peanuts Native 6ea3acb0, MIT; docs/reference/rendering.md "Two
 // threads writing descriptors at once on Qualcomm's driver before 512.800"). The encoder thread (vka_enc.c) makes the replay's vkCmdPushDescriptorSetKHR calls while
 // the replay thread goes on with its own vkUpdateDescriptorSets (the texture pool's set, layouts past maxPushDescriptors, the presenter's). Vulkan allows that: the
@@ -613,6 +654,7 @@ static int init_once(void) {
     V.guest_type = vka_mem_type(~0u, HV | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
     if (V.guest_type == UINT32_MAX) V.guest_type = vka_mem_type(~0u, HV | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
     if (V.guest_type == UINT32_MAX) V.guest_type = vka_mem_type(~0u, HV, 0);
+    mali_fault_start();
     V.upload_type = V.guest_type;
     V.local_type = vka_mem_type(~0u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
 

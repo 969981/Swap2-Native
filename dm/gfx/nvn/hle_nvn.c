@@ -2282,6 +2282,7 @@ __attribute__((weak)) void dm_fps_lock_tick(void) {}   // hle_fpslock.c: engine 
 static int g_engine_stub = 1;   // the weak dm_fps_lock_engine's answer, for graphics unit tests (t_nvn sets it)
 __attribute__((weak)) int dm_fps_lock_engine(void) { return g_engine_stub; }   // hle_fpslock.c: the host writes fps_target into an engine limiter of this main
 __attribute__((weak)) void dm_ue_cvar_tick(void) {}   // hle_uecvar.c: Unreal's texture streaming pool (profile ue_texture_pool)
+__attribute__((weak)) void dm_ue_set_tick(void) {}    // hle_uecvar.c: the Unreal variables the profile's ue_set rows hold
 __attribute__((weak)) int dm_movie_playing(void) { return 0; }   // hle_movie.c: a movie's pictures are being handed out; graphics unit tests have no movie decoder
 __attribute__((weak)) int dm_movie_hz(void) { return 0; }   // hle_movie.c: the picture rate of the movie playing, 0 when none; graphics unit tests have no movie decoder
 __attribute__((weak)) void dm_movie_present(uint64_t presents, int target) { (void)presents; (void)target; }   // hle_movie.c: a lower target is lifted by a movie only when it starves it
@@ -2556,7 +2557,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     (void)q; win_t *o = (win_t *)w; o->presents++;
     if (o->presents == 1 || o->presents == 60 || o->presents == 300) pc_log(o->presents);
     shp_report(o->presents);   // (DM_MEM_FILEBACK; the per-pool lines stop at 8, then every 64th)
-    dm_fps_lock_tick(); dm_ue_cvar_tick();
+    dm_fps_lock_tick(); dm_ue_cvar_tick(); dm_ue_set_tick();
     static uint64_t g_movie_presents; ++g_movie_presents;
     if (dm_fps_state) { uint32_t tb = __atomic_load_n((uint32_t *)dm_fps_state, __ATOMIC_RELAXED); float tf; memcpy(&tf, &tb, sizeof tf); dm_movie_present(g_movie_presents, tf > 0 ? (int)(tf + 0.5f) : 0); }   // (the configured target: hle_movie.c dm_movie_present)
     int movie = dm_movie_hz();
