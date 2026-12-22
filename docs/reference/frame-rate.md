@@ -592,3 +592,10 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Cause:** the size of the 3D scene is not the window's: Unreal scales it by a screen percentage, which its dynamic resolution moves between two bounds. Any of the three can be set again by the game, and a lower bound held alone can raise the resolution instead.
 - **Fix:** `ue_set` rows ([the profile's keys](../../dm/games/README.md)) hold `r.ScreenPercentage`, `r.DynamicRes.MinScreenPercentage` and `r.DynamicRes.MaxScreenPercentage` at one value, all of a size under one switch, `DM_UE_RES_1280X720` and so on; the launcher lists the sizes in Game resolution. The rewriter finds the variables by name (`dm/tools/ue_cvar.py`), and the host applies a switch only when the pack names all of its variables: a pack prepared before needs Prepare again. Measure the scene's viewport at a known percentage before adding rows.
 - **Found on:** [Yoshi and the Mysterious Book](../../dm/games/0400245021D2C000/README.md#game-resolution), upstream (Banana Native 942f8c97, 925afe38). Ported 2026-12-22.
+
+### Texture eviction scans the whole serial map (Android)
+
+- **Symptom:** evicting or finalizing a batch of textures holds the texture lock (`g_tmu`) for a time that grows with the map's size, once per texture, while the replay thread waits for it.
+- **Cause:** `vksm_del_im` and `redirty_ids` looked at every entry, even for the usual image with one entry, its own serial. A count of one alone does not say which entry that is: after the original's Finalize, the one left can be a copy's alias.
+- **Fix:** `vksm_single` (`vka_smap.h`) takes the entry directly when the image's own serial still names it, and the scan stays for aliases. `t_android_smap` case 5 covers both. Ported from [Banana Native c3c6da31](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/commit/c3c6da31) (peanuts-native #3645).
+- **Found on:** synthetic registrations in `t_android_smap`; not measured in a game here.

@@ -305,3 +305,17 @@ A decoder hands out as many outputs as it has slots, and while every slot is tak
 - **Validation:** a synthetic 24-frame 640x360 AV1 clip on the POCO, with `DM_AV1_MC_FAIL=8`, produces the same ordered luma hashes and timestamps as software-only decoding, including EOS/reset/free. The standalone test must start Binder callbacks; its first run without a thread pool stalled in hardware teardown. This setup failure is not an APK pass. See [0.1.5 build report](../BUILD-0.1.5-beta-BANANANATIVE-2026-11-10.md).
 - **Limits:** recovery packet storage is capped; a stream beyond the cap resumes at its next key frame. dav1d's C path can be slower than hardware for high-resolution movies. No general FPS improvement is claimed.
 - **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
+
+### Movie startup exhausts a small guest stack
+
+- **Symptom:** a movie thread can fail inside the decoder's Start before a frame is decoded.
+- **Cause:** decoding goes to a worker thread, but setup and logging still run on the caller's guest stack, which can be as small as 4 KiB.
+- **Fix:** every external movie hook in `hle_movie.c` is an `HLE_FORCE_BIG` and runs on the host stack. Direct internal calls and the test doubles are unchanged. Ported from [Banana Native 0ef84fb7](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/commit/0ef84fb7), itself from a peanuts-native pull request.
+- **Found on:** The Binding of Isaac's ending movies (upstream). None of the games here is known to hit it.
+
+### AAC movie sound with implicit SBR plays at half speed (Android)
+
+- **Symptom:** a movie's AAC sound runs late and drifts further behind the picture; the log has `[RED] movie: the AAC decoder outputs 48000 Hz for a 24000 Hz track (SBR)` or the same with other rates.
+- **Cause:** with implicit SBR (HE-AAC whose AudioSpecificConfig says AAC-LC, object type 2, the SBR data only in the packets), AMediaCodec gives 2048 samples a packet at twice the core's rate. The output size and `md_aac`'s limit allowed 1024, so half of each packet stayed in `maac`'s FIFO, which only grew.
+- **Fix:** `md_aac_samples` (`hle_movie.c`) answers 2048 when the configuration names SBR or the track's sample rate is twice the core's (`aac_asc.h`, tested by `t_aac_asc`), for both `GetOutputBufferSize` and the decode limit. The Mac keeps the object-type rule, since AudioToolbox is not told about implicit SBR. Open: a track at the core's own rate whose packets still carry SBR data, where AMediaCodec may decode the SBR anyway. Ported from [Banana Native eb08d240](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/commit/eb08d240), where it was found with FFmpeg on Linux.
+- **Found on:** not yet on a game here.

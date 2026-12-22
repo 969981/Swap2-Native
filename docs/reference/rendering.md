@@ -2022,3 +2022,17 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Check:** `t_android_meshpred` (WSL).
 - **Open:** not run on the phone yet: a cold and a warm start on Turnip and 891.x (the plan's counts, the hold's length, the frame path's lines in Kokiri Forest and Hyrule Field), the driver's memory with 128 more compute pipelines, and Mali / PanVK (off by default until measured).
 - **Found on:** [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game): 62 logs with such frame-path builds (48 with the prewarm off); one with the boot hold on (3,532 keys) still made f85bb2e8d78b864c in 1,803 ms and 9ecd96cec34c7315 in 1,467 ms on the frame path; a warm run made ten for 39.8 s (4c7d6be5a7717c8d alone 11.1 s). Its library has 520 such programs (500 mesh, 20 task).
+
+### Two colour slots naming the same view lose the draw on a tiler (Android)
+
+- **Symptom:** a pass whose render targets bind the same texture view in two colour slots comes out unwritten or stale on Adreno, though only one slot is drawn into.
+- **Cause:** a tiled GPU stores every attachment at the end of the pass. When the copy that no draw wrote is stored after the written one, it overwrites the picture.
+- **Fix:** `rp_begin` (`vka_draw.c`) groups slots that name one view. With at most one writer among them (the draw's pixel shader outputs, channel mask and stored components), that slot keeps the view, the others are left empty, and their pending clears move to it in order. A later draw of the pass that writes an empty slot ends the pass, which begins again with that draw as the writer. Several writers keep their own attachments. `vka_rp_color_owner` (`vka_color_alias.h`) is tested over every view and writer mask by `t_android_color_alias`. Ported from [Banana Native 3cda7e23](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/commit/3cda7e23) (peanuts-native #3646).
+- **Found on:** Breath of the Wild's shrine passes (upstream). Not seen on a game here yet.
+
+### Buffer texture images remade every draw (Android)
+
+- **Symptom:** an Unreal Engine game drops to a few frames per second in a busy area while the GPU is not the limit; the replay thread spends most of each draw making images and memory.
+- **Cause:** `vka_tbuf.c` copies each buffer texture that a shader reads as an image into an image of its own, and kept at most 256, found by a walk over all of them. Unreal's vertex shaders read each mesh's data this way, and a frame that reads more than 256 dropped one image and made another on nearly every draw, sometimes the image an earlier draw of the same frame was bound to.
+- **Fix:** `vka_tbuf_index.h` keeps up to 4,096 images, found through a hash on address, element count, format and shape, packed so that GPU writes still mark the ones over their memory. From 256 images on, the ones not read for 300 frames go before a new one is made; past the limit (`DM_VK_TBUF_IMAGES`, live) the least recently read go. `t_android_tbuf_index` checks the lookup, the packing after drops, the idle and least-recent drops and the write marks. Found by Drik0 in [Asterwake PR #94](https://github.com/Link-248/asterwake/pull/94) (Orbitals' first area, 1-3 fps to about 17 on Cherry Native, which has the same file); written independently here.
+- **Found on:** not yet measured on a game here; Orbitals has no local run.

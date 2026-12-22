@@ -7,6 +7,8 @@
 #include <signal.h>
 #include <sys/wait.h>
 void dm_thread_native_wait(int entering) { (void)entering; } // queue-only test, without the guest scheduler
+// The HLE_FORCE_BIG entries jump to the big stack switch (hle_bigstack.c); the test calls the implementations directly, so it only has to link (as t_pctl.c)
+__asm__(".text\n.p2align 2\n.globl _dm_bigstack_enter\n_dm_bigstack_enter:\n    br x16\n");
 uint64_t now_ns(void) { return 0; }
 void dm_audio_suspend(int on) { (void)on; }   // stubs for the bg item of DM_OE_SCRIPT (hle_audio.c / hle_os.c / hle_nvn.c)
 void guest_clock_freeze_for(int reason, int on) { (void)reason; (void)on; }
@@ -167,5 +169,19 @@ int main(void) {
     }
     reset(); h_oe_EnableCrashReport(); h_oe_DisableCrashReport();
     CHECK(empty() && h_oe_GetFocus() == 1, "crash-report service switches require no SDK proxy or notifications");
+    // Exit request handling sections (Stop: nxhost_request_exit; Banana Native 039d721d)
+    reset();
+    h_oe_LeaveExit();
+    CHECK(!dm_oe_request_exit() && empty(), "Stop outside an exit handling section is immediate");
+    h_oe_EnterExit(); h_oe_EnterExit();
+    for (int i = 0; i < MQ; i++) mq_push(95);   // (startup logo: a per-occurrence message, not merged)
+    CHECK(dm_oe_request_exit() && dm_oe_request_exit(), "a nested exit handling section holds Stop");
+    CHECK(ev_sig, "the notification event fires for Exit");
+    CHECK(pop_is(4) && g_mqn == MQ, "Exit gets through a full queue without losing notifications");
+    CHECK(dm_oe_request_exit() && pop_is(95), "a repeated Stop sends Exit once");
+    h_oe_LeaveExit();
+    CHECK(!dm_oe_wait_exit(1), "the inner Leave does not end the wait, and a hung game times out");
+    h_oe_LeaveExit();
+    CHECK(dm_oe_wait_exit(1) && !dm_oe_request_exit(), "the outer Leave is seen, even before the wait");
     printf("== oe %d checks, %d failed ==\n", checks, fails); return fails != 0;
 }

@@ -64,6 +64,7 @@ int android_text_input(const char *title, const char *sub, const char *guide, co
 NXHOST_API void nxhost_lifecycle(int event);
 // Whether the game is paused (4 until 5), whatever the screen: a game screen created again while the game runs (the activity recreated) shows the pause it finds
 NXHOST_API int nxhost_paused(void);
+NXHOST_API int nxhost_request_exit(int timeout_ms);   // Stop: Exit for a game in an exit handling section, waited up to timeout_ms (0 none, 1 left, 2 timed out)
 NXHOST_API void nxhost_audio_interrupt(bool on);
 // The audio device changed (AudioDeviceCallback: headphones in or out); the streams are opened again on the new route. The host also notices a disconnected stream by itself
 NXHOST_API void nxhost_audio_route_changed(void);
