@@ -277,8 +277,8 @@ static pthread_mutex_t g_lc_mu = PTHREAD_MUTEX_INITIALIZER;
 // The app is suspended while it is in the background (onStop) or paused (the user's Pause, or the screen coming back with pause-on-return on: events 4 / 5): the guest clock
 // frozen, the graphics drained and gated, the guest threads stopped (dm_guest_suspend), audio suspended, and the game told Background (focus 3, after OutOfFocus 2 as the
 // system does). Coming out of it (neither left) the game is OutOfFocus (2), and InFocus (1) only once the activity is resumed as well
-static int g_bg, g_intr, g_pause, g_susp, g_resumed;
-static void audio_apply(void) { dm_audio_suspend(g_susp || g_intr); }
+static int g_bg, g_intr, g_pause, g_susp, g_resumed, g_exiting;   // g_exiting: Stop is waiting for the game to handle Exit (nxhost_request_exit)
+static void audio_apply(void) { dm_audio_suspend(g_susp || g_intr || g_exiting); }
 // CPU time of every thread of the process since the last call, from /proc/self/task/<tid>/stat (utime + stime): the busiest named, for the pause / resume lines
 #define CPU_TIDS 512
 static struct { int tid; uint64_t ticks; } g_cpu[CPU_TIDS]; static int g_ncpu; static uint64_t g_cpu_at;
@@ -322,7 +322,8 @@ static void *lifecycle_main(void *arg) {
     pthread_mutex_lock(&g_lc_mu);
     for (;;) {
         int want;
-        while ((want = g_bg || g_pause) == g_susp) pthread_cond_wait(&g_lc_cv, &g_lc_mu);
+        while ((want = (g_bg || g_pause) && !g_exiting) == g_susp)   // (a game handling Exit runs, even behind the screen or paused)
+            pthread_cond_wait(&g_lc_cv, &g_lc_mu);
         const char *why = g_lc_why ? g_lc_why : want ? "paused" : "continued";
         if (want) {
             g_susp = 1; audio_apply();
@@ -376,6 +377,16 @@ void nxhost_lifecycle(int ev) {
     default: LOG("[RED] nxhost_lifecycle: unknown event %d", ev);
     }
     pthread_mutex_unlock(&g_lc_mu);
+}
+// Stop: a game holding an exit request handling section is sent Exit (message 4) and given up to timeout_ms to save and leave it. Called off the UI thread
+// (ExitRequest.java); the game runs meanwhile, paused or not, with its input let go and its sound off until the process ends. 0: no section, 1: left, 2: timed out
+int nxhost_request_exit(int timeout_ms) {
+    if (!dm_oe_request_exit()) return 0;
+    pthread_mutex_lock(&g_lc_mu);
+    g_exiting = 1; input_release(); suspend_apply("exit request"); audio_apply();
+    pthread_mutex_unlock(&g_lc_mu);
+    LOG("oe: Stop sent Exit (message 4); waiting for the game's exit request handling section");
+    return dm_oe_wait_exit(timeout_ms) ? 1 : 2;
 }
 int nxhost_paused(void) {
     pthread_mutex_lock(&g_lc_mu); int p = g_pause; pthread_mutex_unlock(&g_lc_mu);

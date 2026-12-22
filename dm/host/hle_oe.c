@@ -2,6 +2,7 @@
 // oe::Initialize is in hle_sdkinit.c, not here.
 // Environment switches: DM_OPMODE=0 handheld / 1 console (default: the profile's op_mode, console unless set; console corresponds to the console-mode render profile); DM_LANG=language code (default: the first supported language in control.nacp, else en-US; the iOS app sets it from the IPA's DMLanguage, main.m, the Android app from Game language);
 // DM_CONTROL_NACP=path of the title's control.nacp (default: control.nacp beside DM_ROMFS).
+#include <time.h>
 #include "hle.h"
 #include <fcntl.h>
 #include <unistd.h>
@@ -16,7 +17,7 @@ int dm_opmode(void) {
 }
 // ---------- System notification queue (AppletMessage): front end state changes → fetched by the game every frame with TryPopNotificationMessage ----------
 // Message numbers the host sends: 15 focus change, 30 operation mode change, 31 performance mode change
-enum { MSG_FOCUS = 15, MSG_OPMODE = 30, MSG_PERFMODE = 31 };
+enum { MSG_EXIT = 4, MSG_FOCUS = 15, MSG_OPMODE = 30, MSG_PERFMODE = 31 };
 #define MQ 32
 static pthread_mutex_t g_mq_lock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_mq_cond = PTHREAD_COND_INITIALIZER;   // cond: wakes the blocking PopNotificationMessage
 static uint32_t g_mq[MQ]; static int g_mqh, g_mqn;
@@ -29,11 +30,46 @@ static _Atomic int g_ntf_opmode, g_ntf_perfmode;          // only pushed after t
 // (lock order g_mq_lock → G → g_se_lock; nothing takes g_mq_lock while holding G)
 static uint8_t g_mq_ev[0x80] __attribute__((aligned(16)));
 static _Atomic int g_mq_ev_on;
+// Exit (message 4) for a game that saves its progress on it: Stop asks (dm_oe_request_exit) only while the game holds an exit request handling section, and then waits
+// (dm_oe_wait_exit) until the outermost section is left. The message has a slot of its own, so a full queue can neither drop it nor abort the stop; the sections' depth,
+// the delivery and the latch are under g_mq_lock (Banana Native 039d721d, from peanuts-native #3668 and nxnative d36f4a17)
+static unsigned g_exit_depth;
+static int g_exit_asked, g_exit_pending, g_exit_left;
+static pthread_cond_t g_exit_cond = PTHREAD_COND_INITIALIZER;
 static void mq_ev_sync(void) {
     if (!atomic_load(&g_mq_ev_on)) return;
     pthread_mutex_lock(&g_mq_lock);
-    if (g_mqn) hle_signal_system_event(g_mq_ev); else hle_clear_system_event(g_mq_ev);
+    if (g_exit_pending || g_mqn) hle_signal_system_event(g_mq_ev); else hle_clear_system_event(g_mq_ev);
     pthread_mutex_unlock(&g_mq_lock);
+}
+HLE_FORCE("_ZN2nn2oe31EnterExitRequestHandlingSectionEv", "exit request handling section: Stop waits for the game to leave it (dm_oe_wait_exit)", void, h_oe_EnterExit, void) {
+    pthread_mutex_lock(&g_mq_lock);
+    g_exit_depth++;
+    pthread_mutex_unlock(&g_mq_lock);
+}
+HLE_FORCE("_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", "exit request handling section left: a Stop that asked goes on once the outermost one is", void, h_oe_LeaveExit, void) {
+    pthread_mutex_lock(&g_mq_lock);
+    if (g_exit_depth && !--g_exit_depth && g_exit_asked) { g_exit_left = 1; pthread_cond_broadcast(&g_exit_cond); }
+    pthread_mutex_unlock(&g_mq_lock);
+}
+int dm_oe_request_exit(void) {   // 1: the game holds a section and is sent message 4 (once); 0: nothing to wait for
+    pthread_mutex_lock(&g_mq_lock);
+    int wait = g_exit_depth && !g_exit_left;
+    if (wait && !g_exit_asked) { g_exit_pending = g_exit_asked = 1; pthread_cond_broadcast(&g_mq_cond); }
+    pthread_mutex_unlock(&g_mq_lock);
+    if (wait) mq_ev_sync();
+    return wait;
+}
+int dm_oe_wait_exit(int timeout_ms) {   // 1 once the outermost section has been left, 0 at the timeout
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += timeout_ms / 1000; until.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) { until.tv_nsec -= 1000000000L; until.tv_sec++; }
+    pthread_mutex_lock(&g_mq_lock);
+    while (!g_exit_left && !pthread_cond_timedwait(&g_exit_cond, &g_mq_lock, &until)) {}
+    int left = g_exit_left;
+    pthread_mutex_unlock(&g_mq_lock);
+    return left;
 }
 static void mq_push_(uint32_t m);
 static void mq_push(uint32_t m) { mq_push_(m); mq_ev_sync(); }
@@ -254,8 +290,9 @@ HLE_FORCE_BIG("_ZN2nn2oe20SetFocusHandlingModeENS0_17FocusHandlingModeE", "focus
 HLE_FORCE_BIG("_ZN2nn2oe25TryPopNotificationMessageEPj", "system notification queue; front end state changes are queued", unsigned, h_oe_TryPopMsg, uint32_t *msg) {
     pthread_once(&g_oe_once, oe_script_start);
     pthread_mutex_lock(&g_mq_lock);
-    int ok = g_mqn > 0;
-    if (ok) { *msg = g_mq[g_mqh]; g_mqh = (g_mqh + 1) % MQ; g_mqn--; }
+    int ok = g_exit_pending || g_mqn > 0;
+    if (g_exit_pending) { *msg = MSG_EXIT; g_exit_pending = 0; }   // (Exit first: the game is being stopped)
+    else if (ok) { *msg = g_mq[g_mqh]; g_mqh = (g_mqh + 1) % MQ; g_mqn--; }
     pthread_mutex_unlock(&g_mq_lock);
     if (ok) LOG("oe notification popped by the game: %u", *msg);   // state changes are rare, printing each one does not flood the log
     mq_ev_sync();   // signalled again while notifications remain, cleared when the queue is empty (also a signal left behind by a pop that found it empty)
@@ -268,7 +305,7 @@ HLE_FORCE_BIG("_ZN2nn2oe22PopNotificationMessageEv", "system notification queue 
     uint32_t m = 0;
     for (;;) {
         pthread_mutex_lock(&g_mq_lock);
-        while (!g_mqn) {
+        while (!g_exit_pending && !g_mqn) {
             dm_thread_native_wait(1);
             pthread_cond_wait(&g_mq_cond, &g_mq_lock);
             dm_thread_native_wait(0);

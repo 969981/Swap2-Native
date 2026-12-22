@@ -689,10 +689,12 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private void end() {
         ExitWatch.stopped();
-        backToFrontend();
-        finish();
-        // On its own handler: onDestroy clears ui's callbacks
-        new Handler(Looper.getMainLooper()).postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 300);
+        ExitRequest.then(() -> {   // a game in an exit request handling section saves first, with its screen still attached
+            backToFrontend();
+            finish();
+            // On its own handler: onDestroy clears ui's callbacks
+            new Handler(Looper.getMainLooper()).postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 300);
+        });
     }
 
     /** A game a frontend started (FrontendLaunch): the app's task goes behind the frontend, so its stop shows the frontend, not Home */

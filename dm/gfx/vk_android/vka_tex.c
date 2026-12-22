@@ -1883,8 +1883,10 @@ static unsigned slots_let_go(vka_img *im) {
 // are written again at this submission (vka_tex_prepare); then everything is uploaded
 static uint64_t g_rebase;
 static unsigned redirty_ids(vka_img *im) {   // the texture IDs registered with im's texture, written again at this submission (caller holds g_tmu)
+    if (!im->smap_n) return 0;   // (no serial names it: no ID can)
+    smap_ent *only = vksm_single(&g_smap, im);   // (its one entry is its own serial: only IDs of that serial, without a map lookup each)
     unsigned nid = 0;
-    for (int id = 1; id < g_ntreg; id++) { if (!g_treg[id].t.serial) continue; smap_ent *e = map_get(g_treg[id].t.serial); if (e && e->im == im) { dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, 1 << 20, id); nid++; } }
+    for (int id = 1; id < g_ntreg; id++) { if (!g_treg[id].t.serial || (only && g_treg[id].t.serial != only->serial)) continue; smap_ent *e = only ? only : map_get(g_treg[id].t.serial); if (e && e->im == im) { dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, 1 << 20, id); nid++; } }
     return nid;
 }
 static int img_rebase(vka_img *im, uint32_t base, VkCommandBuffer cb) {

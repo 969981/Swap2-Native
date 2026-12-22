@@ -552,7 +552,7 @@ final class SidePanel extends FrameLayout {
         AlertDialog d = new AlertDialog.Builder(ui).setTitle(R.string.s2g_panel_stop_title).setMessage(R.string.s2g_panel_stop_message)
                 // The run's exit record says the player stopped it before the process ends (as GameActivity.end does): without it the launcher found a "running"
                 // run killed by a signal and showed "The game stopped unexpectedly"
-                .setPositiveButton(R.string.s2g_panel_stop_yes, (x, w) -> { Native.note("stopped by the user"); ExitWatch.stopped(); if (act instanceof GameActivity) ((GameActivity) act).backToFrontend(); android.os.Process.killProcess(android.os.Process.myPid()); })
+                .setPositiveButton(R.string.s2g_panel_stop_yes, (x, w) -> { Native.note("stopped by the user"); ExitWatch.stopped(); ExitRequest.then(() -> { if (act instanceof GameActivity) ((GameActivity) act).backToFrontend(); android.os.Process.killProcess(android.os.Process.myPid()); }); })
                 .setNegativeButton(R.string.s2g_panel_keep_running, null).create();
         d.setOnShowListener(x -> {
             Button b = d.getButton(AlertDialog.BUTTON_POSITIVE);

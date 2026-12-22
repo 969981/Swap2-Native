@@ -27,6 +27,7 @@ int nxhost_main(int argc, char **argv);
 #include "input_android.h"
 #include "vk_android.h"
 #pragma weak nxhost_set_window
+#pragma weak nxhost_request_exit
 #pragma weak nxhost_vk_selftest
 #pragma weak nxhost_input_device_added
 #pragma weak nxhost_input_device_removed
@@ -327,6 +328,10 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_touchControlsState(JNIEn
     if (stick && (*env)->GetArrayLength(env, stick) >= 4) (*env)->SetFloatArrayRegion(env, stick, 0, 4, s);
 }
 JNIEXPORT jboolean JNICALL Java_dev_nxnative_android_Native_motionStart(JNIEnv *env, jclass cls) { (void)env; (void)cls; return nxhost_motion_start ? nxhost_motion_start() : JNI_FALSE; }
+JNIEXPORT jint JNICALL Java_dev_nxnative_android_Native_requestExit(JNIEnv *env, jclass cls, jint ms) {   // ExitRequest.java: -1 without a host
+    (void)env; (void)cls;
+    return nxhost_request_exit ? nxhost_request_exit(ms) : -1;
+}
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_motionStop(JNIEnv *env, jclass cls) { (void)env; (void)cls; if (nxhost_motion_stop) nxhost_motion_stop(); }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_motionRotation(JNIEnv *env, jclass cls, jint r) { (void)env; (void)cls; if (nxhost_motion_rotation) nxhost_motion_rotation(r); }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_lifecycle(JNIEnv *env, jclass cls, jint ev) { (void)env; (void)cls; if (nxhost_lifecycle) nxhost_lifecycle(ev); }

@@ -12,6 +12,7 @@
 // DM_VK_TBUF_IMG=0 (live): no copies, such bindings read as unbound, as before
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_tbuf_index.h"
 #include "../nvn/nvn_mtl.h"
 #include <pthread.h>
 #include <stdatomic.h>
@@ -19,7 +20,7 @@
 #include <string.h>
 
 uint64_t vka_frame(void);
-enum { ROW = 16384, NIMG = 256 };
+enum { ROW = 16384 };
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 typedef struct { uint64_t addr, bytes; uint32_t elems, texel; VkFormat f; } tb_t;
@@ -39,11 +40,14 @@ static int shape(uint8_t dim, int *is2d) {
 int vka_tbuf_img_on(void) { return VKA_ENV("DM_VK_TBUF_IMG", 1) != 0; }
 
 typedef struct { uint64_t addr, bytes, last, copied_frame; uint32_t elems, w, h; VkFormat f; int is2d, laid, dirty, copied; VkImage img; vka_imem m; VkImageView v; } timg;
-static timg g_i[NIMG]; static _Atomic int g_ni;
+// The images, packed in the index's order (vka_tbuf_index.h: found by a hash, up to 4,096, the idle ones going first); g_ni mirrors the count for vka_tbuf_wrote's
+// lock-free early out
+static timg g_i[TBI_MAX]; static tbi_t g_x; static _Atomic int g_ni;
+static void wrote_hit(void *ctx, int i) { (void)ctx; g_i[i].dirty = 1; }
 void vka_tbuf_wrote(uint64_t addr, uint64_t n) {
     if (!atomic_load_explicit(&g_ni, memory_order_relaxed)) return;
     pthread_mutex_lock(&g_mu);
-    for (int i = 0; i < g_ni; i++) if (addr < g_i[i].addr + g_i[i].bytes && g_i[i].addr < addr + n) g_i[i].dirty = 1;
+    tbi_overlap(&g_x, addr, n, wrote_hit, NULL);
     pthread_mutex_unlock(&g_mu);
 }
 static void destroy_img(void *a) {
@@ -54,10 +58,15 @@ static void destroy_img(void *a) {
     free(x);
 }
 static void retire_img(const timg *x) { timg *c = malloc(sizeof *c); if (!c) return; *c = *x; vka_after(vka_fence_last(), destroy_img, c); }
+static tbi_key key_of(const tb_t *t, int is2d) { tbi_key k = {t->addr, t->elems, (int32_t)t->f, is2d}; return k; }
 static timg *img_find(const tb_t *t, int is2d) {   // (g_mu held)
-    for (int i = 0; i < g_ni; i++) if (g_i[i].addr == t->addr && g_i[i].elems == t->elems && g_i[i].f == t->f && g_i[i].is2d == is2d) return &g_i[i];
-    return NULL;
+    tbi_key k = key_of(t, is2d); int i = tbi_find(&g_x, &k);
+    return i < 0 ? NULL : &g_i[i];
 }
+static void img_retire(void *ctx, int i) { (void)ctx; retire_img(&g_i[i]); }   // (once the GPU is past the work recorded so far)
+static void img_move(void *ctx, int to, int from) { (void)ctx; g_i[to] = g_i[from]; }
+// DM_VK_TBUF_IMAGES (live, default 4096, 1 to 4096): the most images of buffer textures kept
+static int img_max(void) { return (int)VKA_ENV("DM_VK_TBUF_IMAGES", TBI_MAX); }
 static timg *img_make(int id, const tb_t *t, int is2d) {   // (g_mu held)
     uint32_t w, h;
     if (is2d) {
@@ -67,6 +76,7 @@ static timg *img_make(int id, const tb_t *t, int is2d) {   // (g_mu held)
         w = t->elems; h = 1;
         if (w > V.props.limits.maxImageDimension1D) { w = V.props.limits.maxImageDimension1D; VRED_ONCE("buffer texture of %u elements read as a 1D image: only its first %u (the device's 1D images)", t->elems, w); }
     }
+    if (tbi_room(&g_x, vka_frame(), img_max(), img_retire, img_move, NULL)) atomic_store(&g_ni, g_x.n);   // (before the new image takes memory)
     VkImageType it = is2d ? VK_IMAGE_TYPE_2D : VK_IMAGE_TYPE_1D;
     VkImageUsageFlags u = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     VkImageFormatProperties ip;
@@ -93,10 +103,12 @@ static timg *img_make(int id, const tb_t *t, int is2d) {   // (g_mu held)
         timg *c = malloc(sizeof *c); if (c) { *c = x; destroy_img(c); }   // (nothing recorded uses it yet)
         return NULL;
     }
-    int slot;
-    if (g_ni < NIMG) slot = atomic_fetch_add(&g_ni, 1);
-    else { slot = 0; for (int i = 1; i < NIMG; i++) if (g_i[i].last < g_i[slot].last) slot = i; retire_img(&g_i[slot]); }   // the least recently used goes once the GPU is past it
-    g_i[slot] = x;
+    tbi_key k = key_of(t, is2d);
+    int slot = tbi_add(&g_x, &k, t->bytes, vka_frame());
+    if (slot < 0) { timg *c = malloc(sizeof *c); if (c) { *c = x; destroy_img(c); } return NULL; }   // (tbi_room left room: not reached)
+    x.last = vka_frame(); g_i[slot] = x; atomic_store(&g_ni, g_x.n);
+    static int high = 128;   // the most images held, logged at each doubling from 256 (the old limit): whether a game needs more than it
+    if (g_x.n >= 2 * high) { high = g_x.n; VLOG("buffer textures: %d images held (frame %llu; the limit is %d, DM_VK_TBUF_IMAGES)", g_x.n, (unsigned long long)vka_frame(), img_max()); }
     return &g_i[slot];
 }
 int vka_tbuf_img_pending(int id, uint8_t dim, VkFormat f) {
@@ -118,7 +130,8 @@ void vka_tbuf_img_refresh(int id, uint8_t dim, VkFormat f, VkCommandBuffer cb) {
     if (!x || (x->copied && x->copied_frame == fr && !x->dirty)) { pthread_mutex_unlock(&g_mu); return; }
     uint64_t n = is2d ? t.elems : x->w, bytes = n * t.texel;
     VkBuffer buf = VK_NULL_HANDLE; VkDeviceSize off = 0;
-    if (vka_addr_run(t.addr, bytes, &buf, &off) < bytes) { pthread_mutex_unlock(&g_mu); mtl_pool_need((const void *)(uintptr_t)t.addr, bytes, "a buffer texture"); pthread_mutex_lock(&g_mu); }   // (Banana Native 2d6acab2, MIT: a pool nothing placed)
+    if (vka_addr_run(t.addr, bytes, &buf, &off) < bytes) { pthread_mutex_unlock(&g_mu); mtl_pool_need((const void *)(uintptr_t)t.addr, bytes, "a buffer texture"); pthread_mutex_lock(&g_mu);
+        if (!(x = img_find(&t, is2d))) { pthread_mutex_unlock(&g_mu); return; } }   // (an image made meanwhile may have moved or dropped this one)   // (Banana Native 2d6acab2, MIT: a pool nothing placed)
     if (vka_addr_run(t.addr, bytes, &buf, &off) < bytes) {
         pthread_mutex_unlock(&g_mu); static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8)
             VRED("buffer texture ID %d at %#llx: its %llu bytes are not in one segment of placed guest memory: not copied into its image", id, (unsigned long long)t.addr, (unsigned long long)bytes);
@@ -145,7 +158,7 @@ void vka_tbuf_img_refresh(int id, uint8_t dim, VkFormat f, VkCommandBuffer cb) {
     } else rg[nr++] = (VkBufferImageCopy){off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {x->w, 1, 1}};
     vk.vkCmdCopyBufferToImage(cb, buf, x->img, VK_IMAGE_LAYOUT_GENERAL, nr, rg);
     vka_barrier(cb);   // the copy before the reads
-    x->copied = 1; x->copied_frame = fr; x->dirty = 0; x->last = fr;
+    x->copied = 1; x->copied_frame = fr; x->dirty = 0; x->last = fr; g_x.last[x - g_i] = fr;
     static int noted; if (!noted++) VLOG("buffer textures read through image bindings: copied from guest memory into %s images on the GPU at their first use in a frame and after GPU writes (first: texture ID %d, %u elements, VkFormat %d)",
                                          is2d ? "2D (16384-texel rows)" : "1D", id, t.elems, t.f);
     pthread_mutex_unlock(&g_mu);
@@ -155,7 +168,7 @@ VkImageView vka_tbuf_img_view(int id, uint8_t dim, VkFormat f) {
     if (!vka_tbuf_img_on() || !shape(dim, &is2d) || !tb_of(id, f, &t)) return VK_NULL_HANDLE;
     pthread_mutex_lock(&g_mu);
     timg *x = img_find(&t, is2d); VkImageView v = VK_NULL_HANDLE;
-    if (x && x->copied) { x->last = vka_frame(); v = x->v; }
+    if (x && x->copied) { x->last = g_x.last[x - g_i] = vka_frame(); v = x->v; }
     pthread_mutex_unlock(&g_mu);
     return v;
 }
