@@ -81,6 +81,9 @@ Current, 2026-11-18:
 
 ## Found on this game
 
+- [Bindless reads whose handle phi also carries other values](../../../docs/reference/shaders.md#bindless-reads-whose-handle-phi-also-carries-other-values): handles in the game's own buffers; open, not run on the phone (2026-12-21).
+- [Workgroup memory with a constant buffer array's type](../../../docs/reference/shaders.md#workgroup-memory-with-a-constant-buffer-arrays-type-vulkan): 137 compute shaders a 2026 `spirv-val` refuses (the phone's too); resolved in the library build (2026-12-22), not run on the phone.
+- [NVN2 compute local memory was always 4 KiB](../../../docs/reference/shaders.md#nvn2-compute-local-memory-was-always-4-kib): open, not run on the phone (2026-12-21). Two compute shaders need more (30,256 bytes at most).
 - Unreal Engine 5.4 shaders for the Switch 2: `shaders: 0` from the split.
 - [Texture copies between RGBA8 and BGRA8 reorder the channels](../../../docs/reference/rendering.md#texture-copies-between-rgba8-and-bgra8-reorder-the-channels-vulkan-replay-android): the story movie's red and blue swapped (Android).
 - [NVN2 draws with 32 vertex attributes](../../../docs/reference/rendering.md#nvn2-draws-with-32-vertex-attributes-android): 17 attributes, every bind refused; Mr. E's dialog drawn over a black screen (Android).

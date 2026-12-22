@@ -9,9 +9,14 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
     class BindlessElimination
     {
         private const int NvnTextureBufferIndex = 2;   // nxnative: as BindlessToArray, see TryTableHandle
+        private const int NvnHandleStride = 8;                  // dmsh_abi.h DMSH_C2_ROW
+        private const int NvnCombinedTexBase = 0x20;            // DMSH_C2_TEX: the combined, image and separate texture tables follow each other up to
+        private const int NvnSeparateSamplerBase = 0x568;       // DMSH_C2_SAMP, the separate sampler table
+        private const int NvnSeparateSamplerEnd = NvnSeparateSamplerBase + NvnHandleStride * 128;   // DMSH_C2_SEP_SLOTS
+        private const int NvnFirstUniformSlot = 3, NvnUniformSlots = 14;   // the game's uniform buffers, c[3..16]
         private const int NvnSlotArrayLength = 32;      // nxnative: the arrays of GenerateBindlessAccess that are not indexed in the pools
 
-        // nxnative: deferSeveral leaves the reads whose handle merges several c[2] handles to a second sweep (see TryTableHandle)
+        // nxnative: deferSeveral leaves the reads whose handle merges several constant buffer handles to a second sweep (see TryTableHandle)
         public static void RunPass(BasicBlock block, ResourceManager resourceManager, IGpuAccessor gpuAccessor, bool deferSeveral = false)
         {
             // We can turn a bindless into regular access by recognizing the pattern
@@ -86,14 +91,18 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
         // when none does, the path that got there does not use the result, and the last one is taken. The caller converts this operation as usual.
         // Every use of a handle shares one binding, typed by the instructions that read it, so a candidate that other reads use as a texture of another shape (a 2D array
         // where this read is 2D: two of Unreal's global pixel shaders in FINAL FANTASY RESONANCE) would make the read invalid and is left out. Those reads are converted in a
-        // second sweep (deferSeveral), once every other read has registered its texture
+        // second sweep (deferSeveral), once every other read has registered its texture.
+        // A game's own uniform buffer holds other data than handles, so a word of it alone is no handle here, but a texture word ORed with a sampler word of its bank or a
+        // constant sampler is one: Unreal Engine 5.4 on the Switch 2 keeps its handles in c[3] and builds them under a guard (R = c[3][a]; R |= c[3][b]) for a read under a
+        // guard Utils.FindLastOperation cannot tie to it: !UP0 and !P0 with UP0 the vote of P0, P4 and P5 with P5 = P4 && !P1, and P6 and a branch over !P6. The phi then also
+        // takes the handle's first word and what the register held before. With the OR unguarded the phi lies on its source, not on the handle (upstream nxnative 4a0551e4)
         private enum TableHandle { None, Set, Deferred }
 
         private static TableHandle TryTableHandle(BasicBlock block, ResourceManager resourceManager, IGpuAccessor gpuAccessor, TextureOperation texOp, LinkedListNode<INode> node, bool deferSeveral)
         {
             Operand handle = texOp.GetSource(0);
 
-            if (handle.AsgOp is not PhiNode || IsBindlessHandleAllowed(handle))
+            if (handle.AsgOp is not PhiNode and not Operation { Inst: Instruction.BitwiseOr } || IsBindlessHandleAllowed(handle))
             {
                 return TableHandle.None;   // GenerateBindlessAccess takes it, as before (a choice among c[2] words: the dynamic handle arrays of tex_dyn_slots)
             }
@@ -112,9 +121,11 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     {
                         foreach (Operand sampler in PhiLeaves(orOp.GetSource(1)))
                         {
-                            if (IsTableWord(texture) && (IsTableWord(sampler) || (sampler.Type == OperandType.Constant && (sampler.Value & 0xfffff) == 0)))
+                            (Operand t, Operand sm) = IsSamplerWord(texture) && !IsSamplerWord(sampler) ? (sampler, texture) : (texture, sampler);   // either order, as TryConvertBindless
+
+                            if (IsHandleTextureWord(t) && (IsSameBankWord(sm, t) || (sm.Type == OperandType.Constant && (sm.Value & 0xfffff) == 0)))
                             {
-                                AddCandidate(found, texture, sampler);
+                                AddCandidate(found, t, sm);
                             }
                         }
                     }
@@ -124,6 +135,10 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     return TableHandle.None;   // a handle loaded from memory or an input is a real bindless access (GenerateBindlessAccess)
                 }
             }
+
+            // A word alone that an ORed candidate also takes is that handle on its way (R = word; R |= other word), not a handle of its own
+            found = found.FindAll(candidate => candidate.Sampler != null || !found.Exists(other => other.Sampler != null &&
+                (other.Texture.Value == candidate.Texture.Value || (other.Sampler.Value == candidate.Texture.Value && other.Sampler.Type == OperandType.ConstantBuffer))));
 
             if (found.Count > 1)
             {
@@ -137,7 +152,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     return TableHandle.Deferred;
                 }
 
-                found = found.FindAll(candidate => resourceManager.GetTextureTypes(NvnTextureBufferIndex, candidate.Texture.GetCbufOffset(), texOp.Inst.IsImage())
+                found = found.FindAll(candidate => resourceManager.GetTextureTypes(candidate.Texture.GetCbufSlot(), candidate.Texture.GetCbufOffset(), texOp.Inst.IsImage())
                     .TrueForAll(type => SameShape(type, texOp.Type)));
             }
 
@@ -202,8 +217,8 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             }
 
             gpuAccessor.Log(found.Count == 1
-                ? "Bindless handle taken from the one c[2] handle among its phi inputs."
-                : $"Bindless handle chosen at run time among {found.Count} c[2] handles of its phi inputs.");
+                ? "Bindless handle taken from the one constant buffer handle among its phi inputs."
+                : $"Bindless handle chosen at run time among {found.Count} constant buffer handles of its phi inputs.");
 
             return TableHandle.Set;
         }
@@ -236,9 +251,41 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             return combined;
         }
 
-        private static bool IsTableWord(Operand operand)
+        // A word of one c[2] table (offsets in bytes; a slot's handle word every NvnHandleStride bytes)
+        private static bool IsC2Word(Operand operand, int start, int end)
         {
-            return operand.Type == OperandType.ConstantBuffer && operand.GetCbufSlot() == NvnTextureBufferIndex;
+            if (operand.Type != OperandType.ConstantBuffer || operand.GetCbufSlot() != NvnTextureBufferIndex)
+            {
+                return false;
+            }
+
+            int offset = operand.GetCbufOffset() * 4;
+
+            return offset >= start && offset < end && (offset - start) % NvnHandleStride == 0;
+        }
+
+        // nxnative: a word that can name a texture or an image: not a header word and not the separate sampler table's, which a phi merges in from a path the
+        // read does not take (upstream nxnative 414b0bee)
+        private static bool IsTableWord(Operand operand) => IsC2Word(operand, NvnCombinedTexBase, NvnSeparateSamplerBase);
+
+        private static bool IsSamplerWord(Operand operand) => IsC2Word(operand, NvnSeparateSamplerBase, NvnSeparateSamplerEnd);
+
+        // nxnative: a constant buffer word that can hold a texture handle: c[2]'s tables or a uniform buffer of the game, not c[0], c[1]'s literals or the push constants
+        private static bool IsHandleTextureWord(Operand operand)
+        {
+            if (operand.Type != OperandType.ConstantBuffer)
+            {
+                return false;
+            }
+
+            int slot = operand.GetCbufSlot();
+
+            return slot == NvnTextureBufferIndex ? IsTableWord(operand) : slot >= NvnFirstUniformSlot && slot < NvnFirstUniformSlot + NvnUniformSlots;
+        }
+
+        private static bool IsSameBankWord(Operand operand, Operand word)
+        {
+            return operand.Type == OperandType.ConstantBuffer && operand.GetCbufSlot() == word.GetCbufSlot();
         }
 
         private static void AddCandidate(List<(Operand Texture, Operand Sampler)> found, Operand texture, Operand sampler)

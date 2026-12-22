@@ -110,7 +110,9 @@ class Interp:
             if op == spv.OP_STORE: self.wr(val[x[1]], val[x[2]]); continue
             if op == 228: self.wr(val[x[1]], val[x[4]]); continue   # OpAtomicStore
             r = x[2]
-            if op == spv.OP_LOAD: val[r] = self.rd(val[x[3]])
+            if op == spv.OP_LOAD:
+                p = val[x[3]]
+                val[r] = tuple(self.rd(('phys', p[1] + 4 * i)) for i in range(m.types[x[1]][3])) if p[0] == 'phys' and m.op(x[1]) == spv.OP_TYPE_VECTOR else self.rd(p)
             elif op == spv.OP_ACCESS_CHAIN and x[3] not in self.bufs and isinstance(val.get(x[3]), tuple) and val[x[3]][0] == 'v' and len(x) == 5:
                 val[r] = ('ve', val[x[3]][1], val[x[4]])   # an element of a Function array variable
             elif op == spv.OP_ACCESS_CHAIN:
@@ -144,6 +146,7 @@ class Interp:
                 val[r] = old
             elif op in ATOMIC:
                 p = val[x[3]]; old = self.rd(p); self.wr(p, ATOMIC[op](old, val[x[6]])); val[r] = old
+            elif op == spv.OP_IADD and (m.int_type(x[1]) or (0,))[0] == 64: val[r] = (val[x[3]] + val[x[4]]) & M64
             elif op in BIN: val[r] = BIN[op](val[x[3]], val[x[4]])
             else: raise NotImplementedError(f'interpreter: opcode {op}')
 
@@ -289,7 +292,7 @@ def store_helper(a, table, log):
     return f
 
 
-def shader(register=False, with_store=True, **kw):
+def shader(register=False, with_store=True, first=(4, 8, 12), second=(8, 12), **kw):
     """→ (module bytes, {buffer variable: kind}). main reads a base address from io 0, 1 and a second one from io 2, 3; loads the words at base + 0, 4, 8, 12 (a run of
     four: the first address plain, the others with their offsets and carries), stores them to io 8..11; loads base + 16 (one word: the stores to io ended the run)
     into io 12; loads the second base + 8, + 12 (a run of two) into io 13, 14; stores 7 at the address in io 4, 5 through the store helper; loads the base word again
@@ -311,12 +314,12 @@ def shader(register=False, with_store=True, **kw):
         al, ah = f.local(I, f.ld(I, lo)), f.local(I, f.ld(I, hi))
         return f.local(I, f.val(57, I, hl.id, al, ah))
     lo, hi = f.local(I, rd(0)), f.local(I, rd(1))
-    ads = [(lo, hi)] + [offs(lo, hi, c) for c in (4, 8, 12)]
+    ads = [(lo, hi)] + [offs(lo, hi, c) for c in first]
     for k, r in enumerate([call(*ad) for ad in ads]): wr(8 + k, r)
     wr(12, call(*offs(lo, hi, 16)))
     if register: f.op(62, lo, rd(2)); f.op(62, hi, rd(3)); lo2, hi2 = lo, hi
     else: lo2, hi2 = f.local(I, rd(2)), f.local(I, rd(3))
-    ads = [offs(lo2, hi2, c) for c in (8, 12)]
+    ads = [offs(lo2, hi2, c) for c in second]
     for k, r in enumerate([call(*ad) for ad in ads]): wr(13 + k, r)
     if with_store:
         sl, sh, sv = f.local(I, rd(4)), f.local(I, rd(5)), f.local(I, a.c(I, 7))
@@ -451,6 +454,23 @@ class RawGlobal(unittest.TestCase):
                     kinds.add('in' if None not in where else 'none' if set(where) == {None} else 'leaves')
                     if model(table, s) is not None and s == a: self.assertEqual(got[0][15], 7, 'the load after the store reads the stored word')
             self.assertEqual(kinds, {'in', 'none', 'leaves'})
+
+    def test_gaps(self):
+        """runs with gaps between their words (the fields of one structure) are one call, their offsets its parameters: the same words, physical reads, stores and log as
+        before the passes; a step back, a step that is no multiple of 4 or a span of GMEM_RUN_SPAN bytes starts another run"""
+        rnd = random.Random(13)
+        pools = some_pools(40); table = pool_table(pools); ads = addresses(pools, rnd)
+        for first, second, runs in (((8, 12, 0x40), (8, 0x90), {'1': 2, '2': 1, '4': 1}), ((4, 8, 0xffc), (8, 12), {'1': 2, '2': 1, '4': 1}),
+                                    ((4, 8, 0x1000), (12, 8), {'1': 5, '3': 1}), ((4, 10, 0x20), (8, 12), {'1': 4, '2': 2})):
+            data, bufs = shader(first=first, second=second)
+            new, st = passes(data)
+            self.assertEqual(st['runs'], runs, (first, second))
+            v = spirv_val(new)
+            if v: self.assertEqual(v[0], 0, v[1])
+            for i, a in enumerate(ads):
+                b, s = ads[(i * 7 + 3) % len(ads)], ads[(i * 5 + 1) % len(ads)]
+                io = {0: a & M32, 1: a >> 32, 2: b & M32, 3: b >> 32, 4: s & M32, 5: s >> 32}
+                self.assertEqual(run_main(new, bufs, table, io), run_main(data, bufs, table, io), f'{first} base {a:#x}, second {b:#x}')
 
     def test_android_table(self):
         """on a full Android table (8,191 pools), main after the passes reads every word the 13-step search finds, the pools past entry 4,095 too, where main

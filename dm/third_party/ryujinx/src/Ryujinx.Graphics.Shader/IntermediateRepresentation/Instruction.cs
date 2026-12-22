@@ -132,6 +132,10 @@ namespace Ryujinx.Graphics.Shader.IntermediateRepresentation
         // SharedAtomicFloatCas (shared memory) lower them to compare-and-swap loops, so the library needs no SPV_EXT_shader_atomic_float(16_add) on the device
         AtomicAddF32,
         AtomicAddF16x2,
+        // nxnative: SHFL with a constant lane inside a quad segment (ShufflePass), as SPIR-V quad ops: QuadBroadcast(value, lane 0-3); QuadSwap(value, direction
+        // 0 horizontal = xor 1, 1 vertical = xor 2, 2 diagonal = xor 3)
+        QuadBroadcast,
+        QuadSwap,
 
         Count,
 

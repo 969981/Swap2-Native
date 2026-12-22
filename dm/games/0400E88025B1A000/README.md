@@ -80,6 +80,7 @@ Current, 2026-11-17 (POCO F7 Ultra, Adreno 830 target):
 
 ## Found on this game
 
+- [Bindless reads whose handle phi also carries other values](../../../docs/reference/shaders.md#bindless-reads-whose-handle-phi-also-carries-other-values): open, not run on the phone (2026-12-21). 17 of the sampled shaders lost texture reads up to vk chain `ae007b6c56ae`; none does with the new translator.
 - [Shared fonts depend on the phone's fonts (one Roboto for six types)](https://git.eden-emu.dev/moceure/BananaNative/src/tag/eden/v0.3.42/docs/reference/services.md#shared-fonts-depend-on-the-phones-fonts-one-roboto-for-six-types): issue #223; the APK's Noto Sans is now `standard.ttf`, per-type order in the host. Phone check open.
 - SDK 21 socket initialization and overloads, and socket poll with nothing to wait on.
 - SDK 21's `OutputStream` on a virtual output device, and SDK 21's hardware Opus decoder manager (`InitializeHardwareOpusDecoderManager`, etc. in `hle_codec.c`).
