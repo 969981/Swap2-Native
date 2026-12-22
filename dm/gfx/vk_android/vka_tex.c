@@ -3224,7 +3224,7 @@ static uint8_t *g_sdflag;
 static VkDescriptorSetLayout g_dsl; static VkDescriptorPool g_dpool; static VkDescriptorSet g_set;
 static uint32_t g_ntex_slots, g_nsamp_slots, g_nimg_slots;
 typedef struct { samp_par p; int iv; VkSampler s; } samp_ent; static samp_ent *g_samp; static int g_nsamp;
-static VkSampler (*g_sres)[2]; static int g_nsres;   // the sampler of each registered ID ([1]: its integer view twin), found once per registration (sampler_of searches every distinct sampler)
+static VkSampler (*g_sres)[3]; static int g_nsres;   // the sampler of each registered ID ([1]: its integer view twin, [2]: its twin for unfilterable float views), found once per registration (sampler_of searches every distinct sampler)
 // The view a slot with no image gets: VK_NULL_HANDLE, the null descriptor (robustness2 nullDescriptor, vka_dev.c V.null_desc; a read returns zero). vka_tex_prepare writes
 // it only with the pool reads reported (slot_write_keep); otherwise such a write is dropped, as before (the slot keeps what it held)
 static VkImageView g_null_view;
@@ -3500,7 +3500,7 @@ void mtl_reg_samp(int id, const samp_par *p) {
     if (id < 0 || id >= 4096 * 4) return;
     pthread_mutex_lock(&g_tmu);
     if (id >= g_nsreg) { int n = g_nsreg ? g_nsreg : 256; while (n <= id) n *= 2; g_sreg = realloc(g_sreg, (size_t)n * sizeof *g_sreg); memset(g_sreg + g_nsreg, 0, (size_t)(n - g_nsreg) * sizeof *g_sreg); g_nsreg = n; }
-    if (id < g_nsres) g_sres[id][0] = g_sres[id][1] = VK_NULL_HANDLE;
+    if (id < g_nsres) g_sres[id][0] = g_sres[id][1] = g_sres[id][2] = VK_NULL_HANDLE;
     g_sreg[id] = *p; dirty(&g_sdirty, &g_nsd, &g_sdcap, &g_sdflag, 4096 * 4, id);
     if (!g_sver) g_sver = calloc(4096 * 4, sizeof *g_sver);
     if (g_sver) atomic_fetch_add_explicit(&g_sver[id], 1, memory_order_release);
@@ -3530,7 +3530,10 @@ static VkSamplerAddressMode wrap(int w) {
 // mipmap mode over one is invalid (VUID-vkCmdDispatch-magFilter-04553, mipmapMode-04770; the same for draws) and a float border colour reads undefined. Its twin filters
 // nearest in both, without anisotropy, with the INT border of the same choice. Maxwell and Ampere filter no integer texture (a TEX of one reads the nearest texel), so the
 // twin is the guest's sampling. The border: Vulkan's INT colours hold 0 and 1 where the guest's are raw words (a float 1.0 border reads 0x3f800000 there); the nearest of
-// the three (open, no game seen depending on it)
+// the three (open, no game seen depending on it).
+// iv 2: the sampler for a float view whose format this device does not filter (R32_SFLOAT, and depth formats, on many phones; the same two rules): nearest in both, without
+// anisotropy, its float border kept. The Switch's GPU filters every float format, so such a sample can look blockier than there: a limit of the device, where a linear filter
+// was undefined. A comparison sampler and a min / max reduction keep their filter (from Banana Native 39e9924a, MIT). DM_VK_NEAREST_UNFILTERED=0 (live): the linear one, as before
 static VkSampler sampler_of(const samp_par *p, int iv) {
     for (int i = 0; i < g_nsamp; i++) if (g_samp[i].iv == iv && !memcmp(&g_samp[i].p, p, sizeof *p)) return g_samp[i].s;
     if (g_nsamp >= (int)g_nsamp_slots) { VRED_ONCE("more than %u distinct samplers", g_nsamp_slots); return VK_NULL_HANDLE; }
@@ -3538,7 +3541,7 @@ static VkSampler sampler_of(const samp_par *p, int iv) {
     float aniso = p->aniso > 1 ? (p->aniso < V.props.limits.maxSamplerAnisotropy ? p->aniso : V.props.limits.maxSamplerAnisotropy) : 1;
     float bias = p->lod_bias, bl = V.props.limits.maxSamplerLodBias; if (bias > bl) bias = bl; if (bias < -bl) bias = -bl;
     int white = p->border[0] > 0.5f && p->border[3] > 0.5f, opaque = p->border[3] > 0.5f;
-    if (iv) aniso = 1;
+    if (iv == 1) aniso = 1;
     // The LOD clamps as Maxwell applies them, max(lod_min, min(lod_max, lod)): lod_min wins when the two cross (Super Mario Odyssey's lava samplers set 2.3 and 0.0;
     // nxnative d1ef5d7b83, MIT). Vulkan's clamp gives maxLod the last word and asks maxLod >= minLod (VUID-VkSamplerCreateInfo-maxLod-01973), so maxLod is raised to
     // minLod. Maxwell's clamps are unsigned: a negative or NaN lod_min is 0, a NaN lod_max is lod_min
@@ -3552,7 +3555,7 @@ static VkSampler sampler_of(const samp_par *p, int iv) {
         .compareOp = p->cmp_func >= 1 && p->cmp_func <= 8 ? (VkCompareOp)(p->cmp_func - 1) : VK_COMPARE_OP_NEVER,
         .minLod = lod_lo, .maxLod = mip ? lod_hi : (lod_lo < 0.25f ? 0.25f : lod_lo),
         .borderColor = white ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE : opaque ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK};
-    if (iv) {
+    if (iv == 1) {
         if (ci.magFilter || ci.minFilter || ci.mipmapMode) { static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 4)
             VLOG("an integer view sampled with a filtering sampler (mag %d min %d): its nearest twin", p->magf, p->minf); }
         ci.magFilter = ci.minFilter = VK_FILTER_NEAREST; ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -3568,6 +3571,7 @@ static VkSampler sampler_of(const samp_par *p, int iv) {
         else if (ci.compareEnable) VRED_ONCE("sampler reduction mode %d with a depth comparison: Vulkan allows no reduction there, the comparison is kept", p->reduction);
         else ci.pNext = &red;
     } else if (p->reduction) VRED_ONCE("sampler reduction mode %d not applied: not an NVN reduction mode", p->reduction);
+    if (iv == 2 && !ci.compareEnable && !ci.pNext) { ci.magFilter = ci.minFilter = VK_FILTER_NEAREST; ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST; ci.anisotropyEnable = VK_FALSE; ci.maxAnisotropy = 1; }
     VkSampler s = VK_NULL_HANDLE;
     if (vk.vkCreateSampler(V.dev, &ci, NULL, &s)) return VK_NULL_HANDLE;
     g_samp = realloc(g_samp, (size_t)(g_nsamp + 1) * sizeof *g_samp); g_samp[g_nsamp++] = (samp_ent){*p, iv, s};
@@ -4037,27 +4041,44 @@ int vka_tex_id_in_pass(int id) {
     pthread_mutex_unlock(&g_tmu);
     return r;
 }
-typedef struct { int id; uint8_t dim; uint32_t ver, gen; vka_img *im; VkImageView v; } vmemo;
-static vmemo g_vm[2048]; static struct { int id; uint32_t ver; VkSampler s[2]; } g_sm[512];
+typedef struct { int id; uint8_t dim, nearest; uint32_t ver, gen; vka_img *im; VkImageView v; } vmemo;   // nearest: view_unfiltered of v
+static vmemo g_vm[2048]; static struct { int id; uint32_t ver; VkSampler s[3]; } g_sm[512];
 static inline vmemo *vm_slot(int id, uint8_t dim) { return &g_vm[((unsigned)id * 7u + dim) & 2047]; }
 static inline int vm_hit(const vmemo *m, int id, uint8_t dim) {
     return m->id == id && m->dim == dim && g_tver && m->ver == atomic_load_explicit(&g_tver[id], memory_order_acquire) && m->gen == atomic_load_explicit(&g_tgen, memory_order_acquire) && !in_fb(m->im);
 }
+// The format of the image's view v is a float or depth one that this device samples but cannot filter linearly (sampler_of's iv 2). Said once a format
+static int view_unfiltered(vka_img *im, VkImageView v) {
+    VkFormat f = VK_FORMAT_UNDEFINED;
+    if (im->f.kind == 1 || im->f.kind == 2) return 0;   // (integer views have their own twin)
+    pthread_mutex_lock(&g_tmu); for (view_ent *e = VIEWS(im); e; e = e->next) if (e->v == v) { f = e->f; break; } pthread_mutex_unlock(&g_tmu);
+    if (!f || (feats(f) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) return 0;
+    static VkFormat seen[16]; static int ns; int k = 0; while (k < ns && seen[k] != f) k++;   // (the recording thread)
+    if (k == ns && ns < 16) { seen[ns++] = f; VLOG("views of VkFormat %d cannot be filtered on this device: sampled with the nearest texel (DM_VK_NEAREST_UNFILTERED=0: with the game's filter, undefined)", f); }
+    return 1;
+}
+static _Thread_local int t_view_near;   // vka_tex_id_view_rec's view_unfiltered, for vka_tex_id_view_samp_rec
 // vka_tex_id_view for the recording thread (one thread at a time: the replay worker, or the submitting thread inline), with the memo; storage images take the full path
 VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout) {
     if (layout) *layout = VK_IMAGE_LAYOUT_GENERAL;
-    if (storage || id <= 0 || id >= (1 << 20) || !VKA_ENV("DM_VK_TEX_MEMO", 1)) return id_view(id, cb, dim, storage, NULL);
+    if (storage || id <= 0 || id >= (1 << 20) || !VKA_ENV("DM_VK_TEX_MEMO", 1)) {
+        vka_img *im = NULL; VkImageView v = id_view(id, cb, dim, storage, &im);
+        if (v && im && !storage) t_view_near = view_unfiltered(im, v);
+        return v;
+    }
     vmemo *m = vm_slot(id, dim);
-    if (vm_hit(m, id, dim)) { img_touch(m->im); return m->v; }
+    if (vm_hit(m, id, dim)) { img_touch(m->im); t_view_near = m->nearest; return m->v; }
     uint32_t gen = atomic_load_explicit(&g_tgen, memory_order_acquire), ver = g_tver ? atomic_load_explicit(&g_tver[id], memory_order_acquire) : 0;
     vka_img *im = NULL; VkImageView v = id_view(id, cb, dim, 0, &im);
-    if (v && im && g_tver && !in_fb(im)) *m = (vmemo){id, dim, ver, gen, im, v};
+    if (v && im) t_view_near = view_unfiltered(im, v);
+    if (v && im && g_tver && !in_fb(im)) *m = (vmemo){id, dim, (uint8_t)t_view_near, ver, gen, im, v};
     return v;
 }
 // The same read through sampler ID sid (0: not known), whose pinned level a view of the open pass's own target follows (fb_view_levels). Such a view is never memoized
 // (above), so the memo needs no sampler
-VkImageView vka_tex_id_view_samp_rec(int id, int sid, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout) {
-    t_view_sid = sid; VkImageView v = vka_tex_id_view_rec(id, cb, dim, storage, layout); t_view_sid = 0;
+VkImageView vka_tex_id_view_samp_rec(int id, int sid, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout, int *nearest) {
+    t_view_sid = sid; t_view_near = 0; VkImageView v = vka_tex_id_view_rec(id, cb, dim, storage, layout); t_view_sid = 0;
+    if (nearest) *nearest = t_view_near && VKA_ENV("DM_VK_NEAREST_UNFILTERED", 1);
     return v;
 }
 int vka_tex_id_pending_rec(int id, uint8_t dim) {   // 0 at once when the memo holds the ID (its image was made)
@@ -4065,12 +4086,12 @@ int vka_tex_id_pending_rec(int id, uint8_t dim) {   // 0 at once when the memo h
     return vka_tex_id_pending(id);
 }
 VkSampler vka_samp_id_rec(int id, int iv) {
-    iv = iv != 0;
+    if (iv < 0 || iv > 2) iv = 0;
     if (id <= 0 || id >= 4096 * 4 || !g_sver || !VKA_ENV("DM_VK_TEX_MEMO", 1)) return vka_samp_id(id, iv);
     uint32_t ver = atomic_load_explicit(&g_sver[id], memory_order_acquire);
     typeof(g_sm[0]) *m = &g_sm[id & 511];
     if (m->id == id && m->ver == ver && m->s[iv]) return m->s[iv];
-    if (m->id != id || m->ver != ver) { m->id = id; m->ver = ver; m->s[0] = m->s[1] = VK_NULL_HANDLE; }
+    if (m->id != id || m->ver != ver) { m->id = id; m->ver = ver; m->s[0] = m->s[1] = m->s[2] = VK_NULL_HANDLE; }
     return m->s[iv] = vka_samp_id(id, iv);
 }
 static VkImageView id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage, vka_img **imo) {
@@ -4295,8 +4316,8 @@ int vka_tex_id_pending(int id) {
 }
 VkSampler vka_samp_id(int id, int iv) {
     pthread_mutex_lock(&g_tmu);
-    VkSampler s = VK_NULL_HANDLE; iv = iv != 0;
-    if (id == VKA_SAMP_ZERO) { static VkSampler z[2]; if (!(s = z[iv])) s = z[iv] = sampler_of(&g_samp_zero, iv); pthread_mutex_unlock(&g_tmu); return s; }
+    VkSampler s = VK_NULL_HANDLE; if (iv < 0 || iv > 2) iv = 0;
+    if (id == VKA_SAMP_ZERO) { static VkSampler z[3]; if (!(s = z[iv])) s = z[iv] = sampler_of(&g_samp_zero, iv); pthread_mutex_unlock(&g_tmu); return s; }
     if (id > 0 && id < g_nsreg) {
         if (id >= g_nsres) { int n = g_nsreg; g_sres = realloc(g_sres, (size_t)n * sizeof *g_sres); memset(g_sres + g_nsres, 0, (size_t)(n - g_nsres) * sizeof *g_sres); g_nsres = n; }
         if (!(s = g_sres[id][iv])) s = g_sres[id][iv] = sampler_of(&g_sreg[id], iv);

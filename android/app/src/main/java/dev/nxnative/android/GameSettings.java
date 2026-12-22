@@ -628,10 +628,10 @@ final class GameSettings {
         Profile profile = Profile.of(g.titleId);
         List<String> values = new ArrayList<>();
         List<String> names = new ArrayList<>();
-        for (int i = 0; i < Prefs.WINDOWS.length; i++) {
-            if ("960x540".equals(Prefs.WINDOWS[i]) && (profile == null || !profile.supports540p())) continue;
-            values.add(Prefs.WINDOWS[i]);
-            names.add(Prefs.windowName(a, i));
+        for (String w : profile == null ? List.of(Prefs.WINDOWS) : profile.windowChoices(Prefs.WINDOWS)) {
+            if (profile == null && "960x540".equals(w)) continue;
+            values.add(w);
+            names.add(Prefs.windowName(a, w, false));
         }
         String[] labels = new String[values.size() + 1];
         labels[0] = a.getString(R.string.s2_inherit_choice, Prefs.windowName(a, Prefs.defaultWindow(a, g.titleId), false));

@@ -495,6 +495,33 @@ int main(void) {
             free(s1);
         }
     }
+    // The translator's quad operations (SHFL with a constant lane inside the quad: ShufflePass) in a stage without subgroup operations: each gives its own value
+    {
+        static const uint32_t FS_QUAD[105] = {
+            0x07230203, 0x00010300, 0x00070000, 0x00000012, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x0000003d, 0x00020011, 0x00000044, 0x0003000e,
+            0x00000000, 0x00000001, 0x0007000f, 0x00000004, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00000003, 0x00030010, 0x00000001, 0x00000007,
+            0x00040047, 0x00000002, 0x0000001e, 0x00000000, 0x00040047, 0x00000003, 0x0000001e, 0x00000000, 0x00020013, 0x00000004, 0x00030021, 0x00000005,
+            0x00000004, 0x00030016, 0x00000006, 0x00000020, 0x00040015, 0x00000007, 0x00000020, 0x00000000, 0x0004002b, 0x00000007, 0x00000008, 0x00000000,
+            0x0004002b, 0x00000007, 0x00000009, 0x00000002, 0x0004002b, 0x00000007, 0x0000000a, 0x00000003, 0x00040020, 0x0000000b, 0x00000001, 0x00000006,
+            0x00040020, 0x0000000c, 0x00000003, 0x00000006, 0x0004003b, 0x0000000b, 0x00000002, 0x00000001, 0x0004003b, 0x0000000c, 0x00000003, 0x00000003,
+            0x00050036, 0x00000004, 0x00000001, 0x00000000, 0x00000005, 0x000200f8, 0x0000000d, 0x0004003d, 0x00000006, 0x0000000e, 0x00000002, 0x0006016e,
+            0x00000006, 0x0000000f, 0x0000000a, 0x0000000e, 0x00000008, 0x0006016d, 0x00000006, 0x00000010, 0x0000000a, 0x0000000e, 0x00000009, 0x00050083,
+            0x00000006, 0x00000011, 0x0000000f, 0x00000010, 0x0003003e, 0x00000003, 0x00000011, 0x000100fd, 0x00010038
+        };
+        int chg = 0; size_t sn = 0; char serr[256] = "";
+        uint32_t *s = vka_spv_subgroup_single(FS_QUAD, sizeof FS_QUAD / 4, &sn, &chg, serr, sizeof serr);
+        CHECK(s && chg, "subgroup single rewrites quad operations (%s)", serr);
+        if (s) {
+            int caps = 0, quads = 0, copies = 0;
+            for (size_t i = 5; i < sn && (s[i] >> 16); i += s[i] >> 16) {
+                uint32_t op = s[i] & 0xffff;
+                caps += op == 17 && s[i + 1] >= 61 && s[i + 1] <= 68; quads += op == 365 || op == 366; copies += op == 83;
+            }
+            CHECK(!caps && !quads && copies == 2, "no quad operation (%d) or subgroup capability (%d) left, %d values copied", quads, caps, copies);
+            if (val) CHECK(validate(s, sn, "subgroup single quad"), "quad module valid");
+            free(s);
+        }
+    }
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");
     return g_fail != 0;
 }

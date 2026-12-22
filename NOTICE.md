@@ -1,6 +1,6 @@
 # Swap2-Native: license notice
 
-Swap2-Native is a fork of [Banana Native](https://github.com/moceure/BananaNative) v0.1.1 by moceure (commit `d154da1`), whose Android port is based on
+Swap2-Native is a fork of [Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative) v0.1.1 by moceure (commit `d154da1`), whose Android port is based on
 [nxnative](https://github.com/seedds/nxnative) by seedds. The repository is licensed file by file:
 
 - **MIT by default.** Every file without a different license header or license file in its folder is MIT ([LICENSE](LICENSE): Swap2-Native contributors,

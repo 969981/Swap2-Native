@@ -79,8 +79,26 @@ Current, 2026-11-18:
 - Not reached yet: past the first chapter's opening.
 - Library published (2026-11-20): the profile's [`vk_delta.tsv`](vk_delta.tsv) (version `45cedbd878f7`, 133,154 shaders, 36,048 not built) and a copy of the library in `<game dir>/0400245021D2C000-work/vklib-cache/v-45cedbd878f7`. The colour fix for the bank-3 image handles changes the translator and waits for the next chain version.
 
+## Game resolution
+
+Ported from Banana Native 942f8c97 and 925afe38 on 2026-12-22 ([Fixed Unreal scene sizes on Android](../../../docs/reference/frame-rate.md#fixed-unreal-scene-sizes-on-android)). Game settings › Game resolution offers Original (the game chooses) and five fixed sizes of the 3D scene, from the next start; the interface keeps the full output. The percentages are upstream's, measured in console mode with the game's 1920x1080 window. The game asks for 50 % at times, so a fixed size can cost more than Original.
+
+Tested on the POCO F7 Ultra (Adreno 830, Swap2-Turnip r41) on 2026-12-22, from the start into the opening scene, at Original, 540p and 432p: the three variables held on both threads, the picture right. The percentage applies to what the game renders at 100 %, which is not always 1536x864: the first 1280x720 window gave 800x452 at 62.5 %, the title takes the whole 1920x1080 window (960x540 at 50 %), and the scene after it is the table's (960x540 and 768x432). At Original the game moved between 1324x748 and 1400x788 there. Most of the run was at 60 fps at every size, so what a smaller scene saves is not measured. The launcher's own choice was not tapped on the phone (`LauncherJvmTest` covers it).
+
+| Choice | Scene | Screen percentage |
+|---|---|---|
+| 864p | 1536x864 | 100 |
+| 720p | 1280x720 | 83.3333 |
+| 540p | 960x540 | 62.5 |
+| 480p | 854x480 | 55.5555 |
+| 432p | 768x432 | 50 |
+
 ## Found on this game
 
+- [Fixed Unreal scene sizes on Android](../../../docs/reference/frame-rate.md#fixed-unreal-scene-sizes-on-android).
+- [Bindless reads whose handle phi also carries other values](../../../docs/reference/shaders.md#bindless-reads-whose-handle-phi-also-carries-other-values): handles in the game's own buffers; open, not run on the phone (2026-12-21).
+- [Workgroup memory with a constant buffer array's type](../../../docs/reference/shaders.md#workgroup-memory-with-a-constant-buffer-arrays-type-vulkan): 137 compute shaders a 2026 `spirv-val` refuses (the phone's too); resolved in the library build (2026-12-22), not run on the phone.
+- [NVN2 compute local memory was always 4 KiB](../../../docs/reference/shaders.md#nvn2-compute-local-memory-was-always-4-kib): open, not run on the phone (2026-12-21). Two compute shaders need more (30,256 bytes at most).
 - Unreal Engine 5.4 shaders for the Switch 2: `shaders: 0` from the split.
 - [Texture copies between RGBA8 and BGRA8 reorder the channels](../../../docs/reference/rendering.md#texture-copies-between-rgba8-and-bgra8-reorder-the-channels-vulkan-replay-android): the story movie's red and blue swapped (Android).
 - [NVN2 draws with 32 vertex attributes](../../../docs/reference/rendering.md#nvn2-draws-with-32-vertex-attributes-android): 17 attributes, every bind refused; Mr. E's dialog drawn over a black screen (Android).
@@ -93,8 +111,8 @@ Current, 2026-11-18:
 - Buffer textures behind handles in uniform buffers, and rows of finalized descriptors: flat-coloured objects, and a new Metal texture per bind.
 - A deferred write under a false guard: the white-out from bloom.
 - Ampere forms with a handle in a register, and SURED's other operations.
-- [TXD through a uniform register kept no handle](https://git.eden-emu.dev/moceure/BananaNative/src/tag/eden/v0.3.42/docs/reference/shaders.md#txd-through-a-uniform-register-kept-no-handle): reads deleted in 14,079 shaders the playtests have not reached.
-- [Layer entry points with the point size passed by reference](https://git.eden-emu.dev/moceure/BananaNative/src/tag/eden/v0.3.42/docs/reference/shaders.md#layer-entry-points-with-the-point-size-passed-by-reference): 38 vertex shaders without them.
+- [TXD through a uniform register kept no handle](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/tag/v0.3.42/docs/reference/shaders.md#txd-through-a-uniform-register-kept-no-handle): reads deleted in 14,079 shaders the playtests have not reached.
+- [Layer entry points with the point size passed by reference](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/tag/v0.3.42/docs/reference/shaders.md#layer-entry-points-with-the-point-size-passed-by-reference): 38 vertex shaders without them.
 - Handles built under a guard the read's guard cannot be tied to: the water on Chapter 1's page.
 - VOTEU writes the uniform predicate: 7,560 of its shaders change, no picture does so far; in the keys asked in play only `cbd80cb96ad38a61`, whose uniform registers under the vote are unused.
 - Texture views re-made for finalized textures every submission: resolved. Its menus read finalized textures' buffers as 2D rows (114,091 binds to frame 5,100 from an empty save); kept by the memory they view they made 40,308 rows views, kept with the texture 788.

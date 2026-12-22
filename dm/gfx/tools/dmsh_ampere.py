@@ -27,3 +27,9 @@ def inst_len(ctl):   # the instructions (SPH included)
 def c1_segment(ctl, code):   # the c1 constant segment at the end of the code area
     a, e = struct.unpack_from('<II', ctl, 0x40)
     return code[a:e] if a <= e <= len(code) else b''
+
+
+def compute_local_memory(ctl):
+    """The bytes of local memory one thread of a compute shader uses: control +0x68 (+0x50 is the 32 lanes' together). 0 when it uses none. Task and mesh programs have
+    theirs in their SPH, which the translator reads. After upstream nxnative 14decbda"""
+    return struct.unpack_from('<I', ctl, 0x68)[0] if len(ctl) >= 0x6c else 0

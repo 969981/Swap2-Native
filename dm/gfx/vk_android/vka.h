@@ -470,11 +470,11 @@ int vka_tex_id_target(int id);                      // the NVN target texture ID
 int vka_tex_id_can_cube(int id);                    // 1 when texture ID id's image (or registration) can form a Vulkan cube / cube-array view
 int vka_tex_id_pending(int id);                     // texture ID id is registered and its image is not made yet (its first use records commands)
 VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout);   // the same on the recording thread, through a memo (DM_VK_TEX_MEMO)
-VkImageView vka_tex_id_view_samp_rec(int id, int sid, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout);   // the same through sampler ID sid (0: not known), whose pinned level a view of the pass's own target follows (vka_tex.c fb_view_levels)
+VkImageView vka_tex_id_view_samp_rec(int id, int sid, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout, int *nearest);   // (*nearest: set to 1 when the view's format has no linear filtering) the same through sampler ID sid (0: not known), whose pinned level a view of the pass's own target follows (vka_tex.c fb_view_levels)
 int vka_tex_id_pending_rec(int id, uint8_t dim);
 int vka_tex_id_storage_pending(int id);            // texture ID id's image exists without storage use and would be remade with it at its next storage binding (a draw ends its pass first)
 int vka_tex_id_int_class(int id, uint8_t *spv_fmt);   // texture ID id's integer class as a storage or sampled image (1 uint, 2 sint; 0 float, depth or none) and its storage view's SPIR-V Image Format (0 none)
-VkSampler vka_samp_id_rec(int id, int iv);
+VkSampler vka_samp_id_rec(int id, int iv);   // iv: 0 as registered, 1 for an integer view, 2 for a float view whose format has no linear filtering (vka_tex.c sampler_of)
 VkSampler vka_samp_id(int id, int iv);              // sampler ID id; VK_NULL_HANDLE = not registered. iv: its twin for an integer view (nearest, INT border; vka_tex.c sampler_of)
 VkSampler vka_samp_default(void);                   // the sampler an unbound sampler slot reads with (nearest, clamp to edge)
 // The sampler at slot 0 of every sampler pool: NVN's driver writes it when the pool is initialized (linear min / mag, no mipmaps, clamp to edge: Mario vs. Donkey Kong's SDK 15.3.0
@@ -498,6 +498,8 @@ typedef struct vka_shader {
     VkShaderModule mods[DMSH_VK_MOD_MAX + 1];   // by DMSH_VK_MOD_* variant, made when a pipeline first asks (the base when the shader is made)
     struct vka_vinmod *vin;             // vertex modules with integer-fed inputs retyped, by masks (vka_shader_vin_module)
     struct vka_vinmod *fout;            // pixel modules with float outputs retyped for integer targets, by masks (vka_shader_fout_module)
+    struct vka_vinmod *early;           // pixel modules with EarlyFragmentTests, by variant (vka_shader_early_module)
+    int early_ok;                       // vka_shader_early_ok's answer + 1, 0 not read yet
     struct vka_imgmod *imgm;            // modules with storage and sampled images retyped for integer textures, by vka_imgrt (vka_shader_img_module)
     vka_span c1; VkDeviceSize c1_len;   // the c1 bytes in static memory (none when c1_len is 0)
     int bad;                            // refused: no module, an unknown binding, an NV-only capability (logged once with its key)
@@ -530,6 +532,9 @@ uint32_t vka_shader_sg_pin(int stage);              // DMSH_VK_STAGE_*: the subg
 VkShaderModule vka_shader_cs_module(vka_shader *s);  // a compute shader's module: its DMSH_VK_MOD_SHUFFLE_LDS one where the device takes it (vka_shader.c shuffle_plan), else the base
 int vka_shader_cs_variant(vka_shader *s);            // the DMSH_VK_MOD_* variant vka_shader_cs_module gives (DMSH_VK_MOD_SHUFFLE_LDS or DMSH_VK_MOD_BASE)
 int vka_shader_fs_inert(vka_shader *s);   // a pixel shader whose only effect is its colour outputs: 1 always, 2 with the alpha test off, 0 not (vka_spvpatch.h vka_spv_fs_inert), read once
+int vka_shader_early_ok(vka_shader *s);   // a pixel shader whose depth-bounds draws may test before shading (vka_spvpatch.h vka_spv_early_bounds), read once
+VkShaderModule vka_shader_early_module(vka_shader *s, int variant);   // its library module DMSH_VK_MOD_* variant with EarlyFragmentTests, made once; NULL = not made
+int vka_oq_counting(void);                // samples-passed reports count the draws recorded now (vka_exec.c "Occlusion queries")
 #define VKA_FOUT_COMP_ALL 0xffffffffu   // (vka_foutcomp.h) every component of every location
 uint32_t vka_shader_fout_comp(vka_shader *s);   // a pixel shader's components written per colour location, 4 bits each (vka_foutcomp.h); all for any other shader
 VkShaderModule vka_shader_gs_module(vka_shader *s);   // a geometry shader's module with its memory writes made once per primitive (vka_spv_gs_claim)

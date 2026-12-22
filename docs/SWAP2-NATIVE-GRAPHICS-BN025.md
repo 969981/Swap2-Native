@@ -1,6 +1,6 @@
 # Graphics settings imported from BananaNative 0.2.5
 
-Source reviewed: the locally archived `output/analysis/banananative-v0.2.5/source/banananative`, especially Android `GameSettings.java`, `GameUpscaler.java`, `Prefs.java`, `GameActivity.java`, and the Vulkan implementation. Release: https://git.eden-emu.dev/moceure/BananaNative/releases/tag/v0.2.5 . This comparison targets 0.2.5, not the newer 0.2.6 release.
+Source reviewed: the locally archived `output/analysis/banananative-v0.2.5/source/banananative`, especially Android `GameSettings.java`, `GameUpscaler.java`, `Prefs.java`, `GameActivity.java`, and the Vulkan implementation. Release: https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/releases/tag/v0.2.5 . This comparison targets 0.2.5, not the newer 0.2.6 release.
 
 ## Implemented in Swap2
 

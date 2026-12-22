@@ -78,20 +78,68 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             return true;
         }
 
-        private static Operation FindBranchSource(BasicBlock block)
+        // nxnative: extract the canonical guard (branch block, condition, expected truth value) for a single-predecessor block
+        // entered via a conditional branch, handling both taken (Branch) and fallthrough (Next) edges and unwrapping Copy/LogicalNot.
+        private static bool TryGetBlockCondition(BasicBlock block, out BasicBlock branchBlock, out Operand condition, out bool expectedTrue)
         {
-            foreach (BasicBlock sourceBlock in block.Predecessors)
+            branchBlock = null;
+            condition = null;
+            expectedTrue = false;
+
+            if (block == null || block.Predecessors.Count != 1)
             {
-                if (sourceBlock.Operations.Count > 0)
+                return false;
+            }
+
+            BasicBlock sourceBlock = block.Predecessors[0];
+            if (sourceBlock.Next == sourceBlock.Branch ||
+                sourceBlock.GetLastOp() is not Operation lastOp ||
+                !IsConditionalBranch(lastOp.Inst))
+            {
+                return false;
+            }
+
+            bool isBranchEdge = sourceBlock.Branch == block;
+            if (!isBranchEdge && sourceBlock.Next != block)
+            {
+                return false;
+            }
+
+            branchBlock = sourceBlock;
+            expectedTrue = (lastOp.Inst == Instruction.BranchIfTrue) == isBranchEdge;
+            condition = lastOp.GetSource(0);
+
+            HashSet<INode> visited = null;
+            while (condition.AsgOp is Operation op)
+            {
+                if (op.Inst == Instruction.Copy && op.StorageKind == StorageKind.None)
                 {
-                    if (sourceBlock.GetLastOp() is Operation lastOp && IsConditionalBranch(lastOp.Inst) && sourceBlock.Next == block)
+                    visited ??= new();
+                    if (!visited.Add(op))
                     {
-                        return lastOp;
+                        break;
                     }
+
+                    condition = op.GetSource(0);
+                }
+                else if (op.Inst is Instruction.LogicalNot or Instruction.BitwiseNot)
+                {
+                    visited ??= new();
+                    if (!visited.Add(op))
+                    {
+                        break;
+                    }
+
+                    condition = op.GetSource(0);
+                    expectedTrue = !expectedTrue;
+                }
+                else
+                {
+                    break;
                 }
             }
 
-            return null;
+            return true;
         }
 
         private static bool IsConditionalBranch(Instruction inst)
@@ -112,75 +160,228 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 AreAllSourcesEqual(currentOperation, queryOperation);
         }
 
-        private static bool BlockConditionsMatch(BasicBlock currentBlock, BasicBlock queryBlock)
+        private static bool ConditionsMatch(Operand currentCondition, bool currentExpected, Operand queryCondition, bool queryExpected)
         {
-            // Check if all the conditions for the query block are satisfied by the current block.
-            // Just checks the top-most conditional for now.
+            if (currentExpected == queryExpected)
+            {
+                return IsSameCondition(currentCondition, queryCondition);
+            }
 
-            Operation currentBranch = FindBranchSource(currentBlock);
-            Operation queryBranch = FindBranchSource(queryBlock);
+            // Exact integer equality/inequality complements (FP comparisons carry FP32/FP64 flags so they are excluded).
+            return currentCondition.AsgOp is Operation currentOp &&
+                queryCondition.AsgOp is Operation queryOp &&
+                ((currentOp.Inst == Instruction.CompareEqual && queryOp.Inst == Instruction.CompareNotEqual) ||
+                 (currentOp.Inst == Instruction.CompareNotEqual && queryOp.Inst == Instruction.CompareEqual)) &&
+                AreAllSourcesEqual(currentOp, queryOp);
+        }
 
-            Operand currentCondition = currentBranch?.GetSource(0);
-            Operand queryCondition = queryBranch?.GetSource(0);
+        private static bool StrictlyDominates(BasicBlock candidate, BasicBlock block)
+        {
+            if (candidate == null || block == null || candidate == block)
+            {
+                return false;
+            }
 
-            // The condition should be the same operand instance.
+            for (BasicBlock dom = block.ImmediateDominator; dom != null; dom = dom.ImmediateDominator == dom ? null : dom.ImmediateDominator)
+            {
+                if (dom == candidate)
+                {
+                    return true;
+                }
+            }
 
-            return currentBranch != null && queryBranch != null &&
-                   currentBranch.Inst == queryBranch.Inst &&
-                   IsSameCondition(currentCondition, queryCondition);
+            return false;
+        }
+
+        private static bool Dominates(BasicBlock candidate, BasicBlock block)
+        {
+            return candidate != null && (candidate == block || StrictlyDominates(candidate, block));
+        }
+
+        // nxnative (upstream 173427ea): whether another source of the phi can still replace querySource once queryBlock has run
+        private static bool HasCompetingReachableSource(PhiNode phiNode, BasicBlock phiMergeBlock, BasicBlock queryBranchBlock, BasicBlock queryBlock, Operand querySource)
+        {
+            HashSet<BasicBlock> competing = null;
+
+            for (int i = 0; i < phiNode.SourcesCount; i++)
+            {
+                BasicBlock otherBlock = phiNode.GetBlock(i);
+
+                if (otherBlock == queryBlock || IsSameOperand(phiNode.GetSource(i), querySource))
+                {
+                    continue;
+                }
+
+                // A source from a block the phi's own block dominates comes back over a loop: a later iteration replaces querySource while the guard still holds.
+                if (Dominates(phiMergeBlock, otherBlock))
+                {
+                    return true;
+                }
+
+                competing ??= [];
+                competing.Add(otherBlock);
+            }
+
+            if (competing == null)
+            {
+                return false;
+            }
+
+            // Forward from queryBlock up to the phi's block, not through queryBranchBlock again: a competing source on the way (an override nested in queryBlock)
+            // means that taking queryBlock does not give the phi querySource.
+            HashSet<BasicBlock> seen = [queryBlock, phiMergeBlock, queryBranchBlock];
+            Stack<BasicBlock> stack = new();
+            stack.Push(queryBlock);
+
+            while (stack.Count > 0)
+            {
+                BasicBlock current = stack.Pop();
+
+                for (int edge = 0; edge < 2; edge++)
+                {
+                    BasicBlock successor = edge == 0 ? current.Next : current.Branch;
+
+                    if (successor == null || successor == phiMergeBlock || successor == queryBranchBlock)
+                    {
+                        continue;
+                    }
+
+                    if (competing.Contains(successor))
+                    {
+                        return true;
+                    }
+
+                    if (seen.Add(successor))
+                    {
+                        stack.Push(successor);
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private static bool BlockConditionsMatch(BasicBlock currentBlock, PhiNode phiNode, BasicBlock queryBlock, Operand querySource)
+        {
+            // Whether queryBlock's direct guard follows from a guard that dominates currentBlock, so that the phi's value there is querySource.
+            // nxnative (upstream 173427ea): a phi's source block is where the value was defined (Ssa.InsertPhi), not the phi's predecessor, so it can be an enclosing
+            // block that dominates the phi and currentBlock: a default that an inner branch replaces. The guard's branch must therefore strictly dominate both the phi's
+            // block and currentBlock, queryBlock must dominate neither, and no other source may be reached after queryBlock.
+            if (!TryGetBlockCondition(queryBlock, out BasicBlock queryBranchBlock, out Operand queryCondition, out bool queryExpected))
+            {
+                return false;
+            }
+
+            BasicBlock phiMergeBlock = phiNode.Block;
+
+            if (phiMergeBlock == null ||
+                !StrictlyDominates(queryBranchBlock, phiMergeBlock) ||
+                !StrictlyDominates(queryBranchBlock, currentBlock) ||
+                Dominates(queryBlock, phiMergeBlock) ||
+                Dominates(queryBlock, currentBlock))
+            {
+                return false;
+            }
+
+            bool matched = false;
+
+            for (BasicBlock dom = currentBlock; dom != null; dom = dom.ImmediateDominator == dom ? null : dom.ImmediateDominator)
+            {
+                if (TryGetBlockCondition(dom, out _, out Operand currentCondition, out bool currentExpected) &&
+                    ConditionsMatch(currentCondition, currentExpected, queryCondition, queryExpected))
+                {
+                    matched = true;
+                    break;
+                }
+            }
+
+            return matched && !HasCompetingReachableSource(phiNode, phiMergeBlock, queryBranchBlock, queryBlock, querySource);
         }
 
         public static Operand FindLastOperation(Operand source, BasicBlock block, bool recurse = true)
         {
+            return FindLastOperation(source, block, recurse, visited: null);
+        }
+
+        private static Operand FindLastOperation(Operand source, BasicBlock block, bool recurse, HashSet<PhiNode> visited)
+        {
             if (source.AsgOp is PhiNode phiNode)
             {
-                // This source can have a different value depending on a previous branch.
-                // Ensure that conditions met for that branch are also met for the current one.
-                // Prefer the latest sources for the phi node.
-
-                int undefCount = 0;
-
-                for (int i = phiNode.SourcesCount - 1; i >= 0; i--)
+                if (visited != null && !visited.Add(phiNode))
                 {
-                    BasicBlock phiBlock = phiNode.GetBlock(i);
-                    Operand phiSource = phiNode.GetSource(i);
-
-                    if (BlockConditionsMatch(block, phiBlock))
-                    {
-                        return phiSource;
-                    }
-                    else if (recurse && phiSource.AsgOp is PhiNode)
-                    {
-                        // Phi source is another phi.
-                        // Let's check if that phi has a block that matches our condition.
-
-                        Operand match = FindLastOperation(phiSource, block, false);
-
-                        if (match != phiSource)
-                        {
-                            return match;
-                        }
-                    }
-                    else if (phiSource.Type == OperandType.Undefined)
-                    {
-                        undefCount++;
-                    }
+                    return source;
                 }
 
-                // If all sources but one are undefined, we can assume that the one
-                // that is not undefined is the right one.
-
-                if (undefCount == phiNode.SourcesCount - 1)
+                try
                 {
+                    // This source can have a different value depending on a previous branch.
+                    // Ensure that conditions met for that branch are also met for the current one.
+                    // Prefer the latest sources for the phi node.
+
+                    int undefCount = 0;
+
                     for (int i = phiNode.SourcesCount - 1; i >= 0; i--)
                     {
+                        BasicBlock phiBlock = phiNode.GetBlock(i);
                         Operand phiSource = phiNode.GetSource(i);
 
-                        if (phiSource.Type != OperandType.Undefined)
+                        if (BlockConditionsMatch(block, phiNode, phiBlock, phiSource))
                         {
+                            // nxnative: (upstream) continue through chained phis guarded by the same condition: a handle built under a predicate, then copied under it.
+                            if (phiSource.AsgOp is PhiNode)
+                            {
+                                visited ??= new() { phiNode };
+                                return FindLastOperation(phiSource, block, recurse, visited);
+                            }
+
                             return phiSource;
                         }
+                        else if (recurse && phiSource.AsgOp is PhiNode)
+                        {
+                            // Phi source is another phi.
+                            // Let's check if that phi has a block that matches our condition.
+
+                            visited ??= new() { phiNode };
+                            Operand match = FindLastOperation(phiSource, block, false, visited);
+
+                            if (match != phiSource)
+                            {
+                                return match;
+                            }
+                        }
+                        else if (phiSource.Type == OperandType.Undefined)
+                        {
+                            undefCount++;
+                        }
                     }
+
+                    // If all sources but one are undefined, we can assume that the one
+                    // that is not undefined is the right one.
+                    // nxnative: of this phi alone, not of a phi that merges it with something else: phi(phi(undefined, texture word), texture word | sampler word), a handle built under a
+                    // guard in a register with no earlier value, gave the texture word alone, with no sampler. The other sources' phis are seen through instead
+
+                    if (recurse && undefCount == phiNode.SourcesCount - 1)
+                    {
+                        for (int i = phiNode.SourcesCount - 1; i >= 0; i--)
+                        {
+                            Operand phiSource = phiNode.GetSource(i);
+
+                            if (phiSource.Type != OperandType.Undefined)
+                            {
+                                if (phiSource.AsgOp is PhiNode)
+                                {
+                                    visited ??= new() { phiNode };
+                                    return FindLastOperation(phiSource, block, true, visited);
+                                }
+
+                                return phiSource;
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    visited?.Remove(phiNode);
                 }
             }
 

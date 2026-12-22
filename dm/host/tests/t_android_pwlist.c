@@ -32,6 +32,10 @@ static void test_records(void) {
     pwrec m = {.kind = VKA_PW_MESH, .klen = kl, .key = {0x44, 0x55, 0x66}};   // mesh, fragment, task
     pwrec mt = {.kind = VKA_PW_MESH, .klen = kl, .key = {0x44, 0x55}};          // no task shader
     CHECK(vka_pw_rec_ok(&g, (const uint8_t *)&k), "vertex record");
+    uint64_t late = vka_pw_hash(&g, &k);
+    k.early_bounds = 1; CHECK(vka_pw_rec_ok(&g, (const uint8_t *)&k) && late != vka_pw_hash(&g, &k), "early depth bounds: a key of its own");
+    k.early_bounds = 2; CHECK(!vka_pw_rec_ok(&g, (const uint8_t *)&k), "early depth bounds is 0 or 1");
+    k.early_bounds = 0;
     CHECK(vka_pw_rec_ok(&c, (const uint8_t *)&k), "compute record");
     CHECK(vka_pw_rec_ok(&m, (const uint8_t *)&k) && vka_pw_rec_ok(&mt, (const uint8_t *)&k), "mesh records");
     pwrec bad = m; bad.key[1] = 0; CHECK(!vka_pw_rec_ok(&bad, (const uint8_t *)&k), "a mesh record needs its fragment shader");

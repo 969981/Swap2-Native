@@ -502,6 +502,7 @@ static void mesh_fragment(const dmsh_vk_entry *e, uint32_t *w, size_t *nb) {
 }
 // The library's raw global memory table searches made to start from the page map after the table (vka_gmpage.h; vka_draw.c gmem_map carries it while
 // DM_VK_GMEM_PAGE_KB is on). A module with no search is left as it is; one with a search not of the library's form too (said once)
+#include "vka_auto.h"   // vka_qcom_old
 #include "vka_gmpage.h"
 int vka_gmem_page_shift(void); uint32_t vka_gmem_page_base(void);
 static void gm_page(uint64_t key, uint32_t **w, size_t *nb) {
@@ -541,11 +542,30 @@ static void isum(uint64_t key, int stage, uint32_t **w, size_t *nb) {
     if (k <= 4 || k % 64 == 0) VLOG("workgroup integer adds grouped by address across the subgroup (DM_VK_ISUM=%d): %d modules, %lld adds so far (%016llx: %d)", rounds, k, all, (unsigned long long)key, ns);
     free(*w); *w = o; *nb = on * 4;
 }
+// Two repairs of a compute module's own code, before the other rewrites (both from Banana Native, MIT):
+// - Workgroup barriers some lanes never reach (1c64793b): a reduction whose lanes return between rounds is fine on the Switch's GPU, which counts retired lanes out of a barrier;
+//   Vulkan leaves it undefined and Adreno waits for ever or reads half-written shared memory (Mario Tennis Fever). Every lane reaches every barrier, the retired ones'
+//   work skipped (vka_spv_reduction_barriers). DM_VK_REDUCE_BARRIERS=0 (live: modules made from now on): as built
+// - Huge compute shaders on Qualcomm's driver before 512.800 (1d98fac4): its compiler never comes back from thousands of if-blocks that assign one value each; those become
+//   OpSelect (vka_spv_local_selects). DM_VK_LOCAL_SELECTS=0 / 1 (live): never / for every driver; the size limit stays (256 KiB of SPIR-V)
+static void cs_repair(uint64_t key, const dmsh_vk_entry *e, uint32_t **w, size_t *nb) {
+    if (e->stage != DMSH_VK_STAGE_CS) return;
+    size_t on = 0; uint32_t *o;
+    if (*nb >= 256 * 1024 && VKA_ENV("DM_VK_LOCAL_SELECTS", vka_qcom_old(V.driver_id, V.props.driverVersion)) && (o = vka_spv_local_selects(*w, *nb / 4, &on))) {
+        VLOG("compute shader %016llx: if-blocks that assign one value made selects (%zu -> %zu words; DM_VK_LOCAL_SELECTS)", (unsigned long long)key, *nb / 4, on);
+        free(*w); *w = o; *nb = on * 4;
+    }
+    if (e->shared && VKA_ENV("DM_VK_REDUCE_BARRIERS", 1) && (o = vka_spv_reduction_barriers(*w, *nb / 4, &on))) {
+        static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("compute shader %016llx: lanes that return between workgroup barriers now reach them all (DM_VK_REDUCE_BARRIERS)", (unsigned long long)key);
+        free(*w); *w = o; *nb = on * 4;
+    }
+}
 static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn) {
     size_t nb = 0; uint32_t *w = spv_override(key, m->variant, &nb);
     if (!w) w = vka_shlib_spirv(L, m, &nb, err, errn);
     if (!w) { *why = err; return VK_NULL_HANDLE; }
     mesh_fragment(e, w, &nb);
+    cs_repair(key, e, &w, &nb);
     int stage = m->variant == DMSH_VK_MOD_MESH_COMPUTE ? DMSH_VK_STAGE_CS : m->variant == DMSH_VK_MOD_MESH_VERTEX ? DMSH_VK_STAGE_VS : e->stage;
     if (e->flags & DMSH_VK_F_SUBGROUP) { single_lane(key, stage, &w, &nb); shuffle_halves(key, stage, &w, &nb); quad_shuffle(key, stage, &w, &nb); }
     gs_fill(key, stage, &w, &nb);
@@ -639,6 +659,45 @@ int vka_shader_fs_inert(vka_shader *s) {
     __atomic_store_n(&s->fs_inert, r + 1, __ATOMIC_RELAXED);
     return r;
 }
+struct vka_vinmod { struct vka_vinmod *next; uint32_t u, s; VkShaderModule mod; };   // a module remade for a pair of masks (vertex inputs, colour outputs) or a variant (early tests)
+// ---------- Early depth-bounds tests (from Banana Native 1c64793b, MIT) ----------
+// A deferred material resolve draws the whole screen per material and keeps the pixels whose stored depth lies in the material's bounds (nvnCommandBufferSetDepthBounds). A
+// pixel shader that discards is tested late by the drivers, so each such draw shades every pixel of the screen. With depth and stencil writes off, one sample, no samples-passed
+// count and no other side effect, testing first gives the same picture: the module gets EarlyFragmentTests (vka_spv_early_bounds). vka_draw.c asks (vka_gkey.early_bounds) only
+// for a shader this says yes to, so no pipeline is split for nothing
+static uint32_t *early_words(vka_shader *s, int variant, size_t *on) {
+    const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, variant);
+    char err[256]; size_t nb = 0; uint32_t *w = m ? spv_override(s->key, m->variant, &nb) : NULL, *o = NULL;
+    if (!w && m) w = vka_shlib_spirv(s->lib, m, &nb, err, sizeof err);
+    if (w) { mesh_fragment(s->e, w, &nb); gm_page(s->key, &w, &nb); o = vka_spv_early_bounds(w, nb / 4, on); }
+    free(w); return o;
+}
+int vka_shader_early_ok(vka_shader *s) {
+    if (!s || !s->e || s->e->stage != DMSH_VK_STAGE_FS || (s->e->flags & DMSH_VK_F_SUBGROUP)) return 0;
+    int k = __atomic_load_n(&s->early_ok, __ATOMIC_RELAXED);
+    if (!k) { size_t on = 0; uint32_t *o = early_words(s, DMSH_VK_MOD_BASE, &on); k = o ? 2 : 1; free(o);
+              if (k == 2) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("pixel shader %016llx: its depth-bounds draws test before shading (DM_VK_EARLY_BOUNDS=0: after)", (unsigned long long)s->key); }
+              __atomic_store_n(&s->early_ok, k, __ATOMIC_RELAXED); }
+    return k == 2;
+}
+VkShaderModule vka_shader_early_module(vka_shader *s, int variant) {   // NULL: not made (the caller takes the module as it is)
+    mod_note(s);
+    pthread_mutex_lock(&g_mu);
+    for (struct vka_vinmod *v = s->early; v; v = v->next) if (v->u == (uint32_t)variant) { VkShaderModule m = v->mod; pthread_mutex_unlock(&g_mu); return m; }
+    pthread_mutex_unlock(&g_mu);
+    size_t on = 0; uint32_t *o = early_words(s, variant, &on); VkShaderModule mod = VK_NULL_HANDLE;
+    if (o) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
+             if (lib_csm(&ci, &mod)) mod = VK_NULL_HANDLE; }
+    free(o);
+    if (!mod) return VK_NULL_HANDLE;
+    pthread_mutex_lock(&g_mu);
+    for (struct vka_vinmod *x = s->early; x; x = x->next) if (x->u == (uint32_t)variant) { VkShaderModule had = x->mod; pthread_mutex_unlock(&g_mu); vk.vkDestroyShaderModule(V.dev, mod, NULL); return had; }
+    struct vka_vinmod *v = malloc(sizeof *v);
+    if (v) { *v = (struct vka_vinmod){s->early, (uint32_t)variant, 0, mod}; s->early = v; }
+    pthread_mutex_unlock(&g_mu);
+    if (!v) { vk.vkDestroyShaderModule(V.dev, mod, NULL); return VK_NULL_HANDLE; }
+    return mod;
+}
 // A pixel shader's components written per colour location (vka_foutcomp.h), read once from its base module's code as vka_shader_fs_inert reads it: the write mask
 // of each target leaves out the components the shader does not write (vka_draw.c). All four everywhere for a module that cannot be read
 uint32_t vka_shader_fout_comp(vka_shader *s) {
@@ -655,7 +714,6 @@ uint32_t vka_shader_fout_comp(vka_shader *s) {
     return r;
 }
 // The base vertex module with the inputs of umask / smask retyped (vka_spvpatch.c): made once per pair of masks, kept for the process like the base module
-struct vka_vinmod { struct vka_vinmod *next; uint32_t u, s; VkShaderModule mod; };
 VkShaderModule vka_shader_vin_module(vka_shader *s, uint32_t umask, uint32_t smask) {
     mod_note(s);
     pthread_mutex_lock(&g_mu);
@@ -733,7 +791,7 @@ VkShaderModule vka_shader_img_module(vka_shader *s, const vka_imgrt *rt) {
     int var = vka_shader_cs_variant(s);
     const dmsh_vk_module *m = n ? vka_shlib_module(s->lib, s->e, var) : NULL;
     size_t nb = 0; uint32_t *w = m ? vka_shlib_spirv(s->lib, m, &nb, err, sizeof err) : NULL;
-    if (w) mesh_fragment(s->e, w, &nb);
+    if (w) { mesh_fragment(s->e, w, &nb); cs_repair(s->key, s->e, &w, &nb); }
     if (w && (s->e->flags & DMSH_VK_F_SUBGROUP)) single_lane(s->key, s->e->stage >= DMSH_VK_STAGE_TS && !V.mesh ? DMSH_VK_STAGE_CS : s->e->stage, &w, &nb);
     size_t on = 0; uint32_t *o = w ? vka_spv_img_retype(w, nb / 4, sel, n, &on, err, sizeof err) : NULL;
     if (o) { VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
@@ -784,7 +842,8 @@ static void mod_trim(uint32_t idle) {
         for (struct vka_vinmod *x = s->vin, *nx; x; x = nx) { nx = x->next; mod_push(&v, &n, &cap, x->mod); free(x); }
         for (struct vka_vinmod *x = s->fout, *nx; x; x = nx) { nx = x->next; mod_push(&v, &n, &cap, x->mod); free(x); }
         for (struct vka_imgmod *x = s->imgm, *nx; x; x = nx) { nx = x->next; mod_push(&v, &n, &cap, x->mod); free(x); }
-        s->vin = s->fout = NULL; s->imgm = NULL;
+        for (struct vka_vinmod *x = s->early, *nx; x; x = nx) { nx = x->next; mod_push(&v, &n, &cap, x->mod); free(x); }
+        s->vin = s->fout = s->early = NULL; s->imgm = NULL;
         mod_push(&v, &n, &cap, s->gs_claim); s->gs_claim = VK_NULL_HANDLE;
         nsh += n > n0;
     }

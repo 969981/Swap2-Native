@@ -2,7 +2,7 @@
 
 ## Scope and outcome
 
-Compared Swap2's installed 0.1.3-beta and local source with pinned BananaNative v0.2.5 and v0.2.6. The latter was released on 2026-11-09, commit `c017e7b12b`. Public [release notes](https://git.eden-emu.dev/moceure/BananaNative/releases/tag/v0.2.6) report memory/session fixes, but still classify Zelda as experimental. This is a source comparison with Swap2 device evidence, not a same-phone BananaNative gameplay benchmark.
+Compared Swap2's installed 0.1.3-beta and local source with pinned BananaNative v0.2.5 and v0.2.6. The latter was released on 2026-11-09, commit `c017e7b12b`. Public [release notes](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/releases/tag/v0.2.6) report memory/session fixes, but still classify Zelda as experimental. This is a source comparison with Swap2 device evidence, not a same-phone BananaNative gameplay benchmark.
 
 The strongest missing semantic is the application-pool mapping limit: Swap2's installed Zelda pack explicitly contains `MEM_MAP_LIMIT=0`; BananaNative 0.2.5 explicitly enables it for Zelda, and 0.2.6 enables it by default. Texture-cache changes alone have not resolved Swap2's termination.
 
@@ -43,11 +43,11 @@ Subsequently implemented at the user's request: priorities 1-3 below. The compar
 
 ## Sources and reproducibility
 
-- [Pinned v0.2.5 Zelda profile](https://git.eden-emu.dev/moceure/BananaNative/src/tag/v0.2.5/dm/games/0400486024DEC000/game.tsv).
-- [Pinned v0.2.6 profile defaults](https://git.eden-emu.dev/moceure/BananaNative/src/tag/v0.2.6/dm/games/game.py).
-- [Pinned v0.2.6 memory mechanisms and caveats](https://git.eden-emu.dev/moceure/BananaNative/src/tag/v0.2.6/docs/reference/memory.md).
-- [Pinned v0.2.6 texture implementation](https://git.eden-emu.dev/moceure/BananaNative/src/tag/v0.2.6/dm/gfx/vk_android/vka_tex.c).
-- [Pinned v0.2.6 pipeline compiler](https://git.eden-emu.dev/moceure/BananaNative/src/tag/v0.2.6/dm/gfx/vk_android/vka_pso.c).
-- [Pinned v0.2.6 dirty tracking](https://git.eden-emu.dev/moceure/BananaNative/src/tag/v0.2.6/dm/gfx/nvn/nvn_dirty.c).
+- [Pinned v0.2.5 Zelda profile](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/tag/v0.2.5/dm/games/0400486024DEC000/game.tsv).
+- [Pinned v0.2.6 profile defaults](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/tag/v0.2.6/dm/games/game.py).
+- [Pinned v0.2.6 memory mechanisms and caveats](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/tag/v0.2.6/docs/reference/memory.md).
+- [Pinned v0.2.6 texture implementation](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/tag/v0.2.6/dm/gfx/vk_android/vka_tex.c).
+- [Pinned v0.2.6 pipeline compiler](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/tag/v0.2.6/dm/gfx/vk_android/vka_pso.c).
+- [Pinned v0.2.6 dirty tracking](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/tag/v0.2.6/dm/gfx/nvn/nvn_dirty.c).
 
 Selected downloaded source files, hashes and local diffs are under `output/analysis/banananative-v0.2.6/` (`sources.json`). Swap2's one-host runtime-profile architecture differs from upstream per-profile constants: do not overwrite its host/runtime interfaces or translator ABI wholesale.

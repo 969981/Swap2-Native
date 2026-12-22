@@ -1,6 +1,7 @@
 """Unreal console variables found by their registered names (dm/tools/ue_cvar.py) on synthetic code, no game files: UE 4.18's constructor form with the object loaded before the
 name, UE 4.2x / 5's register call with the value pointer stored after it (and a base constructor between), a lookup that only reads the name, a name registered twice, UTF-32 names,
 the next variable's registration not taken for this one's; and every profile's ue_fps_cvar is a name the rewriter looks for."""
+import re
 import struct
 import sys
 import unittest
@@ -96,6 +97,15 @@ class ProfileTest(unittest.TestCase):
         for g in game.all_games():
             v = g.get('ue_fps_cvar', '')
             if v: self.assertIn(v, ue_cvar.NAMES, f'{g.id}: ue_fps_cvar {v} is not in ue_cvar.py NAMES, so the rewriter does not look for it')
+
+
+class NamesTest(unittest.TestCase):
+    def test_names_fit_the_loader(self):   # dm.h module_t ue_cvar: loader.c dies on a fixups row past either size (r.DynamicRes.MinScreenPercentage is 32 characters)
+        h = (Path(__file__).resolve().parents[3] / 'dm/host/dm.h').read_text(encoding='utf-8')
+        m = re.search(r'struct \{ char name\[(\d+)\]; uint64_t off; \} ue_cvar\[(\d+)\]', h)
+        self.assertIsNotNone(m)
+        self.assertLessEqual(len(ue_cvar.NAMES), int(m[2]))
+        for n in ue_cvar.NAMES: self.assertLess(len(n), int(m[1]), n)
 
 
 if __name__ == '__main__':
