@@ -73,6 +73,10 @@ class ProfileFetchJvm(unittest.TestCase):
         out = self.run_('apply', self.cache, CHAIN)
         return {l.split()[1]: l for l in out if l.startswith('p ')}, [l for l in out if not l.startswith('p ')]
 
+    def test_invalid_urls_are_rejected_without_network(self):
+        self.assertEqual(self.run_('reject-url', 'http://example.invalid/'), ['reject not an https link: http://example.invalid/'])
+        self.assertEqual(self.run_('reject-url', 'https://bad host.invalid/'), ['reject invalid https link: https://bad host.invalid/'])
+
     def test_fetch_and_apply(self):
         self.serve_default()
         self.assertEqual(self.run_('fetch', self.cache, self.srv, CHAIN), ['fetch 3'])

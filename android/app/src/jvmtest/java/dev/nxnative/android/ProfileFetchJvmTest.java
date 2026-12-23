@@ -40,6 +40,10 @@ public final class ProfileFetchJvmTest {
             case "use":
                 System.out.println("use " + ProfileFetch.useDelta(new File(a[1]), a[2].equals("-") ? "" : a[2]));
                 break;
+            case "reject-url":
+                try { ProfileFetch.HTTPS.get(a[1], 1); throw new AssertionError("invalid URL accepted"); }
+                catch (IOException e) { System.out.println("reject " + e.getMessage()); }
+                break;
             default:
                 throw new IllegalArgumentException(a[0]);
         }
