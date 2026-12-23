@@ -4,7 +4,8 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -192,7 +193,10 @@ final class ProfileFetch {
     /** The real GET: https only, no redirect off https, no cookies or headers about the phone */
     static final Getter HTTPS = (url, max) -> {
         if (!url.startsWith("https://")) throw new IOException("not an https link: " + url);
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        URI uri;
+        try { uri = new URI(url); }
+        catch (URISyntaxException e) { throw new IOException("invalid https link: " + url, e); }
+        HttpURLConnection c = (HttpURLConnection) uri.toURL().openConnection();
         try {
             c.setRequestProperty("User-Agent", "Swap2-Native-profiles");
             c.setConnectTimeout(10000);
