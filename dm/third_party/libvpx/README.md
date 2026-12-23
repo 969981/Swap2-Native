@@ -1,6 +1,6 @@
 # libvpx (VP8 / VP9 decoder subset)
 
-The VP8 and VP9 decoders from libvpx v1.17.0 (upstream commit `6df3ec3`, 2026-08-20), unmodified. Upstream: <https://chromium.googlesource.com/webm/libvpx> (mirror <https://github.com/webmproject/libvpx>).
+The VP8 and VP9 decoders from libvpx v1.17.0 (upstream commit `6df3ec3`, 2026-08-20), with the local row-MT fix below. Upstream: <https://chromium.googlesource.com/webm/libvpx> (mirror <https://github.com/webmproject/libvpx>).
 License: BSD 3-Clause, see `LICENSE`; the patent grant is in `PATENTS`, the authors in `AUTHORS`.
 The host decodes the games' VP8 and VP9 movies with it (`dm/host/hle_movie.c`, Fire Emblem Engage's cutscenes and Pokemon Brilliant Diamond's opening movies). `dm/host/Makefile` builds every `.c` here into `gen/vpx/libvpx.a`; the iOS build compiles the same files (`dm/ios/tools/gen_build.py` reads them from the Makefile).
 
@@ -15,3 +15,5 @@ make libvpx.a V=1
 ```
 
 The `-c` lines of that build give the source list (without the generated `vpx_config.c`), and the `.d` files give the headers.
+
+Local change (from upstream nxnative 486d4ee7a1, its issue #4296): `vp9_dec_alloc_row_mt_mem` (`vp9/decoder/vp9_decoder.c`) frees what it already allocated (`vp9_dec_free_row_mt_mem`) when an allocation fails, and writes `num_sbs` only after every allocation succeeds. Before, `num_sbs` / `num_jobs` stayed set beside NULL buffers, and the next frame of the same size wrote through NULL in `decode_tiles_row_wise_mt`. Also, `vp9_dec_free_row_mt_mem` resets both counts, `vp9_jobq_alloc` (`vp9/decoder/vp9_decodeframe.c`) clears `jobq_buf` / `jobq_size` before resizing, and `vp9_decoder_remove` deinits the job queue only when `jobq_buf` is set. Test: `t_movie_vpx` (`vp9_row_mt_oom`); see [the reference entry](../../../docs/reference/movies.md#a-vp9-movie-crashes-after-libvpx-runs-out-of-memory).
