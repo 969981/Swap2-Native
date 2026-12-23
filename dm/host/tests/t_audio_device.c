@@ -115,7 +115,10 @@ void *objmap_get(const void *key) { assert(key == object.key); return object.val
 void objmap_put(const void *key, void *value) { assert(!object.key); object.key = key; object.value = value; }
 void *objmap_del(const void *key) { assert(key == object.key); void *value = object.value; object.key = NULL; object.value = NULL; return value; }
 void hle_signal_system_event(void *g) { (void)g; }
-void hle_bind_system_event(void *g, int autoclear) { (void)g; (void)autoclear; }
+// This isolated audio test binds one mock event; preserve its existing signal observer.
+static _Atomic(void *) bound_audio_event;
+void hle_bind_system_event(void *g, int autoclear) { (void)autoclear; atomic_store(&bound_audio_event, g); }
+int hle_signal_bound_system_event(void *g) { if (!g || g != atomic_load(&bound_audio_event)) return 0; hle_signal_system_event(g); return 1; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
 int dm_guest_as_contains(uintptr_t a) { (void)a; return 0; }   // hle_svc.c: no guest address space in the unit test, so the big-stack take-overs (Start / Stop / CloseAudioOut, hle_bigstack.c) run on the calling host stack
 void dm_host_helper_qos(qos_class_t q) { (void)q; }
