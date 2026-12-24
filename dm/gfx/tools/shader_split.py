@@ -263,6 +263,9 @@ def bahs_shaders(d, label):
         code, ctl = d[region + off:region + off + n], d[c:c + csz]
         st = nvn2_stage(ctl, code) if nvn2 else 'cs' if code[:4] == CS_MAGIC else sph_stage(code) if code[:4] == GFX_MAGIC else None
         if not st or check(label, st, ctl, code): continue
+        # An NVN2 section names the length of its fixed part at +0xc4, which a compute shader's resource counts (+0xa9..+0xbb, dmsh_build.py job_for) lie in: a compute entry shorter
+        # than that is a row of another table (Tears of the Kingdom's Switch 2 Edition, AglShader.sharcb@0x46bc: 0xa0 bytes over the real section at 0x48c8; job_for's IndexError)
+        if nvn2 and st == 'cs' and (c + 0xc8 > len(d) or csz < struct.unpack_from('<I', d, c + 0xc4)[0]): continue
         out.append((f'{label}#BAHS@{a:#x}', st, ctl, code, c))
     # A program entry never lies inside a control section. An NVN2 section's +0x38..+0x47 (instruction length, c1 start and end, code length: 0x1100, 0, 0x1100, 0x1100) reads as
     # an entry whose offset, control length and control distance are all that length. Each section counts with its own length (ctl_len), not the length an entry gives it, which
@@ -2196,10 +2199,14 @@ def ue_inline_shaders(d, label, out):
     seen = set()
     def take_lslg(s, at):
         if at in seen: return
+        if uepak.lslg_ray(s):   # (Persona 3 Reload's Switch 2 packages: 7 of 27,384 records)
+            print(f'[RED] {label}#UE{at:x}: unsupported NVN2 ray shader (LSLG tag {s[4:6].decode("latin1")}), left out', flush=True)
+            seen.add(at); return
         rec = uepak.lslg(s)
         if not rec: red(f'{label}: the shader record at {at:#x} is not an LSLG record of the known layout')
         tag, ctl, code = rec; st = UE_TAG.get(tag)
         if not st: red(f'{label}: the shader record at {at:#x} has stage tag {tag}')
+        if nvn2_ctl(ctl) and nvn2_stage(ctl, code) != st: red(f'{label}: the shader record at {at:#x} has stage tag {tag} and an NVN2 control section of stage {nvn2_stage(ctl, code)}')
         why = check(label, st, ctl, code)
         if why: red(f'{label}: shader at {at:#x} ({st}): {why}')
         seen.add(at)
@@ -2419,7 +2426,12 @@ def slct_shaders(d, base, label):
 
 def monolith_shaders(d, label, out):
     """Scan decoded archive entries and their XBC1 streams without relying on
-    extensions: model streams and map data embed HCPS alongside other assets."""
+    extensions: model streams and map data embed HCPS alongside other assets.
+    A member that is an NDSR pack (the upscaler's shaders: Xenoblade Chronicles X: Definitive Edition's Switch 2 Edition keeps 36 in one XBC1 member of stso.ard) is read as one;
+    when that gives no shader, it is searched as any other member"""
+    if d[:4] == b'NDSR':
+        got = ndsr_shaders(d, label)
+        if got: out.extend(got); return
     pos = 0; compressed = []
     # Separate literal scans use Python's fast substring search. Alternation's
     # character-set search is costly across the archive's decoded texture data.
