@@ -594,16 +594,35 @@ def sage_sections(data):
     return None
 
 
+LSLG_RAY = (b'S1', b'S2', b'S3')   # an LSLG record's stage tags of NVN2 ray tracing records (Persona 3 Reload's Switch 2 packages)
+
 def lslg(s):
     """A decoded Switch shader (LSLG): 'LSLG', a stage tag (SV vertex, SP pixel, SC compute, ...), a header with the shader's source name, then u32 code length, the code area,
-    u32 control length and the control section (0x880 bytes), and a short tail (24 or 29 bytes). → (tag, control section, code area), or None if the layout differs"""
+    u32 control length and the control section (0x880 bytes), and a short tail (24 or 29 bytes). → (tag, control section, code area), or None if the layout differs.
+    Switch 2 records (Unreal Engine 4.27: Persona 3 Reload) keep the layout with an NVN2 control section (version 0xc9), which names its code area's length at +0x44 (+0x704 in a
+    Switch 1 section)"""
     if s[:4] != b'LSLG': return None
     k = s.find(b'\x34\x12\x76\x98')
-    if k < 8 or k + 0x708 > len(s): return None
-    nctl, ncode = struct.unpack_from('<I', s, k - 4)[0], struct.unpack_from('<I', s, k + 0x704)[0]
+    if k < 8 or k + 8 > len(s): return None
+    at = 0x44 if s[k + 4:k + 8] == b'\xc9\0\0\0' else 0x704
+    if k + at + 4 > len(s): return None
+    nctl, ncode = struct.unpack_from('<I', s, k - 4)[0], struct.unpack_from('<I', s, k + at)[0]
     c = k - 4 - ncode
     if c < 4 or struct.unpack_from('<I', s, c - 4)[0] != ncode or k + nctl > len(s): return None
     return s[4:6].decode('latin1'), s[k:k + nctl], s[c:c + ncode]
+
+def lslg_ray(s):
+    """1 = an NVN2 ray tracing LSLG record (tag S1, S2 or S3: Persona 3 Reload's Switch 2 packages; one, a hit group, holds two modules): the translator takes no ray stage, so its
+    caller leaves it out. Every NVN2 control section in it must be one of stage byte 8 (+0x56) whose code length (+0x44) is a code area found in the record, with its u32 length
+    in front; anything else is a damaged record, which lslg then refuses as before"""
+    if s[:4] != b'LSLG' or s[4:6] not in LSLG_RAY: return 0
+    mark, n, k = b'\x34\x12\x76\x98\xc9\0\0\0', 0, s.find(b'\x34\x12\x76\x98\xc9\0\0\0')
+    while k != -1:
+        if k + 0x57 > len(s) or s[k + 0x56] != 8: return 0
+        ncode = struct.unpack_from('<I', s, k + 0x44)[0]
+        if not ncode or s.find(struct.pack('<I', ncode), 8, k) == -1: return 0
+        n += 1; k = s.find(mark, k + len(mark))
+    return 1 if n else 0
 
 if __name__ == '__main__':
     try:

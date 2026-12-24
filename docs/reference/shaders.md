@@ -51,6 +51,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Not an entry:** words inside a control section of an entry already found can read as an entry (`{offset, 0, length, rel}` with plausible values): [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md)'s `agl_common.sharcb` has three lengths of 0x1100 at +0x38 of the section at 0x357b8, which read as an entry at 0x357f0 whose `rel` lands on another real control section; it paired a compute section with vertex code, and the translator met the vertex SPH as opcode 0x481. `bahs_shaders` now skips windows inside the control sections of the entries it took.
 - **Found on:** [Super Mario 3D World + Bowser's Fury](../../dm/games/010028600EBDA000/README.md) (BAHS version 9); the false entries also on [Donkey Kong Bananza](../../dm/games/040074A01BF12000/README.md#found-on-this-game) (two vertex keys, `agl_technique.sharcb` and `agl_common.sharcb`).
 
+### A row of another table read as a BAHS compute entry
+
+- **Symptom:** `dmsh_build.py` (`job_for`, which the Android shader build runs too) stops with `IndexError: index out of range` on one compute shader of an agl BAHS file.
+- **Cause:** `bahs_shaders` finds entries by scanning the table area, and a row of another table can read as one: in Tears of the Kingdom's Switch 2 Edition (1.4.3), `AglShader.sharcb@0x46bc` gives 0xa0 control bytes whose distance lands on the real compute section at 0x48c8. `job_for` reads a compute section's resource counts up to +0xbb, past those 0xa0 bytes. Here the file's binary array ([Not an entry](#bahs-in-agl-sharcb)) already leaves that row out (313 entries, the real one at 0x48c8, with or without the rule below); a file whose array does not read back keeps every candidate.
+- **Fix:** an NVN2 section names the length of its fixed part at +0xc4; a compute entry whose control length is shorter than that is left out (`shader_split.py` `bahs_shaders`). Graphics entries are not measured: `job_for` reads none of those bytes for them, and a registered map may list one. The idea is from Asterwake's pull request #100 (by Drik0, GPL; the code here is this tree's own).
+- **Check:** `dm/tools/tests/test_split_nvn2_records.py` (`BahsComputeEntryLength`). Tears of the Kingdom's Switch 2 Edition, read in place from its `.nup` (the agl and shader packages, 57,435 entries): the same entries before and after.
+- **Found on:** The Legend of Zelda: Tears of the Kingdom's Switch 2 Edition, by Asterwake (no profile here).
+
 ### Zstd files recognised by their magic
 
 - **Symptom:** `shader_split.py` finds 0 shaders in a RomFS of zstd files named `.zst`.
@@ -247,6 +255,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** [Xenoblade Chronicles 3](../../dm/games/010074F013262000/README.md#files-and-shaders), whose note records the census and runtime key checks; [Xenoblade Chronicles 2](../../dm/games/0100E95004038000/README.md#files-and-shaders), with the same archive and standalone SLCT layouts on SDK 3.5.0; [Xenoblade Chronicles: Definitive Edition](../../dm/games/0100FF500E34A000/README.md#files-and-shaders), with loose containers.
 - **Format references:** [ARH1 layout](https://github.com/roccodev/ard-tools/blob/master/docs/arh1.md), [xc3_lib shader structures](https://github.com/ScanMountGoat/xc3_lib/blob/main/xc3_lib/src/spch.rs). The reader's lengths and keys were checked against the supplied game files.
 
+### An NDSR pack stored inside a Monolith archive
+
+- **Symptom:** the split of a Monolith game finds none of the upscaler's shaders and names no problem.
+- **Cause:** the upscaler's shaders are one NDSR pack, an XBC1 member of `stso.ard` in Xenoblade Chronicles X: Definitive Edition's Switch 2 Edition (36 shaders: 3 vertex, 3 pixel, 30 compute). `monolith_shaders` searched a decoded member for HCPS programs and GLSLC outputs only; `ndsr_shaders` read loose files and members of other containers.
+- **Fix:** `monolith_shaders` reads a member that starts with `NDSR` with `ndsr_shaders`; when that gives no shader, the member is searched as before. The rule is upstream nxnative's (d9a70339a, found on Xenoblade Chronicles 2's Switch 2 Edition), as Asterwake's pull request #99 (by Drik0, GPL) brings it; the code here is this tree's own.
+- **Check:** `dm/tools/tests/test_split_nvn2_records.py` (`NdsrInMonolith`: a pack in a zlib XBC1 member; a member that only starts with the magic). Not run on the game's files (none here).
+- **Found on:** Xenoblade Chronicles X: Definitive Edition's Switch 2 Edition, by Asterwake (no profile here).
+
 ### Needle shader containers in main and GFD archives
 
 - **Symptom:** the split finds no shaders, although `main` contains NVN control sections; it reports that no data record or code-address pair identifies their code areas.
@@ -412,6 +428,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **How it is stored:** a version 11 pak (Zlib blocks, index not encrypted) with no `.ushaderbytecode`: the project turned `bShareMaterialShaderCode` off, so each material keeps its shaders in its own `.uexp` and the engine's global shaders are in `Engine/GlobalShaderCache-SF_GLSL_SWITCH.bin`, as in [Unreal Engine 4.18](#unreal-engine-418-shaders-inline-in-cooked-packages). Unreal 4.27 serializes each one as an entry of `FShaderMapResourceCode`: the code (`i32` length, then an LZ4 block, the engine's shader compression since 4.26), the raw size (`i32`) and the frequency (`u8`).
 - **Reader:** `uepak.py` `inline_shaders` tells such a pak from one with archives by its directory index (cooked packages and no `.ushaderbytecode`; an encrypted index is taken for one with archives), and `shader_split.py` `ue_legacy_jobs` reads it file by file, Zlib and LZ4 blocks decoded in Python (`Pak.read`), so no host runs. `ue_inline_shaders` finds each LZ4 block by its first literals, the record's `LSLG`, with the token and literal length bytes in front of it, and takes it when it decodes to exactly the raw size after the block.
 - **Found on:** [OCTOPATH TRAVELER II](../../dm/games/0100A3501946E000/README.md): 13,980 unique shaders (1,910 vertex, 11,346 pixel, 694 compute, 30 geometry) from the 3.3 GB pak in 13 s.
+
+### Inline LSLG records with a Switch 2 control section
+
+- **Symptom:** the split of a Switch 2 Unreal Engine 4.27 game refuses its packages: `the shader record at 0x… is not an LSLG record of the known layout`.
+- **Cause:** Persona 3 Reload's records keep the LSLG layout with an NVN2 control section (version 0xc9), which names its code area's length at +0x44; `uepak.lslg` read it at a Switch 1 section's +0x704. Seven of its records (tags `S1`, `S2`, `S3`; control stage byte 8) are ray tracing modules, one of them a hit group with two.
+- **Fix:** `uepak.lslg` takes the length where the section's version says. `ue_inline_shaders` checks an NVN2 record's stage tag against its control section, and leaves a ray tracing record out with a `[RED]` line (`uepak.lslg_ray`: every NVN2 control section in it of stage byte 8, each with its code length found in the record), so its file's other shaders stay; anything else that does not read stops its file, as before. The idea is from Asterwake's pull request #101 (by Drik0, GPL), which also checks the ray records' module table; that check is not here, and upstream nxnative (f8a045a7f) keeps those modules instead. The code here is this tree's own.
+- **Check:** `dm/tools/tests/test_split_nvn2_records.py` (`LslgNvn2`: an NVN2 record read and taken, a Switch 1 record as before, a tag that disagrees with its section, a ray record left out). Not run on the game's files (none here).
+- **Found on:** Persona 3 Reload (Switch 2), by Asterwake (no profile here).
 
 ### Unreal Engine 3 shader caches (Oodle packages)
 
