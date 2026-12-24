@@ -271,14 +271,18 @@ void vka_event_replayed(volatile uint32_t *w, uint32_t mode, uint32_t v) {
     vka_qtrace(QT_SIGNAL, g_qs.cur->serial, g_qs.cur->fence, 0, mode, v, qs_ev_value(&g_qs, w), 0, w);
 }
 // A CPU thread blocks on fence (vka_wait_done) until vka_worker_cpu_wait_end. A park that holds that fence back is released only once the worker is stuck: nothing left
-// to replay, no parked wait that holds, for QS_STUCK_NS; then the producer is not coming while that thread waits (the GPU would not leave it waiting for work the game has
-// not submitted yet). From upstream Banana Native v0.2.8-v0.3.0 (issue #98). Before 2026-11-23 the park was released as soon as the job queue was empty (2026-11-13:
+// to replay, no parked wait that holds, and the GPU has run out of work for DM_VK_PARK_CPU_MS (below); then the producer is not coming while that thread waits (the GPU
+// would not leave it waiting for work the game has not submitted yet). From upstream Banana Native v0.2.8-v0.3.0 (issue #98), where the time ran from the worker getting
+// stuck (QS_STUCK_NS) even while the GPU still worked for the thread that sets the event (vka_qsched.h qs_cpu_hold_step, 2026-12-23). Before 2026-11-23 the park was released as soon as the job queue was empty (2026-11-13:
 // DM_VK_EVENT_CPU_DEFER), or the wait passed when a CPU thread waited for its fence or a later one: Ocarina of Time's queues 1 and 5 hand each other events within a frame
 // while its game thread already waits for queue 1's fence, the producer came from the game a moment later, and the consumer ran before it. In Hyrule Field on Qualcomm
 // 891.14 34 frames in two minutes had no grass, plants or fog, against none with DM_VK_EVENT_WAIT=0 (its note). Whole triangles of Link flashing white at his house door
 // (2026-11-13) were the same order
 enum { QS_STUCK_NS = 2000000 };
-static _Atomic int g_cpu_nwait; static uint64_t g_stuck_t;   // how many CPU threads block on a fence; since when the worker is stuck (worker thread)
+static _Atomic int g_cpu_nwait; static qs_cpu_hold g_hold;   // how many CPU threads block on a fence; since when the worker is stuck, and the GPU idle (worker thread)
+// DM_VK_PARK_CPU_MS=<ms> (live, default 2, as the gates): the parks are given up for a CPU wait only once the GPU has run out of work and that many ms more have gone by
+// (vka_qsched.h qs_cpu_hold_step); -1: 2 ms after the worker got stuck, whatever the GPU does (before 2026-12-23)
+static int64_t park_cpu_ns(void) { double ms = VKA_ENVF("DM_VK_PARK_CPU_MS", 2); return ms < 0 ? -1 : (int64_t)(ms * 1e6); }
 uint64_t vka_worker_cpu_blocked(void) { return atomic_load(&g_cpu_nwait) > 0 ? atomic_load(&g_cpu_want) : 0; }   // the fence CPU threads block on (0: none)
 int vka_worker_cpu_wait(uint64_t fence) {
     if (t_worker || g_qs_on <= 0) return 0;
@@ -296,13 +300,11 @@ void vka_worker_cpu_wait_end(int was) {
 }
 // The parked queues whose waits hold now (held: only when a poll was asked for); with nothing to replay (have: a job was taken), a CPU wait's release once stuck
 static void qs_step(int asked, int have) {
-    if (!qs_parked(&g_qs)) { g_stuck_t = 0; return; }
-    int moved = asked || !atomic_load(&g_park_hold) ? qs_poll(&g_qs) : 0;
-    uint64_t want = vka_worker_cpu_blocked();
-    if (moved || have || !qs_parked(&g_qs) || !want || want < qs_park_min(&g_qs)) g_stuck_t = 0;
-    else if (!g_stuck_t) g_stuck_t = wns();
-    else if (wns() - g_stuck_t >= QS_STUCK_NS) { qs_force_all(&g_qs, QS_WHY_CPU_WAIT); g_stuck_t = 0; }
-    qs_publish();
+    int parked = qs_parked(&g_qs), moved = parked && (asked || !atomic_load(&g_park_hold)) ? qs_poll(&g_qs) : 0;
+    uint64_t want = parked ? vka_worker_cpu_blocked() : 0;
+    int stuck = parked && !moved && !have && qs_parked(&g_qs) && want && want >= qs_park_min(&g_qs);
+    if (qs_cpu_hold_step(&g_hold, stuck, stuck && vka_done() >= vka_fence_queued(), wns(), park_cpu_ns(), QS_STUCK_NS)) qs_force_all(&g_qs, QS_WHY_CPU_WAIT);
+    if (parked) qs_publish();
 }
 static void qs_stats(uint64_t ticket) {
     static uint64_t p0, w0, r0, f0[QS_NWHY], pq0, po0, pm0, g0, gw0, gc0, gt0, gn0;
@@ -321,6 +323,10 @@ static void qs_stats(uint64_t ticket) {
                                    (unsigned long long)ticket, (unsigned long long)(g_qs.n_gate - g0), (gw - gw0 + gc - gc0 + gt - gt0) ? (gn - gn0) / 1e6 / (double)(gw - gw0 + gc - gc0 + gt - gt0) : 0.0,
                                    (unsigned long long)(gw - gw0), (unsigned long long)(gc - gc0), (unsigned long long)(gt - gt0));
     }
+    static uint64_t k0;
+    if (g_hold.n_kept - k0) VLOG("GPU waits a CPU wait would have given up after 2 ms up to present %llu: %llu kept until their producer (the GPU was still busy), the longest %.1f ms (DM_VK_PARK_CPU_MS)",
+                                 (unsigned long long)ticket, (unsigned long long)(g_hold.n_kept - k0), g_hold.longest / 1e6);
+    k0 = g_hold.n_kept; g_hold.longest = 0;
     g0 = g_qs.n_gate; gw0 = gw; gc0 = gc; gt0 = gt; gn0 = gn;
     p0 = g_qs.n_park; w0 = g_qs.n_whole; r0 = g_qs.n_release; memcpy(f0, g_qs.n_force, sizeof f0);
     pq0 = g_qs.n_pass_queued; po0 = g_qs.n_pass_old; pm0 = g_qs.n_pass_mem;
