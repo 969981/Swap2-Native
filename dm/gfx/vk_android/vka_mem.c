@@ -569,9 +569,8 @@ static void seg_free(const seg_t *s, int waited, uint64_t fence) {
 // higher peak (the Vulkan memory is freed before it). DM_VK_UNPLACE_MREMAP=1: the move, as before
 static void *sw_mremap_to(void *from, size_t n, uintptr_t to) { long r = syscall(__NR_mremap, from, n, n, MREMAP_MAYMOVE | MREMAP_FIXED, to); if (r == -1) { g_sw_fail = 1; return MAP_FAILED; } return (void *)r; }
 static int unplace_mremap(void) { static int v = -1; if (v < 0) { v = VKA_ENV("DM_VK_UNPLACE_MREMAP", 0) != 0; if (v) VLOG("DM_VK_UNPLACE_MREMAP=1: pool memory given back is moved over its range with mremap (its maps do not merge with their neighbours)"); } return v; }
-static void unplace(const seg_t *sp) {
+static void unplace_at(const seg_t *sp, uint64_t fence) {   // fence: the GPU's last work that may use it (unplace: every fence reserved so far)
     seg_t s = *sp; size_t n = s.hi - s.lo;
-    uint64_t fence = vka_fence_last();
     int waited = vka_wait_done(fence, vka_hang_ns()) && !vka_hung();
     nvn_dirty_hold((const void *)s.lo, n);   // (after the wait: see the note above prot_known; released after swap_end)
     prun pr[MAXRUN]; int npr = prot_runs(s.lo, s.hi, pr, MAXRUN), exact = prot_known(pr, &npr, s.lo, s.hi);
@@ -632,7 +631,9 @@ static void unplace(const seg_t *sp) {
     uint64_t left = vka_mem_placed_bytes(NULL);
     static int nlog; if (nlog++ < 4) VLOG("pool memory %#lx+%#zx given back as anonymous memory (%.2f GiB placed)", (unsigned long)s.lo, n, left / 1073741824.0);
 }
-static void unplace_all(segvec *v) { for (int i = 0; i < v->n; i++) { unplace(&v->s[i]); pend_done(v->s[i].lo, v->s[i].hi); } free(v->s); *v = (segvec){0}; }
+static void unplace(const seg_t *sp) { unplace_at(sp, vka_fence_last()); }
+static void unplace_all_at(segvec *v, uint64_t fence) { for (int i = 0; i < v->n; i++) { if (fence) unplace_at(&v->s[i], fence); else unplace(&v->s[i]); pend_done(v->s[i].lo, v->s[i].hi); } free(v->s); *v = (segvec){0}; }
+static void unplace_all(segvec *v) { unplace_all_at(v, 0); }
 
 // The segments one pool holds references on (by start, and the segment's id: a reference whose segment was given back under the live pool by vka_mem_release names
 // no segment in the table any more, also when another segment was placed at the same start since)
@@ -933,7 +934,7 @@ int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
 // so a granule no buffer or texture lies in is one the GPU is never sent to. A range given to the GPU across a granule placed earlier and one placed now lies in two
 // segments, and lookups over the whole range would fail there (vka_addr: index buffers, indirect arguments, storage buffers): the segments are joined into one at the
 // replay's next submission (Joining parts, below)
-typedef struct { uintptr_t mem; uint64_t size; seglist segs; int lazy, part; uint64_t id, pbytes; uint32_t nparts, nspan; uint64_t *gmap; } pool_ent;   // gmap: a pool placed by parts, one bit a granule placed (under g_pmu)   // lazy: 1 not (wholly) placed yet, 2 being placed (mtl_pool_need); part: placed by parts (pbytes placed so far, in nparts placements); id: unique (two pools may share a start)
+typedef struct { uintptr_t mem; uint64_t size; seglist segs; int lazy, part; uint64_t id, pbytes; uint32_t nparts, nspan; uint64_t *gmap, f0; } pool_ent;   // f0: the last fence reserved when its first part was placed (parts_grow)   // gmap: a pool placed by parts, one bit a granule placed (under g_pmu)   // lazy: 1 not (wholly) placed yet, 2 being placed (mtl_pool_need); part: placed by parts (pbytes placed so far, in nparts placements); id: unique (two pools may share a start)
 static pool_ent *g_pool; static int g_npool, g_poolcap;
 static pthread_mutex_t g_pmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_lzcv = PTHREAD_COND_INITIALIZER;   // g_lzcv: a placement by mtl_pool_need ended
 static _Atomic int g_nlazy; static uint64_t g_lazy_bytes, g_pool_id;   // pools not (wholly) placed yet and their bytes not placed (g_lazy_bytes, g_pool_id under g_pmu)
@@ -1070,6 +1071,48 @@ static void join_placed(const pool_ent *p, uintptr_t a, uintptr_t e, const char 
 // themselves, hle_nvn.c), so its ask places the parts and queues no join: Kirby and the Forgotten Land's 1.4 GiB shader-code pool grew one segment to 352 MiB by
 // joins for textures, each join longer than the last (17 to 84 ms of a frame), until one more was past DM_VK_PLACE_JOIN_MB and refused ([RED] … which are not joined).
 // A command that names an address in the range still asks with join (mtl_pool_need), and joins its own range then
+// Growing a part (DM_VK_PLACE_GROW, live, default 1; 0: a part beside the others and a join at the next submission, as before 2026-12-23). An ask [lo, hi) of a pool
+// placed by parts that lies across parts placed since the game's last submission: no command can name those parts yet, so they are given back (their bytes kept, as at
+// any give-back) and one part is placed over them and the ask. A join instead places the new part beside them and, at the next submission, one allocation over all of
+// them before the old ones are freed: their bytes twice. Ocarina of Time makes an area's terrain pool so at every load: a buffer of 64 bytes at its start, one of
+// 32-51 MiB, then one to the pool's end (99-231 MiB); Alpine 2.0.729 found the join there (2.8 s and the game killed on an 8 GB phone, its notes and source, GPL;
+// the idea only, the code our own). Safe only while nothing can hold the parts: every submission reserved is handed to the queue (the replay thread records none that
+// could look them up; a lookup after the detach misses and waits for this placement), no gate holds one back, and no submission was reserved since the first part.
+// Checked again under g_rw before the parts leave the table; the give-back then waits only for that fence (*f: the GPU may still read them), not for later work the
+// replay thread may be recording, which could wait for this pool. Caller holds g_pl (released while the parts go). *lo, *hi grow over the parts; *was: their ranges
+// (put back if the grown part cannot be placed). Returns the bytes given back
+static int grow_on(void) { return VKA_ENV("DM_VK_PLACE_GROW", 1) != 0; }
+static int grow_quiet(const pool_ent *pe) { uint64_t f = vka_fence_last(); return f == pe->f0 && vka_fence_queued() >= f && !vka_gate_pending(); }
+static uint64_t parts_grow(const pool_ent *pe, seglist *l, uintptr_t *lo, uintptr_t *hi, segvec *was) {
+    if (!pe->nparts || !l->n || !grow_on() || !grow_quiet(pe)) return 0;
+    uintptr_t al = pg_align(); uint64_t a = *lo, e = *hi, cap = join_cap(), n;
+    if (V.max_alloc && (!cap || V.max_alloc < cap)) cap = cap ? V.max_alloc : 0;
+    uint64_t *slo = malloc((size_t)l->n * 2 * sizeof *slo); int *refs = malloc((size_t)l->n * sizeof *refs);
+    if (!slo || !refs) { free(slo); free(refs); return 0; }
+    int bad = 0;
+    for (int j = 0; j < l->n && !bad; j++) {   // (the table changes only under g_pl, held: read without g_rw, as cover reads it)
+        int k = sg_find(l->lo[j]); if (k < 0 || !sl_is(l, j, &g_sg[k])) { bad = 1; break; }
+        slo[j] = g_sg[k].lo; slo[l->n + j] = g_sg[k].hi; refs[j] = g_sg[k].refs;
+    }
+    n = bad ? 0 : vkp_grow(slo, slo + l->n, refs, l->n, pe->mem & ~(al - 1), (pe->mem + pe->size + al - 1) & ~(uint64_t)(al - 1), cap, &a, &e);
+    free(slo); free(refs);
+    if (!n) return 0;
+    segvec v = {0}; uint64_t f = 0;
+    pthread_rwlock_wrlock(&g_rw);
+    if (grow_quiet(pe)) {
+        f = pe->f0;
+        for (int j = 0; j < l->n;) {
+            int k = sg_find(l->lo[j]);
+            if (g_sg[k].hi <= *lo || g_sg[k].lo >= *hi) { j++; continue; }
+            detach(k, &v); l->n--; l->lo[j] = l->lo[l->n]; l->id[j] = l->id[l->n];
+        }
+    }
+    pthread_rwlock_unlock(&g_rw);
+    if (!v.n) return 0;
+    was->s = malloc((size_t)v.n * sizeof *v.s); if (was->s) { memcpy(was->s, v.s, (size_t)v.n * sizeof *v.s); was->n = v.n; }
+    pthread_mutex_unlock(&g_pl); unplace_all_at(&v, f); pthread_mutex_lock(&g_pl);   // (f 0: no submission yet: the last reserved, as any give-back)
+    *lo = a; *hi = e; return n;
+}
 static void pool_need(const void *addr, uint64_t len, const char *why, int join);
 void mtl_pool_need(const void *addr, uint64_t len, const char *why) { pool_need(addr, len, why, 1); }
 void mtl_pool_place(const void *addr, uint64_t len, const char *why) { pool_need(addr, len, why, 0); }
@@ -1103,7 +1146,14 @@ static void pool_need(const void *addr, uint64_t len, const char *why, int join)
         if (whole && pe.part) VLOG("memory pool %#lx+%#llx (placed by parts): placing the rest of it whole (%.0f MiB) for %#lx+%#lx (%s)", (unsigned long)pe.mem, (unsigned long long)pe.size,
                                    (pe.size - pe.pbytes) / 1048576.0, (unsigned long)a, (unsigned long)(e - a), why);   // (before: it takes seconds for a pool of GiB)
         pthread_mutex_lock(&g_pl);
+        uint64_t f0 = pe.nparts ? pe.f0 : vka_fence_last(); uintptr_t wlo = plo, whi = phi; segvec was = {0};
+        uint64_t grown = whole || !join ? 0 : parts_grow(&pe, &l, &plo, &phi, &was);
         int placed = place_pool(plo, phi - plo, &l, &lg, &tot, &mine);
+        if (grown && !placed) {   // no memory for one part over all of it: the parts as they were, then the ask's own
+            for (int i = 0; i < was.n; i++) place_pool(was.s[i].lo, was.s[i].hi - was.s[i].lo, &l, &lg, &tot, NULL);
+            plo = wlo; phi = whi; placed = place_pool(plo, phi - plo, &l, &lg, &tot, &mine); grown = 0;
+        }
+        free(was.s); mine -= grown < mine ? grown : mine;   // (the parts' bytes were counted when they were placed)
         if (placed && !whole && join) span = !vka_addr(sa, se - sa, NULL, NULL, NULL);   // (an ask that only places has nothing to report)
         pthread_mutex_unlock(&g_pl);
         pthread_mutex_lock(&g_pmu);   // (mtl_pool_del waits while the pool is being placed: it is still in the table)
@@ -1116,6 +1166,7 @@ static void pool_need(const void *addr, uint64_t len, const char *why, int join)
                 if (placed && !whole) parts_mark(p, plo, phi);
             }
             if (mine) p->nparts++;
+            p->f0 = f0;
             if (span) { p->nspan++; joinq = join_queue(pe.id, sa, se, why); }
             nparts = p->nparts; nspan = span ? p->nspan : 0;
             break;
@@ -1131,6 +1182,8 @@ static void pool_need(const void *addr, uint64_t len, const char *why, int join)
         else if (!whole && mine && (nparts <= 8 || !(nparts & 63)))
             VLOG("memory pool %#lx+%#llx: part %u, %#llx+%#llx (%.0f MiB), placed when the GPU was given %#lx+%#lx (%s; %.1f ms; %.0f MiB of the pool placed)", (unsigned long)pe.mem, (unsigned long long)pe.size, nparts,
                  (unsigned long long)plo, (unsigned long long)(phi - plo), mine / 1048576.0, (unsigned long)a, (unsigned long)(e - a), why, (mono_ns() - t0) / 1e6, (pe.pbytes + mine) / 1048576.0);
+        if (grown) { static _Atomic int ngr; int kg = atomic_fetch_add(&ngr, 1); if (kg < 8 || !(kg & 63)) VLOG("memory pool %#lx+%#llx: that part placed in one piece over %.0f MiB of parts placed since the game's last submission, given back first (DM_VK_PLACE_GROW; %d so far)",
+                                                                                                  (unsigned long)pe.mem, (unsigned long long)pe.size, grown / 1048576.0, kg + 1); }
         if (span && joinq && (nspan <= 4 || !(nspan & 63))) VLOG("memory pool %#lx+%#llx (placed by parts): the GPU is given %#lx+%#lx (%s) across two of its parts: they are joined into one at the replay's next submission (%u so far)",
                                                                (unsigned long)pe.mem, (unsigned long long)pe.size, (unsigned long)a, (unsigned long)(e - a), why, nspan);
         else if (span && !joinq) { static _Atomic int nr; if (atomic_fetch_add(&nr, 1) < 8) VRED("memory pool %#lx+%#llx (placed by parts): the GPU is given %#lx+%#lx (%s) across two of its parts, which are not joined (%s): lookups over the whole range fail (draws that need it in one piece are skipped)",

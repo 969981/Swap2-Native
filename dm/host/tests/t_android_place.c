@@ -162,6 +162,35 @@ int main(void) {
       CHECK(!vkp_neg_hit(7, a, e, 1, 8, a, e, 1), "another generation: not answered");
       CHECK(!vkp_neg_hit(7, a, e, 1, 7, a, e + 1, 0) && !vkp_neg_hit(7, a, e, 1, 7, a - 1, e, 0), "a range past the record: not answered"); }
 
+    // Growing a part (vka_mem.c parts_grow, vkp_grow): Ocarina of Time's terrain pool at an area load, 16 MiB granules: a buffer of 64 bytes at the start (part 1,
+    // granule 0), one of 40 MiB from 64 bytes on (granules 0-2), then one from there to the end (granules 2-13). Growing, each ask's part takes in the one before,
+    // so the pool ends in one part; nothing grows over a shared part, one outside the pool, or past the cap
+    { const uint64_t G = 16 * MIB, mem = 0x5000000000ull, size = 14 * G;
+      uint64_t slo[2] = {mem, mem + G}, shi[2] = {mem + G, mem + 3 * G}; int refs[2] = {1, 1};
+#define ASK(l, h) (lo = (l), hi = (h))
+      uint64_t lo, hi;
+      { uint64_t l1[1] = {mem}, h1[1] = {mem + G}; int r1[1] = {1};   // the sequence: part 1, then the second ask (granules 0-2) grows over it, then the third over that
+        ASK(mem, mem + 3 * G);
+        CHECK(vkp_grow(l1, h1, r1, 1, mem, mem + size, 256 * MIB, &lo, &hi) == G && lo == mem && hi == mem + 3 * G, "the second ask's part grows over part 1");
+        l1[0] = lo; h1[0] = hi; ASK(mem + 2 * G, mem + size);
+        CHECK(vkp_grow(l1, h1, r1, 1, mem, mem + size, 256 * MIB, &lo, &hi) == 3 * G && lo == mem && hi == mem + size, "the third ask's part grows over that one: the whole pool in one part"); }
+      ASK(mem + 2 * G, mem + size);   // without growing, parts 1 and 2: the third ask overlaps part 2 only
+      CHECK(vkp_grow(slo, shi, refs, 2, mem, mem + size, 256 * MIB, &lo, &hi) == 2 * G && lo == mem + G && hi == mem + size, "the third part grows over the part it overlaps, not part 1");
+      ASK(mem + 5 * G, mem + 6 * G);
+      CHECK(!vkp_grow(slo, shi, refs, 2, mem, mem + size, 256 * MIB, &lo, &hi) && lo == mem + 5 * G && hi == mem + 6 * G, "an ask over no part: nothing to grow, the ask as it was");
+      ASK(mem + 2 * G, mem + 4 * G);
+      CHECK(vkp_grow(slo, shi, refs, 2, mem, mem + size, 256 * MIB, &lo, &hi) == 2 * G && lo == mem + G && hi == mem + 4 * G, "only the parts the ask overlaps (%#llx-%#llx)", (unsigned long long)(lo - mem), (unsigned long long)(hi - mem));
+      ASK(mem + 2 * G, mem + size); refs[1] = 2;
+      CHECK(!vkp_grow(slo, shi, refs, 2, mem, mem + size, 256 * MIB, &lo, &hi) && lo == mem + 2 * G && hi == mem + size, "a part shared with another pool: no growing");
+      refs[1] = 1; slo[0] = mem - G; ASK(mem, mem + 3 * G);
+      CHECK(!vkp_grow(slo, shi, refs, 2, mem, mem + size, 256 * MIB, &lo, &hi) && lo == mem, "a part reaching out of the pool: no growing");
+      slo[0] = mem; ASK(mem + 2 * G, mem + size);
+      CHECK(!vkp_grow(slo, shi, refs, 2, mem, mem + size, 128 * MIB, &lo, &hi) && lo == mem + 2 * G && hi == mem + size, "past the cap: no growing");
+      CHECK(!vkp_grow(slo, shi, refs, 2, mem, mem + size, 0, &lo, &hi) && lo == mem + 2 * G, "no cap (joins off): no growing");
+      CHECK(!vkp_grow(slo, shi, refs, 0, mem, mem + size, 256 * MIB, &lo, &hi) && lo == mem + 2 * G, "no parts: nothing to grow");
+#undef ASK
+    }
+
     if (fails) { printf("t_android_place: %d FAILED\n", fails); return 1; }
     printf("t_android_place: ok\n");
     return 0;
