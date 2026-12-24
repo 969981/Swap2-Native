@@ -42,6 +42,23 @@ static inline int vkp_join(const void *segs, size_t stride, int n, uint64_t a, u
 #undef VKP_LO
 #undef VKP_HI
 }
+// Growing a part (vka_mem.c parts_grow): the ask's part [*lo, *hi) grown over the pool's placed parts it overlaps, so one part replaces them. Parts: n segments
+// [slo, shi) with their reference counts (the pool's own list, any order); the pool's range aligned out [plo, phi); cap: the largest part allowed (0: none).
+// Returns the overlapped parts' bytes, with [*lo, *hi) grown; 0 (and [*lo, *hi) as it was) when none overlaps, one is shared with another pool (refs other
+// than 1) or reaches out of the pool, or the grown part would be larger than cap
+static inline uint64_t vkp_grow(const uint64_t *slo, const uint64_t *shi, const int *refs, int n, uint64_t plo, uint64_t phi, uint64_t cap, uint64_t *lo, uint64_t *hi) {
+    uint64_t a = *lo, e = *hi, bytes = 0;
+    for (int i = 0; i < n; i++) {
+        if (shi[i] <= *lo || slo[i] >= *hi) continue;
+        if (refs[i] != 1 || slo[i] < plo || shi[i] > phi) return 0;
+        if (slo[i] < a) a = slo[i];
+        if (shi[i] > e) e = shi[i];
+        bytes += shi[i] - slo[i];
+    }
+    if (!bytes || !cap || e - a > cap) return 0;
+    *lo = a; *hi = e;
+    return bytes;
+}
 // The per-thread record of an ask with nothing left to do (vka_mem.c t_neg) holds for a later ask only if that record's ask did all
 // the later one needs: an ask that only placed (mtl_pool_place: a texture's storage) leaves a range across two parts not joined, so a joining ask of the same range
 // (the same texture as a linear or buffer texture, its address, a command naming it) must not be answered from it. rec_join / join: 1 = the ask joins
