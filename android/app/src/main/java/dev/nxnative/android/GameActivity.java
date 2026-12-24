@@ -597,6 +597,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (prof != null && !prof.earlyStores.isEmpty()) env.add("DM_VK_EARLY_STORES=" + (prof.earlyStores.equals("on") ? "3" : "0"));
             int cap = Prefs.fpsCap(this, id);   // the game's own frame rate cap (its in-game panel, its Game settings), else the main screen's (unset: the profile's fps_target)
             if (cap >= 0) env.add("DM_FPS_TARGET=" + cap);
+            // none set: the APK's profile's (fps_target), as with the frame hold above: a pack prepared before the row changed keeps the old cap in its game_profile.tsv
+            // (Ocarina of Time's packs from before 2026-11-15: 0, the game uncapped). env.txt still overrides it
+            else if (prof != null && !prof.fpsTarget.isEmpty()) env.add("DM_FPS_TARGET=" + prof.fpsTarget);
             String gpuNote = GpuDriver.env(this, id, env);   // the game's GPU driver, else the main screen's (DM_VK_DRIVER)
             // DM_TEST_CRASH (a test crash, ExitWatch): the test app only
             boolean refusedCrash = !testApp() && user.removeIf(kv -> kv.startsWith("DM_TEST_CRASH="));

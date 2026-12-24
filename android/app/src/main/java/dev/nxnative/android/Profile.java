@@ -30,6 +30,7 @@ final class Profile {
     String ndsr = "";    // agl's NDSR networks (build.gradle ndsrOf): the FSR stand-in's input encoding (profile ndsr_input: sqrt or linear) when the shader map has them, else ""
     String lowRamPart = "", lowRamImg = "";   // the low-RAM keys (build.gradle lowRamOf): low_ram_place_part_mb / low_ram_img_cache_max_mb, MiB, or "" (the pack's own); the launcher passes them as DM_VK_LOW_RAM_PART_MB / DM_VK_LOW_RAM_IMG_MAX_MB
     String fpsHold = "";   // the frame hold (build.gradle fpsHoldOf): the profile's fps_hold row, "on" / "off", or "" (the pack's own); the launcher passes it as DM_FPS_HOLD
+    String fpsTarget = "";   // the frame rate cap (build.gradle fpsTargetOf): the profile's fps_target row, "0" / "30" / "60", or "" (the pack's own); the launcher passes it as DM_FPS_TARGET when the player set none
     String eventGate = "";   // the CPU gates (build.gradle eventGateOf): the profile's event_gate row, "on" / "off", or "" (off); the launcher passes it as DM_VK_EVENT_GATE
     String imgPark = "", imgSupersede = "";   // the image cache's give-back (build.gradle imgParkOf, imgSupersedeOf): frames, "on" / "off", or "" (the host's default, off); the launcher passes them as DM_VK_IMG_PARK / DM_VK_IMG_SUPERSEDE
     String earlyStores = "";   // early depth tests of pixel shaders that store to memory (build.gradle earlyStoresOf): the profile's early_stores row, "on" / "off", or "" (the host's default: none)
@@ -232,6 +233,7 @@ final class Profile {
             p.nativeSceneBuilds = c.length > 28 ? c[28] : "";
             p.shaderFirst = c.length > 29 && c[29].matches("[0-9]{1,6}") ? Integer.parseInt(c[29]) : 0;
             p.earlyStores = c.length > 30 && c[30].matches("on|off") ? c[30] : "";
+            p.fpsTarget = c.length > 31 && c[31].matches("0|30|60") ? c[31] : "";
             out.add(p);
         }
         return Collections.unmodifiableList(out);
@@ -297,7 +299,7 @@ final class Profile {
                 rows.add(c);
             }
         } catch (IOException e) { return null; }
-        String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "", texSoft = "", eventWait = "", earlyStores = "";
+        String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", fpsTarget = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "", texSoft = "", eventWait = "", earlyStores = "";
         List<String> presets = new ArrayList<>(), foliage = new ArrayList<>(), grass = new ArrayList<>(), plants = new ArrayList<>(), effects = new ArrayList<>();
         List<String> builds = new ArrayList<>(), scale = new ArrayList<>();
         java.util.LinkedHashSet<String> ueSizes = new java.util.LinkedHashSet<>();   // ue_set rows of a scene size (DM_UE_RES_<W>X<H>), each size once
@@ -311,6 +313,7 @@ final class Profile {
             if (c[0].equals("low_ram_place_part_mb") && c.length > 1 && c[1].matches("[0-9]{1,5}")) lowRamPart = c[1];
             if (c[0].equals("low_ram_img_cache_max_mb") && c.length > 1 && c[1].matches("[0-9]{1,5}")) lowRamImg = c[1];
             if (c[0].equals("fps_hold") && c.length > 1 && (c[1].equals("on") || c[1].equals("off"))) fpsHold = c[1];
+            if (c[0].equals("fps_target") && c.length > 1 && c[1].matches("0|30|60")) fpsTarget = c[1];
             if (c[0].equals("img_park") && c.length > 1 && c[1].matches("[0-9]{1,3}")) imgPark = c[1];
             if (c[0].equals("img_supersede") && c.length > 1 && c[1].matches("on|off")) imgSupersede = c[1];
             if (c[0].equals("event_gate") && c.length > 1 && c[1].matches("on|off")) eventGate = c[1];
@@ -348,6 +351,7 @@ final class Profile {
         p.plants = String.join("+", plants);
         p.effects = String.join("|", effects);
         p.fpsHold = fpsHold;
+        p.fpsTarget = fpsTarget;
         p.lowRamPart = lowRamPart;
         p.lowRamImg = lowRamImg;
         p.eventGate = eventGate;
