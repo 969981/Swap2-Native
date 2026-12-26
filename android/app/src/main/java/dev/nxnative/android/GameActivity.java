@@ -25,6 +25,7 @@ import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -637,6 +638,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             Native.note(gpuNote + " (picked in the launcher; a DM_VK_DRIVER line in env.txt wins, the host's [vk] driver line says which ran)");
             input = Native.hasInput();
             started = true;
+            screenAwake();
             hostSetup();
             overlay.setText(getString(R.string.s2g_ga_starting, name, log));
             ui.postDelayed(this::tail, 500);
@@ -667,6 +669,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (hostPaused < 0) Native.lifecycle(5);   // a host without nxhost_paused: its pause is not known, so it is continued and paused again by the setting alone
         // Pause-on-return only after a real trip to the background: a screen recreated while it showed (a wallpaper colour or theme change) does not pause the game
         if (hostPaused == 1 || hostInBackground && Prefs.pauseOnReturn(this, titleId())) { paused = true; Native.lifecycle(4); pausedView.setVisibility(View.VISIBLE); }
+        screenAwake();
         ui.postDelayed(this::fpsTick, 500);
     }
 
@@ -876,7 +879,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             String text = new String(b, StandardCharsets.UTF_8);
             // the host logs these once frames are presented ("[nvn] frame <n>:", not "[nvn] frame step …", which comes before the first present)
             if (FRAME_LINE.matcher(text).find() || text.contains("[longframe]") || text.contains("window frame rate")) drawing = true;
-            if (text.contains("CRASH sig=") || text.contains("FATAL")) failed = true;
+            if (!failed && (text.contains("CRASH sig=") || text.contains("FATAL"))) { failed = true; screenAwake(); }
             // Not while the game loads any more (2026-11-08: the lines over the opening looked like an error): only after a crash, or with Show log on
             overlay.setVisibility(failed || TouchControls.showLog(this) ? View.VISIBLE : View.GONE);
             String[] lines = text.split("\n");
@@ -927,7 +930,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         boolean holding = curtain.compiling(Native.prepareStatus(), () -> { Native.note("compiling shaders: skipped by the player"); Native.prepareSkip(); });
         if (failed || curtain.failed() || ((done || curtain.shownMs() > CURTAIN_MAX_MS) && !holding)) {   // never while the boot hold runs (it ends by itself: DM_VK_PREPARE_MAX_S)
             boolean bad = failed || curtain.failed();
-            if (bad) failed = true;   // the log block shows (tail)
+            if (bad) { failed = true; screenAwake(); }   // the log block shows (tail)
             curtainEnd(bad);
             return;
         }
@@ -982,6 +985,15 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private String titleId() { return String.valueOf(getIntent().getStringExtra("title_id")); }
 
+    /**
+     * The screen stays on while the game runs, whatever the phone's screen timeout: nobody touches it while a game loads, in a cutscene or with a gamepad resting,
+     * and the phone used to lock there (Pokopia's first load on a Redmi Note 13 Pro, a 2 minute timeout, 2026-12-25). Paused or crashed, the timeout applies again
+     */
+    private void screenAwake() {
+        if (started && !paused && !failed) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
     /** The in-game panel's Pause */
     void pause() {
         if (!started || paused) return;
@@ -990,6 +1002,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         Native.lifecycle(4);
         Native.motionStop();
         pausedView.setVisibility(View.VISIBLE);
+        screenAwake();
         low1Sync();
     }
 
@@ -997,6 +1010,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (!paused) return;
         paused = false;
         pausedView.setVisibility(View.GONE);
+        screenAwake();
         low1Sync();   // (before the game runs again: held -> counting starts the window over, so the paused time is not a frame)
         Native.lifecycle(5);
         if (resumedNow) Native.motionStart();
@@ -1013,6 +1027,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (paused) curtainEnd(true);   // a suspended game draws no first frame: Paused must be reachable
         stopped = false;
         hostInBackground = false;
+        screenAwake();
         low1Sync();
         Native.lifecycle(2);
     }
