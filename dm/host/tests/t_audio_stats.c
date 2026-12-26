@@ -45,7 +45,10 @@ void objmap_put(const void *k, void *v) { key = (void *)k; value = v; }
 void *objmap_del(const void *k) { void *v = objmap_get(k); key = value = NULL; return v; }
 static _Atomic int signals;
 void hle_signal_system_event(void *g) { (void)g; atomic_fetch_add(&signals, 1); dispatch_semaphore_signal(released_event); }
-void hle_bind_system_event(void *g, int c) { (void)g; (void)c; }
+// This isolated audio test binds one mock event; preserve its existing signal observer.
+static _Atomic(void *) bound_audio_event;
+void hle_bind_system_event(void *g, int c) { (void)c; atomic_store(&bound_audio_event, g); }
+int hle_signal_bound_system_event(void *g) { if (!g || g != atomic_load(&bound_audio_event)) return 0; hle_signal_system_event(g); return 1; }
 module_t *module_of(const void *p) { (void)p; return NULL; }
 void dm_host_helper_qos(qos_class_t q) { (void)q; }
 static int checks, failures;
