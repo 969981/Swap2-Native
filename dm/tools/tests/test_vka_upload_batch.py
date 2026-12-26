@@ -17,6 +17,17 @@ PRELUDE = r"""
 #include <stdint.h>
 #include <stdio.h>
 
+// The extracted Android worker names the current thread with the Linux
+// two-argument API. Darwin names only the current thread; keep the real
+// scheduling/claim code and adapt just the test harness's native call.
+#ifdef __APPLE__
+static int upload_set_thread_name(pthread_t thread, const char *name) {
+    assert(pthread_equal(thread, pthread_self()));
+    return pthread_setname_np(name);
+}
+#define pthread_setname_np upload_set_thread_name
+#endif
+
 typedef int nvn_texdesc;
 #define VKA_ENV(key, fallback) 1
 #define vka_host_fp(name) ((void)0)
