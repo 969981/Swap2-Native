@@ -1090,7 +1090,7 @@ VkImageView placeholder(uint8_t dim, int storage) {
         tt->d.target = d == 2 ? NVN_TEXTURE_TARGET_3D : d == 0 ? NVN_TEXTURE_TARGET_1D_ARRAY : NVN_TEXTURE_TARGET_CUBEMAP_ARRAY; tt->d.format = NVN_FORMAT_RGBA8;
         tt->d.width = 1; tt->d.height = 1; tt->d.depth = d == 2 ? 1 : 6; tt->d.levels = 1; tt->d.flags = NVN_TEXTURE_FLAGS_IMAGE;
         nvn_tex_layout(&tt->d, &tt->L); tt->serial = nvn_new_serial();
-        *pim = vka_tex_get(tt, g_cb);
+        *pim = vka_tex_ref(vka_tex_get(tt, g_cb));   // held for good: the views below are cached, and an idle image without a reference is pruned (Banana Native 2e79029d, MIT)
         if (!*pim) return VK_NULL_HANDLE;
     }
     static const VkFormat f[3] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SINT, VK_FORMAT_R8G8B8A8_UINT};
@@ -2317,7 +2317,8 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         uint32_t nc = 0; int opq = 0;
         for (uint32_t i = 0; i < R.ncolor; i++) if (k.cfmt[i] && k.att[i].mask) { nc++; if (!k.att[i].en) opq = 1; }
         int ds = !d->rast_discard && ((R.df != VK_FORMAT_UNDEFINED && d->ds.dt && d->ds.dw) || (R.sf != VK_FORMAT_UNDEFINED && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])));
-        waits = vkpg_draw_waits(draw_writes(sh, d), d->rast_discard != 0, ds, opq, nc, R.area.extent.width, R.area.extent.height);
+        int zt = R.df != VK_FORMAT_UNDEFINED && d->ds.dt && d->ds.df >= NVN_DEPTH_FUNC_NEVER && d->ds.df < NVN_DEPTH_FUNC_ALWAYS;   // (a test that always passes limits nothing)
+        waits = vkpg_draw_waits(draw_writes(sh, d), d->rast_discard != 0, ds, opq, zt, nc, R.area.extent.width, R.area.extent.height);
     }
     VkPipeline p = vka_gfx_pipeline(sh, &lay, &k, waits);
     if (!p) SKIPQ();

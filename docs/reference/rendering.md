@@ -1938,6 +1938,14 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Check:** open: a cold start with each on the phone.
 - **Found on:** Banana Native, [Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
 
+### A 2D layer skipped for a background pipeline is missing from a copied picture (Android)
+
+- **Symptom:** (Android, `DM_VK_PSO_ASYNC` with `DM_VK_PSO_WAIT_MS` above 0, not the default) a full-screen menu keeps the screen before it as its background for as long as it is shown, on a start whose pipeline cache lacks the menu's pipelines.
+- **Cause:** the game composes the background once and copies it. One layer's pipeline was still being made, `vkpg_draw_waits` let that blended draw be skipped, and the copy kept what was under it.
+- **Fix:** a colour draw that no depth test limits (none, no depth target, or one that always passes) waits for its pipeline (`vka_psogate.h` `vkpg_draw_waits`; Banana Native bdb89cb2, MIT). Blended draws that test depth are still skipped. With `DM_VK_PSO_WAIT_MS=0`, the default here, every draw waits and nothing changes.
+- **Check:** `t_android_psogate` (dm/host/tests). Not run on a phone here.
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#found-on-this-game) (Banana Native's report: the route map before a Grand Prix).
+
 ### A pipeline refused for lack of memory stays missing (Android)
 
 - **Symptom:** (Android) after a memory squeeze (a big area load, another app in the background) some objects stay missing for the rest of the session; the log has a pipeline failure with `VK_ERROR_OUT_OF_DEVICE_MEMORY` or `VK_ERROR_OUT_OF_HOST_MEMORY` once.

@@ -2137,7 +2137,9 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             if (atomic_load_explicit(&g_synclog, memory_order_relaxed) > 0) VLOG("sync report: frame %llu type %llu at draw %llu of the submission, part %d, recording at %.2f ms", (unsigned long long)g_frame,
                                                                            (unsigned long long)t, (unsigned long long)(g_stat_draws - g_sub_draws0), g_nx + 1, ms_now());
             break; }
-        case OP_FENCE_SYNC: { sync_t *s; memcpy(&s, a, 8); s->fence = g_cur_fence ? g_cur_fence : vka_fence_last() + 1; s->fenced = 1; break; }   // the fence this submission commits with
+        // The fence this submission commits with; only for a replay inline in the game's submit. The worker's submissions (g_cur_fence) were given theirs when the game submitted
+        // (vka_worker.c fence_syncs): writing it here again, frames later, took back a fence of a later submission or a sync recorded again since (NVN_SYNC_RECORDED)
+        case OP_FENCE_SYNC: if (!g_cur_fence) { sync_t *s; memcpy(&s, a, 8); s->fence = vka_fence_last() + 1; s->fenced = 1; } break;
         case OP_RENDER_COND: S.rc_skip = rc_eval(a); break;
         case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8); if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) { oq_reset(); g_oq_dead = g_oq == 1 && oq_dead_scan(p + h.size); } break; }
         case OP_CLEAR_BUF: mdx_write(); if (g_cb) { const p_clear_buf *cb = a; buf_fill(cb->addr, cb->size, cb->value); vka_barrier(g_cb); } break;

@@ -160,6 +160,22 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** `t_fs_commit_list` injects write failures after truncation in either of two independent saves, verifies that the other save commits its changes, and checks failure propagation through aliases, rename failure handling, and a failed recovery clone. It blocks writes and size changes through an alias while another save commits, then verifies that both Commit ABIs wait for the affected I/O and refuse its failure. `make -C dm/host/tests GAME=<title ID> fs-tsan` also checks concurrent first writes and failed file I/O concurrent with mounting another alias.
 - **Found on:** the [two-save host regression](../../dm/host/tests/t_fs_commit_list.c). [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md) uses independent device and account saves.
 
+### A game that deletes its save's root could not save again
+
+- **Symptom:** after a game clears its save (`DeleteDirectoryRecursively("save:/")`) every new save file fails in the same run (`errno=2`), and so does the `Commit`.
+- **Cause:** the host deleted the mount's own directory with its content. On Horizon the root of a mount is no entry that can be deleted.
+- **Fix:** `hle_fs.c` (`mount_root`, `empty_dir`): a recursive delete of a mount's root empties it and keeps it, `DeleteDirectory` on it succeeds only when it is empty and removes nothing, and renaming it is refused (`EBUSY`). A delete stops at the first entry that fails (Banana Native cb0fab58, MIT).
+- **Check:** `t_fs_commit_list` (dm/host/tests): the root deleted, a new save written and committed.
+- **Found on:** Banana Native's change; no game here.
+
+### A read error in the save swap journal counted as an empty folder (Android)
+
+- **Symptom:** (by reading the code) a storage error while an interrupted save swap or restore is finished could drop its marker, or delete the copy with the new save in it.
+- **Cause:** the recovery took a marker that cannot be opened or read as absent or empty, and the end of a folder listing after an error as the folder's end; the launcher did the same with folders it could not list.
+- **Fix:** both sides of the journal (`plat_android.c` `plat_swap_recover`, `swap_stage1`, `swap_stage2`, `swap_has_files`; `SaveStore.java` `journalFile`, `stagedFiles`) stop at such an error and leave the save, the copy and the marker as they are, with a `[RED]` line in the host. A folder copy and the sync before a commit report a listing's error too (from Banana Native 3a206b80, MIT; the stages, the copy and the sync are ours).
+- **Check:** `test_android_saves.py` (`RecoveryErrors`, and `LauncherJvmTest`).
+- **Found on:** no game: found by review.
+
 ### A save folder that cannot clone directories
 
 - **Symptom:** `[RED] save transaction: cloning the work directory failed (…, errno=45)` when the save folder (`DM_SAVE`) is on an external drive, then a read-only save mount and every save write failing (South Park: `profile.sys`); now the line reads `the save folder's filesystem cannot clone directories (save transactions need APFS …)`.

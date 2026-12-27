@@ -557,6 +557,7 @@ int vka_layout_of(vka_shader *const sh[VKA_NSTAGE], int compute, vka_layout *out
 VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, int waits);   // waits: with DM_VK_PSO_WAIT_MS, 1 = the draw waits (bounded) for a pipeline being made, 0 = it is skipped (vkpg_draw_waits)
 VkPipeline vka_cs_pipeline(vka_shader *cs, const vka_layout *lay);
 VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, const vka_imgrt *rt);   // with the images of rt retyped (NULL or all zero: the base module)
+uint64_t vka_pso_active_ns(void);     // the monotonic time without the boot hold (vka_qsched.h qs_active_ns): the GPU-wait scheduler's clock
 void vka_pso_save(int force);         // the VkPipelineCache and the prewarm list to the app's files (DM_TEMP): due DM_VK_PCACHE_SAVE_S after the last save, on the saver thread; force = now, on the caller's
 int vka_pso_warm(unsigned out[4]);              // the prewarm list made into the pipeline cache with no game (vka_pso.c "Warming with the game closed"): made, had, dropped, total; -1 no library
 void vka_pso_warm_progress(unsigned out[2]);   // keys taken so far, the list's length

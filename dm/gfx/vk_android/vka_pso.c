@@ -6,6 +6,7 @@
 // so the next start builds from it. Layouts follow dmsh_abi_vk.h: set 0 the per-draw records of every stage (push descriptors when they fit), set 1 the pools (vka_tex.c)
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_qsched.h"   // qs_active_ns
 #include "vka_pwlist.h"
 #include "vka_compile_gate.h"
 #include "vka_psogate.h"
@@ -1832,7 +1833,9 @@ static int warm_limit(void *unused) {
 // first frame made 85 pipelines on the frame path (3.3-5.0 s)
 static _Atomic uint32_t g_pw_seen;   // records the prewarm threads have taken (the hold's progress)
 static pthread_mutex_t g_prep_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_prep_cv = PTHREAD_COND_INITIALIZER;
-static uint64_t g_prep_t0;
+static _Atomic uint64_t g_prep_t0, g_prep_t1;   // the boot hold's start and end (0: not yet)
+// The time without the boot hold, for the GPU-wait scheduler (vka_worker.c). The clock is read before the bounds: a hold that starts or ends meanwhile never sets it back
+uint64_t vka_pso_active_ns(void) { uint64_t now = now_ns(), t0 = atomic_load(&g_prep_t0); return qs_active_ns(now, t0, atomic_load(&g_prep_t1)); }
 // The mesh compute prediction's state (the lane, mp_*, is after pw_purge). g_mp: the library's task / mesh programs, the g_mp_n planned ones first in their order (g_mp_all
 // in all), made once in pw_start before the prewarm threads start; each one's state byte is the lane's, read by the frame path's line. g_pw_rdone: prewarm threads done
 // with their share of the recorded keys (the lane starts after the last one, so it never takes a compile slot from a recorded key)
@@ -1855,6 +1858,7 @@ static void prep_clock(int on) { if (guest_clock_freeze_for && VKA_ENV("DM_VK_PR
 static void prep_end(const char *why) {
     pthread_mutex_lock(&g_prep_mu);
     int was = atomic_exchange(&g_prep, 0);
+    if (was) atomic_store(&g_prep_t1, now_ns());
     pthread_cond_broadcast(&g_prep_cv);
     pthread_mutex_unlock(&g_prep_mu);
     if (!was) return;

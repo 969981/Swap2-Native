@@ -606,9 +606,23 @@ int main(void) {
 
     // 6. Sync / window / present
     NVNsync s1, s2; P(nvnSyncInitialize)(&s1, &dev); P(nvnSyncInitialize)(&s2, &dev);
-    EXPECT("wait on an unfenced sync = timeout (2)", 2, P(nvnSyncWait)(&s1, 0));
+    EXPECT("wait on a sync never fenced since its Initialize = already signaled (0)", 0, P(nvnSyncWait)(&s1, 0));
     P(nvnQueueFenceSync)(&q, &s1, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
     EXPECT("wait after fence = already signaled (0)", 0, P(nvnSyncWait)(&s1, 0));
+    {   // A fence recorded in a command buffer: FAILED (3) until the list is submitted, and again once it is recorded again
+        NVNsync sr; P(nvnSyncInitialize)(&sr, &dev);
+        for (int k = 0; k < 2; k++) {
+            P(nvnCommandBufferBeginRecording)(&cb);
+            P(nvnCommandBufferFenceSync)(&cb, &sr, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+            NVNcommandHandle hr = P(nvnCommandBufferEndRecording)(&cb);
+            EXPECT("SyncWait(0) before the submit = failed (3)", NVN_SYNC_WAIT_RESULT_FAILED, P(nvnSyncWait)(&sr, 0));
+            EXPECT("SyncWait(no limit) before the submit = failed (3), at once", NVN_SYNC_WAIT_RESULT_FAILED, P(nvnSyncWait)(&sr, UINT64_MAX));
+            P(nvnQueueWaitSync)(&q, &sr);   // no stall
+            P(nvnQueueSubmitCommands)(&q, 1, &hr); P(nvnQueueFinish)(&q);
+            EXPECT("SyncWait after the submit and Finish = already signaled (0)", NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED, P(nvnSyncWait)(&sr, 0));
+        }
+        P(nvnSyncFinalize)(&sr);
+    }
     NVNtexture sc[2]; NVNtextureBuilder tb; P(nvnTextureBuilderSetDevice)(&tb, &dev); P(nvnTextureBuilderSetDefaults)(&tb);
     P(nvnTextureBuilderSetWidth)(&tb, 1280); P(nvnTextureBuilderSetHeight)(&tb, 720); P(nvnTextureBuilderSetFormat)(&tb, NVN_FORMAT_RGBA8);
     P(nvnTextureBuilderSetStorage)(&tb, &pool, 0); P(nvnTextureInitialize)(&sc[0], &tb); P(nvnTextureInitialize)(&sc[1], &tb);

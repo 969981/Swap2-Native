@@ -315,6 +315,14 @@ Games read this count as a position in their own command memory and size their h
 - **Fix:** a record (`OP_FENCE_SYNC`) fences the sync at replay with the fence value of the submission segment being encoded, so it signals once everything before it has completed (the replay fences the sync with the submission that reaches it).
 - **Found on:** [Pokémon Legends: Z-A](../../dm/games/0100F43008C44000/README.md) (19.3.11; one boot); [Octopath Traveler 0](../../dm/games/01005270232F2000/README.md) (new with Unreal).
 
+### Syncs that nothing has fenced yet
+
+- **Symptom:** a game aborts after a long wait on a sync it has just initialized again (PRAGMATA: 15 s after "Next" on its Initial Settings, `main+0x4a8cf0`); or a game reuses memory the GPU still reads.
+- **Cause:** `nvnSyncWait` answered `TIMEOUT_EXPIRED` for every sync without a fence. There are two such states. A sync never fenced since its `Initialize` has no GPU work behind it: it is signalled. A sync that `nvnCommandBufferFenceSync` recorded, its command list not submitted yet, cannot signal before the game submits it.
+- **Fix:** `nvnSyncWait` (`hle_nvn.c`) answers `ALREADY_SIGNALED` for the first and `FAILED`, at once, for the second (`NVN_SYNC_RECORDED`, set at the recording and replaced by the submission's fence; upstream nxnative 94043e4b). `nvnQueueWaitSync` passes both. On the Vulkan replay only the submission fences such a sync (`vka_worker.c` `fence_syncs`): the replay wrote the same fence again frames later, which could take back a later one.
+- **Check:** `t_nvn` (dm/gfx/tests): a never-fenced sync, then recorded, submitted, recorded again. Not run on a game here.
+- **Found on:** [PRAGMATA](../../dm/games/0400C76024710000/README.md#found-on-this-game) (upstream); the `FAILED` answer on Kingdom Come: Deliverance's buffer pool (upstream, no profile here).
+
 ### Submissions from two queues on two threads
 
 - **Symptom:** `FATAL submit re-entered` in the first frames.
@@ -365,6 +373,14 @@ Games read this count as a position in their own command memory and size their h
   - Not the fix: a per-commit completion where a fence was done on its own, whatever lower fences were parked (tried 2026-11-23). It ended the vanishing frames, but the encoder then recorded a `vkCmdCopyBuffer` that crashed the 891.14 driver in 4 of 14 runs, cause not found.
   - Banana's CPU gates (`DM_VK_EVENT_GATE`, also ported) with their semaphore: Ocarina of Time on 891.14 lost the device at the same place in Hyrule Field in 6 of 6 runs (a GPU instruction-pointer fault, `VK_EXT_device_fault` type 6), and in 0 of 7 with them off. See the next entry.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) (2026-11-23/24, POCO F7 Ultra, 891.14, Hyrule Field from a copy of the user's save, 60 s recordings while walking and turning): 34 vanishing frames in two runs before, 0 in 13 runs after (the stuck-worker release alone, then with the rest of the port).
+
+### GPU waits ran out during the boot hold (Android)
+
+- **Symptom:** `[RED] vk: a GPU wait parked queue …` lines say the producer did not come, just before `prepare: the game goes on`; the first frame's queues run in the wrong order.
+- **Cause:** the boot hold stops the guest clock and the frame path while the prewarm list is made, so the CPU cannot set the event a parked queue waits for. The scheduler counted that time, and a valid wait used up its 200 ms (`DM_VK_EVENT_PARK_MS`).
+- **Fix:** the scheduler's clock leaves the hold out (`vka_qsched.h` `qs_active_ns`, `vka_pso.c` `vka_pso_active_ns`; Banana Native 51e1efeb, MIT), for the park time and for a CPU wait's release. The hold's own limits and the GPU hang detection keep wall time.
+- **Check:** `t_android_qsched` (dm/host/tests): parks before and during the hold, signals after it, and a missing producer that still runs out. Not run on a phone here.
+- **Found on:** [Super Mario Bros. Wonder – Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md) (Banana Native's report).
 
 ### A CPU wait gave the parks up while the GPU still worked for their producer (Android)
 

@@ -451,12 +451,13 @@ int plat_clone_tree(const char *from, const char *to) {
     if (mkdir(to, st.st_mode & 07777)) return -1;
     DIR *d = opendir(from); if (!d) return -1;
     int r = 0;
-    for (struct dirent *e; !r && (e = readdir(d));) {
+    for (struct dirent *e; !r && (errno = 0, e = readdir(d));) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char a[4096], b[4096];
         if (snprintf(a, sizeof a, "%s/%s", from, e->d_name) >= (int)sizeof a || snprintf(b, sizeof b, "%s/%s", to, e->d_name) >= (int)sizeof b) { errno = ENAMETOOLONG; r = -1; break; }
         r = plat_clone_tree(a, b);
     }
+    if (!r && errno) r = -1;   // the directory's end leaves errno at 0; a read error would make a copy that lacks files look whole
     int e = errno; closedir(d); copy_xattrs(from, to);
     struct timespec t[2] = {st.st_atim, st.st_mtim}; utimensat(AT_FDCWD, to, t, AT_SYMLINK_NOFOLLOW);
     errno = e; return r;
@@ -471,30 +472,30 @@ static int swap_rm_tree(const char *p) { return nftw(p, swap_rm_cb, 16, FTW_DEPT
 static int swap_stage1(const char *a, const char *b) {   // remove from b what a does not have
     DIR *d = opendir(b); if (!d) return errno == ENOENT ? 0 : -1;
     int r = 0;
-    for (struct dirent *e; !r && (e = readdir(d));) {
+    for (struct dirent *e; !r && (errno = 0, e = readdir(d));) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char pa[4096], pb[4096];
         if (snprintf(pa, sizeof pa, "%s/%s", a, e->d_name) >= (int)sizeof pa || snprintf(pb, sizeof pb, "%s/%s", b, e->d_name) >= (int)sizeof pb) { r = -1; errno = ENAMETOOLONG; break; }
         struct stat sa, sb;
-        if (lstat(pb, &sb)) continue;
-        if (lstat(pa, &sa)) r = swap_rm_tree(pb);
+        if (lstat(pb, &sb)) { if (errno != ENOENT) r = -1; continue; }
+        if (lstat(pa, &sa)) r = errno == ENOENT ? swap_rm_tree(pb) : -1;   // (only what a is known to lack)
         else if (S_ISDIR(sb.st_mode) && S_ISDIR(sa.st_mode)) r = swap_stage1(pa, pb);
         else if (S_ISDIR(sb.st_mode) != S_ISDIR(sa.st_mode)) r = swap_rm_tree(pb);   // a file where a directory is or the reverse
     }
-    int er = errno; closedir(d); errno = er; return r;
+    int er = errno; closedir(d); errno = er; return r || er ? -1 : 0;   // (0 at the end of the directory: a read error is not its end)
 }
 static int swap_stage2(const char *a, const char *b) {   // move a's files over b's
     DIR *d = opendir(a); if (!d) return errno == ENOENT ? 0 : -1;
     int r = 0;
-    for (struct dirent *e; !r && (e = readdir(d));) {
+    for (struct dirent *e; !r && (errno = 0, e = readdir(d));) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char pa[4096], pb[4096];
         if (snprintf(pa, sizeof pa, "%s/%s", a, e->d_name) >= (int)sizeof pa || snprintf(pb, sizeof pb, "%s/%s", b, e->d_name) >= (int)sizeof pb) { r = -1; errno = ENAMETOOLONG; break; }
-        struct stat sa; if (lstat(pa, &sa)) continue;
+        struct stat sa; if (lstat(pa, &sa)) { if (errno != ENOENT) r = -1; continue; }
         if (S_ISDIR(sa.st_mode)) { if (mkdir(pb, sa.st_mode & 07777) && errno != EEXIST) r = -1; else if (!(r = swap_stage2(pa, pb))) rmdir(pa); }
         else r = rename(pa, pb);
     }
-    int er = errno; closedir(d); errno = er; return r;
+    int er = errno; closedir(d); errno = er; return r || er ? -1 : 0;   // (0 at the end of the directory: a read error is not its end)
 }
 static int swap_marker(const char *m, const char *a) {
     int fd = open(m, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600); if (fd < 0) return -1;
@@ -505,16 +506,18 @@ static void swap_dir_sync(const char *b) {
     char d[4200]; snprintf(d, sizeof d, "%s", b); char *s = strrchr(d, '/'); if (s) { if (s == d) s[1] = 0; else *s = 0; } else strcpy(d, ".");
     int fd = open(d, O_RDONLY | O_DIRECTORY | O_CLOEXEC); if (fd >= 0) { fsync(fd); close(fd); }
 }
-// Whether a folder holds a file anywhere below it (folders alone do not count): stage 2 leaves a as empty folders
-static int swap_has_files(const char *a) {
-    DIR *d = opendir(a); if (!d) return 0;
+// Whether a folder holds a file anywhere below it (folders alone do not count): stage 2 leaves a as empty folders. -1: it could not be read, which is not empty (Banana Native
+// 3a206b80, MIT); missing: a folder that is not there counts as empty
+static int swap_has_files(const char *a, int missing) {
+    DIR *d = opendir(a); if (!d) return missing && errno == ENOENT ? 0 : -1;
     int r = 0;
-    for (struct dirent *e; !r && (e = readdir(d));) {
+    for (struct dirent *e; !r && (errno = 0, e = readdir(d));) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char p[4096]; struct stat st;
-        if (snprintf(p, sizeof p, "%s/%s", a, e->d_name) >= (int)sizeof p || lstat(p, &st)) { r = 1; break; }   // cannot tell: count it as a file
-        r = S_ISDIR(st.st_mode) ? swap_has_files(p) : 1;
+        if (snprintf(p, sizeof p, "%s/%s", a, e->d_name) >= (int)sizeof p || lstat(p, &st)) { r = -1; break; }
+        r = S_ISDIR(st.st_mode) ? swap_has_files(p, 0) : 1;
     }
+    if (!r && errno) r = -1;
     closedir(d); return r;
 }
 // Stage 2 runs only with .pend1 gone from the storage: a .pend1 left beside a stage 2 that has emptied a would run stage 1 against the empty a at the next recovery and delete
@@ -553,24 +556,28 @@ static int swap_marker_ok(const char *a, const char *b) {
 }
 // At mount, before the save folder b is used: finishes a swap a crash interrupted. The rules match SaveStore.recover (the launcher's side of the same journal): an empty marker
 // is dropped and the next one looked at; a marker naming anything but b.new / b.re / b.restore is refused; .pend1 (stage 1 to come) with its folder gone is refused (stage 1
-// would delete everything in b); both leave b and the marker as they are, with a [RED] line
+// would delete everything in b); both leave b and the marker as they are, with a [RED] line. So does a marker or a copy that cannot be read: a read error is not "empty"
+static void swap_unread(const char *p) { LOG("[RED] save swap journal: %s cannot be read (errno=%d): the save, its copy and the marker are left as they are", p, errno); }
 void plat_swap_recover(const char *b) {
     char m[4200], a[4096];
     {   // b.old: left by the earlier three-directory-rename scheme (b -> b.old, a -> b): b missing -> the old version comes back; both present -> b is the new one, b.old goes
         char o[4200]; struct stat st; snprintf(o, sizeof o, "%s.old", b);
-        if (!lstat(o, &st)) { if (lstat(b, &st)) rename(o, b); else swap_rm_tree(o); }
+        if (!lstat(o, &st)) { if (!lstat(b, &st)) swap_rm_tree(o); else if (errno == ENOENT) rename(o, b); else { swap_unread(b); return; } }
     }
     for (int k = 2; k >= 1; k--) {
         snprintf(m, sizeof m, "%s.pend%d", b, k);
-        int fd = open(m, O_RDONLY | O_CLOEXEC); if (fd < 0) continue;
-        ssize_t n = read(fd, a, sizeof a - 1); close(fd);
-        if (n <= 0) { unlink(m); continue; }   // written but empty: that stage had not started; the other marker may still hold the swap
+        int fd = open(m, O_RDONLY | O_CLOEXEC); if (fd < 0) { if (errno == ENOENT || errno == ENOTDIR) continue; swap_unread(m); return; }
+        ssize_t n = read(fd, a, sizeof a - 1); int e = errno; close(fd);
+        if (n < 0) { errno = e; swap_unread(m); return; }
+        if (!n) { if (unlink(m)) return; continue; }   // written but empty: that stage had not started; the other marker may still hold the swap
         a[n] = 0;
         while (n > 0 && (a[n - 1] == '\n' || a[n - 1] == '\r' || a[n - 1] == ' ')) a[--n] = 0;
         struct stat st;
         if (!swap_marker_ok(a, b)) { LOG("[RED] save swap journal %s names %s, not %s.new / .re / .restore: refused, the save is left as it is", m, a, b); return; }
         if (k == 1 && (lstat(a, &st) || !S_ISDIR(st.st_mode))) { LOG("[RED] save swap journal %s names %s, which is gone: stage 1 refused (it would empty the save), the save is left as it is", m, a); return; }
-        if (k == 1 && !swap_has_files(a) && swap_has_files(b)) {   // a .pend1 left by an older recovery after its stage 2 emptied a: the swap was done, b is the new version
+        int left = k == 1 ? swap_has_files(a, 0) : 1, have = left ? 0 : swap_has_files(b, 1);
+        if (left < 0 || have < 0) { swap_unread(left < 0 ? a : b); return; }
+        if (!left && have) {   // a .pend1 left by an older recovery after its stage 2 emptied a: the swap was done, b is the new version
             LOG("[RED] save swap journal %s names %s, which holds no files while %s does: stage 1 refused (it would empty the save); the marker and the empty folder go, the save stays", m, a, b);
             unlink(m); swap_dir_sync(b); swap_rm_tree(a); return;
         }

@@ -73,7 +73,8 @@ typedef struct thr {
     uint64_t nspin, nspin_seen, spin_site; const char *spin_mod;   // Spin wait passes (dm_spin_wait; those that yield count in nyield too) and where the last one was
     uint64_t srun_svc, srun_t0, spin_ret;     // Current spin wait: nsvc at its passes, when it began, when the last pass returned
     uint64_t cpu_seen_us;                     // CPU time (µs) at the last power report (dm_thread_cpu)
-    uint64_t yrun_svc, yrun_t0, yrun_sig, yrun_sig2, poll_ret;   // Current run of yields: nsvc of the last yield, when the run began, and the caller's x19–x28 at the last two yields (a run lasts while no other SVC comes between two yields and those registers match one of the last two, thr_yield); when the last yield or short timed-out wait returned (poll_wait_begin)
+    uint64_t yrun_svc, yrun_t0, yrun_sigs[4], poll_ret;   // Current run of yields: nsvc of the last yield, when the run began, and the distinct caller's x19–x28 (hashed) of its last four yields, newest first (yrun_match) (a run lasts while no other SVC comes between two yields and those registers match one of those, thr_yield); when the last yield or short timed-out wait returned (poll_wait_begin)
+    unsigned yrun_nsig;                       // how many of yrun_sigs are set
     uint64_t yrun_t0_y, ychk_ns; int ychk_idle;   // yrun_t0 when thr_yield began the run (not a short timed wait or a zero-timeout poll); when yield_others_idle last looked and what it found
     _Atomic uint64_t ypoll_until;   // this thread waits in a run of yields (or a spin gate, or zero-timeout polls) until about then: yield_others_idle does not count it as busy
     uint64_t lw_sig, lw_end, lw_per[4], lw_paced; unsigned lw_n;   // the last wait of 1 ms or more at a yield: its registers, when it ended, the last periods between such waits with the same registers (lw_n of them), the run last paced (yield_wait)
@@ -948,25 +949,40 @@ static void yield_report(uint64_t now) {
 // stretched to about 30 s): standing outdoors on the Mac, CPU energy 0.35–0.74 → 0.21–0.34 W at 60 fps, CPU 76–83% → 96–106% of a core, frame interval p99 19 → 20–21 ms.
 // With sched_yield on each such yield (about 200,000 a second) it was 108–121% of a core and 0.38–0.70 W.
 // A loop that waits at two yields comes back to the registers of the yield before last: Hades' NetworkPollThread (main+0x27aaa0) yields between its passes (w23 = 0) and once
-// in each pass's wait for the nifm request (w23 = 2,000, its retry count), and spun a host core as one that moved on at every yield
+// in each pass's wait for the nifm request (w23 = 2,000, its retry count), and spun a host core as one that moved on at every yield. A barrier may visit more sites, or one of them
+// twice, before it comes back (Donkey Kong Bananza S1, S1, S2; Ocarina of Time S1, S2, S3): the run keeps its last four distinct signatures (nxnative 7ce52bbc), while a loop that
+// works brings a new one at every step
 static inline uint64_t fnv_mix(uint64_t sig, uint64_t v) { return (sig ^ v) * 0x100000001b3ull; }
 static uint64_t yield_sig(const uint64_t *regs) {   // the caller's x19–x28 (also a zero-timeout poll's, poll_wait_end)
     uint64_t sig = 0xcbf29ce484222325ull;
     for (int i = 19; i <= 28; i++) sig = fnv_mix(sig, regs[i]);
     return sig;
 }
+// Whether sig is one of the run's last cap (at most 4) distinct signatures; it becomes the newest. continuing = 0 starts a new run
+static int yrun_match(thr_t *me, uint64_t sig, unsigned cap, int continuing) {
+    unsigned n = continuing ? me->yrun_nsig : 0; if (n > cap) n = cap;
+    uint64_t next = sig;
+    for (unsigned i = 0; i < n; i++) {
+        uint64_t old = me->yrun_sigs[i]; me->yrun_sigs[i] = next;
+        if (old == sig) { me->yrun_nsig = n; return 1; }
+        next = old;
+    }
+    if (n < cap) me->yrun_sigs[n++] = next;
+    me->yrun_nsig = n; return 0;
+}
 static void thr_yield(thr_t *me, const uint64_t *regs) {
     if (!me) { sched_yield(); return; }
     uint64_t y0 = now_ns(), sig = yield_sig(regs);
-    int moved = me->yrun_svc + 1 == me->nsvc && me->yrun_sig != sig && me->yrun_sig2 != sig;   // the loop moved on since its last two yields
+    int cont = me->yrun_svc && me->yrun_svc + 1 == me->nsvc; uint64_t last = me->yrun_sigs[0];   // no other SVC since the run's last step; that step's signature
+    int moved = !yrun_match(me, sig, 4, cont) && cont;   // the loop moved on since its last yields
     me->nyield++; atomic_fetch_add_explicit(&g_y_n, 1, memory_order_relaxed);
-    if (me->yrun_svc + 1 != me->nsvc || moved) {   // a new run: the last one ended at the last yield's return (yield pacing learns from waits that a yield began)
-        if (me->yrun_t0 == me->yrun_t0_y && me->poll_ret >= me->yrun_t0 + YIELD_LEARN_NS) yield_learn(me, me->yrun_sig, me->poll_ret);
+    if (!cont || moved) {   // a new run: the last one ended at the last yield's return (yield pacing learns from waits that a yield began)
+        if (me->yrun_t0 == me->yrun_t0_y && me->poll_ret >= me->yrun_t0 + YIELD_LEARN_NS) yield_learn(me, last, me->poll_ret);
         me->yrun_t0 = me->yrun_t0_y = y0;
     }
-    me->yrun_svc = me->nsvc; me->yrun_sig2 = me->yrun_sig; me->yrun_sig = sig;
+    me->yrun_svc = me->nsvc;
     if (!moved) yield_wait(me, sig, y0);
-    me->poll_ret = now_ns();
+    me->poll_ret = moved ? y0 : now_ns();   // (a yield that moved on did not wait: no second clock read)
     atomic_store_explicit(&me->ypoll_until, !moved && me->poll_ret - me->yrun_t0 >= YIELD_IDLE_NS ? me->poll_ret + SPIN_GAP_NS : 0, memory_order_relaxed);   // a waiting yield is not busy (yield_others_idle)
     yield_report(me->poll_ret);
     if (me->handle == 0x1001) { g_main_yield_ns += me->poll_ret - y0; g_main_yield_n++; }
@@ -1000,7 +1016,7 @@ static int64_t poll_wait_begin(int64_t ns) {
     if (ns <= 0 || ns >= 20000 || dm_detclock_enabled()) return ns;
     thr_t *me = pthread_getspecific(g_keythr); if (!me) return ns;
     uint64_t now = now_ns();
-    if (me->yrun_svc + 1 != me->nsvc || now - me->poll_ret > SPIN_GAP_NS) me->yrun_t0 = now;   // a new run
+    if (!me->yrun_svc || me->yrun_svc + 1 != me->nsvc || now - me->poll_ret > SPIN_GAP_NS) { me->yrun_t0 = now; me->yrun_nsig = 0; }   // a new run
     me->yrun_svc = me->nsvc;
     uint64_t bo = yield_backoff_ns(now - me->yrun_t0);
     if (bo <= (uint64_t)ns) return ns;
@@ -1030,8 +1046,8 @@ static void poll_wait_end(int64_t ns, int64_t r, const uint64_t *regs, uint64_t 
     }
     uint64_t now = now_ns(), sig = fnv_mix(yield_sig(regs), target_sig);
     int same = me->yrun_svc && me->yrun_svc + 1 == me->nsvc && now >= me->poll_ret && now - me->poll_ret <= SPIN_GAP_NS;
-    if (!same || (me->yrun_sig != sig && me->yrun_sig2 != sig)) me->yrun_t0 = now;   // a new run: another SVC or guest work came between, or the loop moved on
-    me->yrun_svc = me->nsvc; me->yrun_sig2 = me->yrun_sig; me->yrun_sig = sig;
+    if (!yrun_match(me, sig, 2, same)) me->yrun_t0 = now;   // a new run: another SVC or guest work came between, or the loop moved on (two signatures only: more targets are a loop's work)
+    me->yrun_svc = me->nsvc;
     uint64_t bo = yield_backoff_ns(now - me->yrun_t0);
     if (bo) { me->nyield++; backoff_sleep(me, bo); }   // counted as a yield that backed off (the power line)
     me->poll_ret = now_ns();
