@@ -398,7 +398,19 @@ static int init_once(void) {
     // DM_VK_PIPE_STATS=1 (diagnostic, restart only): VK_KHR_pipeline_executable_properties, so each compute pipeline logs what the driver says of its code (registers,
     // instructions, waves: vka_pso.c pipe_stats). Off by default: a pipeline asked for its statistics may be compiled again rather than taken from the cache
     const char *ps_env = getenv("DM_VK_PIPE_STATS");
-    int x_pexec = ps_env && strcmp(ps_env, "0") && has_ext(de, nde, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+    int ps_log = ps_env && strcmp(ps_env, "0");
+    // On for PanVK too where a workgroup may have fewer than NVN's 1,024 invocations: what it says of a program with barriers over that limit decides whether it is made
+    // (vka_cssplit.h vkcs_holds; vka_pso.c cs_obtain). Only those pipelines are then asked for their statistics
+    uint32_t core_threads = 0;
+    if (V.props.limits.maxComputeWorkGroupInvocations < 1024 && has_ext(de, nde, VK_ARM_SHADER_CORE_BUILTINS_EXTENSION_NAME)) {
+        VkPhysicalDeviceShaderCoreBuiltinsPropertiesARM pcb = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_BUILTINS_PROPERTIES_ARM};
+        VkPhysicalDeviceSubgroupProperties psg = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, .pNext = &pcb};
+        VkPhysicalDeviceDriverProperties dp2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, .pNext = &psg};
+        VkPhysicalDeviceProperties2 pp2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dp2};
+        vk.vkGetPhysicalDeviceProperties2(V.pd, &pp2);
+        if (dp2.driverID == VK_DRIVER_ID_MESA_PANVK) core_threads = pcb.shaderWarpsPerCore * psg.subgroupSize;
+    }
+    int x_pexec = (ps_log || core_threads) && has_ext(de, nde, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
     if (x_pexec) dext[ndext++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
     const char *fault_env = getenv("DM_VK_DEVICE_FAULT");
     int x_fault = has_ext(de, nde, VK_EXT_DEVICE_FAULT_EXTENSION_NAME) && !(fault_env && !strcmp(fault_env, "0"));
@@ -463,7 +475,7 @@ static int init_once(void) {
     V.divisor = x_div && fdiv.vertexAttributeInstanceRateDivisor; V.logic_op = f2.features.logicOp; V.dual_src = f2.features.dualSrcBlend; V.geom = f2.features.geometryShader;
     V.tess = f2.features.tessellationShader; V.depth_clamp = f2.features.depthClamp; V.fill_lines = f2.features.fillModeNonSolid; V.depth_bias_clamp = f2.features.depthBiasClamp;
     V.depth_bounds = f2.features.depthBounds && VKA_ENV("DM_VK_DEPTH_BOUNDS", 1);   // (enabled with the rest of f2; DM_VK_DEPTH_BOUNDS=0: the bounds ignored, as before; Banana Native v0.3.51, 94009e1d)
-    V.pexec = x_pexec && fpexec.pipelineExecutableInfo;
+    V.pexec = ps_log && x_pexec && fpexec.pipelineExecutableInfo; V.core_threads = x_pexec && fpexec.pipelineExecutableInfo ? core_threads : 0;
     VkBool32 att_rate = ffsr.attachmentFragmentShadingRate;
     ffsr.primitiveFragmentShadingRate = VK_FALSE;
     {   // the attachment's texel: 16x16, the game's, where the device takes it, else 8x8 (a square texel the limits allow)
