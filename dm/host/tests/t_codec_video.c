@@ -95,10 +95,12 @@ int main(void) {
     assert(!h_spt_request(spt, &sync) && !ev_set(spt) && SPT(spt)->armed);
     assert(!h_cv_vp9submit(&id, dec, vp9, sizeof vp9, 3000, false) && ev_set(spt) && !SPT(spt)->armed && h_gs_trywait(&sync));
 
-    // End of stream with no data: the next released buffer carries it, with no picture
-    assert(!h_cv_vp9submit(&id, dec, NULL, 0, 0, true) && d->eos_pending);
-    h_cv_vp9rel(dec, 2, sync); assert(!h_cv_vp9acq(&idx, &sync, dec) && idx == 2 && h_gs_trywait(&sync));
-    assert(!h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dec, 2) && eos && w == 0 && h == 0);
+    // End of stream with no data: the next released buffer carries it, with no picture and no earlier time than the last picture's (DAVE THE DIVER's packet has -1000), or its own later one
+    for (int k = 0; k < 2; k++) {
+        assert(!h_cv_vp9submit(&id, dec, NULL, 0, k ? 3500 : -1000, true) && d->eos_pending);
+        h_cv_vp9rel(dec, 2, sync); assert(!h_cv_vp9acq(&idx, &sync, dec) && idx == 2 && h_gs_trywait(&sync));
+        assert(!h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dec, 2) && eos && w == 0 && h == 0 && ts == (k ? 3500 : 3000));
+    }
 
     // A pool finalized while its buffer is still registered: the buffer keeps working, its picture has nowhere to go (ASan checks no freed pool is written)
     h_cv_poolfin(pool[1]); assert(!pool_of(pool[1]) && d->buf[1].pool == NULL);
@@ -107,6 +109,7 @@ int main(void) {
     assert(!h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dec, 1) && ts == 4000 && w == 16);
     // A flush drops the waiting pictures and restarts the decoder; finalize frees it and destroys its event
     assert(!h_cv_vp9flush(dec) && d->nheld == 0 && d->vpx_ok && ev_set(ev));
+    assert(d->last_ts == 0 && d->eos_ts == 0);   // the next stream's end does not carry this one's time
     assert(!h_cv_vp9fin(dec) && !cv_of(dec) && !g_ev[ev_slot(ev)].bound);
     // A decoder initialised again in the same memory, cleared in between (Donkey Kong Bananza's second movie): its event is bound anew
     memset(dec, 0, sizeof dec);

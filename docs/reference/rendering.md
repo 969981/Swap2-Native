@@ -1015,6 +1015,14 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 - **Fix:** `vka_t2t_path` (`vka_t2tpath.h`, `t_android_t2tpath.c`) picks copy, blit or draw from the formats' kinds and their `BLIT_SRC` / `BLIT_DST`. A depth destination without them is drawn (`vka_depthcopy.h` `vka_t2t_depth_draw`: per layer the present's `rot.vert` over the destination rectangle, its texture coordinates an affine map onto the source rectangle so a mirror holds, and a fragment shader, `vka_depthcopy_spv.h`, that samples the source level nearest and writes `gl_FragDepth`, depth test ALWAYS; push descriptors, a pipeline per depth format). A stencil, depth-stencil or colour destination without them is not done, with a `[RED]` line, instead of an invalid blit. `DM_VK_DEPTH_COPY_DRAW` (live): 1 default, 2 draws every scaled depth copy (A/B on a driver that blits), 0 never. From Banana Native `a4a64a03` (MIT); hook in `vka_exec.c` `copy_t2t` (ports-hooks.patch).
 - **Found on:** [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md#found-on-this-game) (upstream; its copy goes into a texture over level 1 of the shadow map, which also needs Banana's level children, `a83d73a6`, not ported: open).
 
+### RGB5A1 textures on a driver without A1B5G5R5 (Android)
+
+- **Symptom:** `[RED]` `NVN format 0x3a has no Vulkan format on this device`, and textures of that format are missing.
+- **Cause:** NVN's RGB5A1 keeps red in the low bits, which is `VK_FORMAT_A1B5G5R5_UNORM_PACK16`; that format came with `VK_KHR_maintenance5`, and older Qualcomm drivers report no features for it.
+- **Fix:** such a driver gets `VK_FORMAT_A1R5G5B5_UNORM_PACK16`, which every driver samples: the same bits with red and blue exchanged. Sampled views and clears exchange them back (`vka_rb.h`, `vka_fmt.rb`). An RGB5A1 render target, or a blit to another format, still has them exchanged and logs a `[RED]` line.
+- **Check:** `t_android_rb` compares every swizzle over sample texels.
+- **Found on:** reported by other ports; not seen on a phone here. **Open:** untested on such a driver.
+
 ### Copies past a texture level (Vulkan replay)
 
 - **Symptom:** (Android, Vulkan) blocks of other images' texels, horizontal stripes in half-resolution targets or scanline corruption in unrelated textures on Turnip; a GPU page fault or hang on Qualcomm's driver, after a texture-to-texture copy whose rectangle is larger than a level.

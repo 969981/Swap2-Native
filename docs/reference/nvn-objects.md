@@ -39,7 +39,7 @@ The game may also write into an NVN object directly, without an NVN call, throug
 
 - **Symptom:** sprites broke apart in some runs only, depending on the allocation order; buffers overlapped.
 - **Cause:** host answers that size the game's own allocations count too. A size the hardware never reports as 0 must not be 0 on the host, even where the host needs no memory: Cuphead (Unity 2017.4) allocates each depth target's ZCull save area from its NVN pool allocator, which gives a zero-size request the offset of a live block. Its map of allocations then lost that block, and freeing it later released a garbage-sized range.
-- **Fix:** the host never reports a ZCull storage size of 0 (`hle_nvn.c` `zcull_size`).
+- **Fix:** `zcull_size` (`hle_nvn.c`) answers NVN's own Tegra X1 size, `ceil(w / 32) * ceil(h / 32) * layers * 32 + 224`, for depth formats and for `STENCIL8` with `NVN_TEXTURE_FLAGS_ZCULL_SUPPORT_STENCIL`, else 0 (nxnative 1bc74442, MIT). The placeholder before it, 8 bytes a tile, was a quarter of it: a Unity game that sizes its swapchain pool by it had no room for the third 64 KiB-aligned colour target and crashed in `tex_init_fill` on its first frame (SULFUR upstream). `t_nvn` checks the sizes and that pool. Adaptive ZCull still gets the same formula.
 - **Found on:** [Cuphead](../../dm/games/0100A5C00D162000/README.md). Found by tracking the allocator from observation gates (`OBS` in its `patches.py`) on its free-list push and after its map insert, checking at every event that each block allocated so far was still in the game's map.
 
 ## Memory pools

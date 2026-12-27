@@ -4,6 +4,7 @@
 // until the shader side lands. Every transfer op is followed by a full memory barrier: correct, not fast
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_rb.h"
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/nvn_timestamp.h"
 #include "vka_present_rot.h"
@@ -1487,6 +1488,7 @@ static VkClearColorValue color_value(const vka_fmt *f, const float rgba[4]) {
         else if (f->kind == 2) v.int32[i] = rgba[i] != rgba[i] ? 0 : rgba[i] <= -2147483648.0f ? INT32_MIN : rgba[i] >= 2147483647.0f ? INT32_MAX : (int32_t)rgba[i];
         else v.float32[i] = f->srgb && i < 3 ? srgb_enc(rgba[i]) : rgba[i];
     }
+    if (f->rb) { float r = v.float32[0]; v.float32[0] = v.float32[2]; v.float32[2] = r; }
     return v;
 }
 static void level_size(const vka_img *im, uint32_t lv, uint32_t *w, uint32_t *h) { *w = im->w >> lv ? im->w >> lv : 1; *h = im->h >> lv ? im->h >> lv : 1; }
@@ -1568,7 +1570,7 @@ static void clear_color(const p_clear_color *c) {
     vka_pclear pc = {c->index, im, f.vk, VK_IMAGE_ASPECT_COLOR_BIT, lv, l0, nl, rc, !part, {.color = color_value(&f, c->rgba)}, {.color = color_value(&fl, c->rgba)}};
     vka_img_written(im); g_stat_ops++;
     uint32_t has = fmt_chan_mask(f.vk);   // a mask that covers every channel the format has is a whole clear
-    if ((c->mask & has) != has) { vka_rp_end(); color_masked(im, f.vk, f.kind, lv, l0, nl, rc, c->mask, &pc.out.color); vka_barrier(g_cb); return; }   // drawn outside the pass
+    if ((c->mask & has) != has) { vka_rp_end(); color_masked(im, f.vk, f.kind, lv, l0, nl, rc, f.rb ? vka_rb_mask(c->mask) : c->mask, &pc.out.color); vka_barrier(g_cb); return; }   // drawn outside the pass
     if (!clear_in_pass(&pc)) vka_clear_outside(&pc);
 }
 // A stencil clear with a write mask (agl clears single stencil bits it uses as masks): Vulkan's clears write every bit, so it is a draw. A full-viewport triangle (the present's
@@ -1738,7 +1740,7 @@ static void clear_tex(const p_clear_tex *c) {
         int32_t x0 = c->r.xoffset > 0 ? c->r.xoffset : 0, y0 = c->r.yoffset > 0 ? c->r.yoffset : 0;
         int64_t x1 = (int64_t)c->r.xoffset + c->r.width, y1 = (int64_t)c->r.yoffset + c->r.height; if (x1 > w) x1 = w; if (y1 > h) y1 = h;
         if (x1 <= x0 || y1 <= y0) return;
-        color_masked(im, f.vk, f.kind, lv, l0, nl, (VkRect2D){{x0, y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}}, c->mask, &val.color);
+        color_masked(im, f.vk, f.kind, lv, l0, nl, (VkRect2D){{x0, y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}}, f.rb ? vka_rb_mask(c->mask) : c->mask, &val.color);
         vka_img_written(im); g_stat_ops++;
         vka_barrier(g_cb);
         return;
@@ -1897,6 +1899,7 @@ static void copy_t2t(const p_copy_t2t *c) {
             if (!vka_t2t_depth_draw(g_cb, s, d, ss, ds, x0, y0, x1, y1, (VkRect2D){{c->dr.xoffset, c->dr.yoffset}, {(uint32_t)c->dr.width, (uint32_t)c->dr.height}})) return;
             vka_img_written(d); g_stat_ops++; vka_barrier(g_cb); return;
         }
+        if (s->f.rb != d->f.rb) VRED_ONCE("texture copy %#x -> %#x between an RGB5A1 texture stored as A1R5G5B5 and another format: red and blue exchanged", c->src->d.format, c->dst->d.format);
         if (copy_reorders(s, d)) { static _Atomic int n; if (!atomic_exchange(&n, 1)) VLOG("texture copy %#x -> %#x (serials %llu -> %llu, %dx%d): the channels reordered by a blit", c->src->d.format, c->dst->d.format, (unsigned long long)c->src->serial, (unsigned long long)c->dst->serial, c->sr.width, c->sr.height); }
         VkImageBlit r = {ss, {{x0, y0, 0}, {x1, y1, 1}}, ds, {{c->dr.xoffset, c->dr.yoffset, 0}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + c->dr.height, 1}}};
         VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, s->f.vk, &fp);

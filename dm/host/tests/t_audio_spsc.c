@@ -19,6 +19,7 @@ void hle_signal_system_event(void *g) {
     atomic_fetch_add_explicit(&g_sig, 1, memory_order_seq_cst);
     if (atomic_load_explicit(&g_last_pull, memory_order_seq_cst)) atomic_store(&g_after_last, 1);
 }
+int hle_signal_bound_system_event(void *g) { hle_signal_system_event(g); return 1; }
 void hle_bind_system_event(void *g, int autoclear) { (void)g; (void)autoclear; }
 module_t *module_of(const void *p) { (void)p; return NULL; }   // call sites in the log: no guest modules in the unit test
 int dm_guest_as_contains(uintptr_t a) { (void)a; return 0; }   // hle_svc.c: no guest address space in the unit test, so the big-stack take-overs (Start / Stop / CloseAudioOut, hle_bigstack.c) run on the calling host stack
@@ -117,8 +118,29 @@ static int stop_pending(void) {
     printf("Stop releases partial/pending buffers in order, signals and preserves pre-start buffers: %s\n",failed?"FAIL":"PASS");
     atomic_store(&g_sig,0); return failed;
 }
+// A purge while the consumer runs (PurgeOutputStream on a started stream): every buffer comes back once, in order, and the consumer never reads one after it came back
+static _Atomic int g_purge_run;
+static void *purge_consumer(void *p) { uint8_t d[96]; while (atomic_load(&g_purge_run)) pull(p, d, sizeof d); return NULL; }
+static int purge_playing(void) {
+    char out[64], ev[64]; uint8_t prm[16]; static uint8_t bytes[3][256]; gbuf buffers[3] = {0};
+    h_au_InitParam(prm); if (h_au_Open(out, ev, NULL, prm)) return 1;
+    aout *a = ao(out); atomic_store(&a->state, STATE_STARTED);
+    atomic_store(&g_purge_run, 1); pthread_t th; pthread_create(&th, NULL, purge_consumer, a);
+    int failed = 0;
+    for (int round = 0; round < 20000 && !failed; round++) {
+        for (int i = 0; i < 3; i++) { buffers[i].ptr = bytes[i]; buffers[i].size = buffers[i].cap = sizeof bytes[i]; if (!h_au_Append(out, &buffers[i])) failed = 1; }
+        pthread_mutex_lock(&g_aos_lock); au_purge_locked(a); pthread_mutex_unlock(&g_aos_lock);
+        for (int i = 0; i < 3; i++) failed |= h_au_Released(out) != &buffers[i];
+        failed |= h_au_Released(out) != NULL || h_au_BufCount(out) != 0;
+        memset(bytes, round, sizeof bytes);   // the caller frees them here: ThreadSanitizer sees a consumer that still reads one
+    }
+    atomic_store(&g_purge_run, 0); pthread_join(th, NULL);
+    h_au_Close(out);
+    printf("Purge while playing gives each buffer back once: %s\n", failed ? "FAIL" : "PASS");
+    atomic_store(&g_sig, 0); return failed;
+}
 int main(void) {
-    if (stop_pending()) return 1;
+    if (stop_pending() || purge_playing()) return 1;
     char out[64], ev[64]; uint8_t prm[16];
     test_ctx t = {0};
     t.bufs = calloc(NBUF, sizeof *t.bufs); t.data = calloc(NBUF, sizeof *t.data); t.sizes = calloc(NBUF, sizeof *t.sizes); t.scratch = malloc(512);

@@ -1048,3 +1048,11 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** the error applet's HLE had no hook for the upgrade add-on's version error, and its application error handler logged only the SDK call's name.
 - **Fix:** `hle_offline.c` hooks `ShowUnacceptableAddOnContentForUpgradeVersionError` (a `[RED]` line with 2162-0102) and names 2162-0100 / 2162-0101 for the other version errors; for a version-2 `ApplicationErrorArg` it logs `2-<category>-<number>`, the category being the printable `ApplicationErrorCodeCategory` of the title's control.nacp (0x30a8, read by `dm_control_read`, `hle_oe.c`), else the number alone (`err_code.h`; `dm/host/tests/t_err_code.c`). From Banana Native #838 (MIT).
 - **Found on:** [Super Mario Bros. Wonder: Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md) upstream (the upgrade error); applies to every game.
+
+### Two threads ask for the add-on content at the same moment
+
+- **Symptom:** owned DLC is missing, or listed twice, in some starts of a game and not in others; the log has `aoc: reporting` twice.
+- **Cause:** `aoc_load` (`hle_misc.c`) marked the list as read before it read `DM_AOC_DIR`: a thread that asked meanwhile got no DLC or a part of the list, and two threads that both came before the mark each added every index.
+- **Fix:** `pthread_once` reads the folder; a thread that asks during the first query waits for its list (nxnative 685b7007, MIT).
+- **Check:** `t_pctl` lets two more threads ask before the scan reads its first entry; both must get the whole list.
+- **Found on:** reading the code upstream; no game is known to ask from two threads at once.
