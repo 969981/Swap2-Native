@@ -214,7 +214,7 @@ static void mali_fault_start(void) {   // after the device is made
 // pushes, the two states with one thread writing descriptors; four of its games drew wrong on 512.676 / 512.762 in the same state. So on those drivers every
 // vkUpdateDescriptorSets and vkCmdPushDescriptorSetKHR of the vk table takes one mutex, and push descriptors stay. Unset: on with Qualcomm's own driver before 512.800
 // (vka_auto.h vka_qcom_old), off elsewhere (891.x, Turnip, Mali); DM_VK_DESC_LOCK=0 / 1 (restart) turns it off or on with any driver
-_Static_assert(VKA_DRV_QCOM == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VKA_DRV_TURNIP == VK_DRIVER_ID_MESA_TURNIP, "vka_auto.h driver IDs");
+_Static_assert(VKA_DRV_QCOM == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VKA_DRV_TURNIP == VK_DRIVER_ID_MESA_TURNIP && VKA_DRV_PANVK == VK_DRIVER_ID_MESA_PANVK, "vka_auto.h driver IDs");
 static pthread_mutex_t g_desc_mu = PTHREAD_MUTEX_INITIALIZER;
 static PFN_vkUpdateDescriptorSets g_desc_upd; static PFN_vkCmdPushDescriptorSetKHR g_desc_push;
 int vka_desc_lock_on; _Atomic uint64_t vka_desc_lock_calls, vka_desc_lock_waits;
@@ -609,11 +609,16 @@ static int init_once(void) {
                      vka_driver_tag(), dir ? dir : "", name ? name : "");
         else VLOG("custom GPU driver %s: %s%s %s", vka_driver_tag(), dir ? dir : "", name ? name : "", m > 0 ? "is mapped in the process" : "(/proc/self/maps not read: not checked)");
     }
-    { const char *e = getenv("DM_VK_GPL"); int want = !(e && !strcmp(e, "0"));   // restart only: the libraries are made with the device's pipelines
+    { // Off by default on PanVK for a Valhall v9 Mali, a workaround for that driver's defect: its v9 draw path never writes the descriptors through which a pixel shader
+      // compiled apart from its vertex shader reads its inputs, so in a linked pipeline all of them were zero (texture coordinates, and with them the alpha test's texel).
+      // A whole pipeline takes 1-8 % longer than the parts did (2026-12-27, Ocarina of Time's list on a G68), and nothing is compiled again in the background. DM_VK_GPL=1: on
+      // all the same (a driver with the defect fixed)
+      const char *e = getenv("DM_VK_GPL"); int v9 = vka_panvk_v9(V.driver_id, V.props.deviceID), want = e && *e ? strcmp(e, "0") != 0 : !v9;   // restart only: the libraries are made with the device's pipelines
       if (V.fsr_att) want = 0;   // (the stage libraries do not carry the shading rate state: whole pipelines only)
       V.gpl = want && x_gpl && fgpl.graphicsPipelineLibrary && pgpl.graphicsPipelineLibraryFastLinking;
       VLOG("graphics pipeline libraries: %s", V.gpl ? "on (a pipeline the cache lacks is linked from stage libraries, the optimized one is made in the background; DM_VK_GPL=0 off)"
-           : !x_gpl ? "not on this device" : !fgpl.graphicsPipelineLibrary ? "extension without the feature" : !pgpl.graphicsPipelineLibraryFastLinking ? "no fast linking" : "off (DM_VK_GPL=0)"); }
+           : !x_gpl ? "not on this device" : !fgpl.graphicsPipelineLibrary ? "extension without the feature" : !pgpl.graphicsPipelineLibraryFastLinking ? "no fast linking"
+           : v9 && !(e && *e) ? "off (PanVK on a Valhall v9 Mali: a linked pipeline's pixel shader reads its inputs as zero; DM_VK_GPL=1 on)" : "off (DM_VK_GPL=0)"); }
     V.placed_align = pmp.minPlacedMemoryMapAlignment ? pmp.minPlacedMemoryMapAlignment : 4096; V.max_alloc = pm3.maxMemoryAllocationSize;
     V.max_push = V.push_desc ? ppd.maxPushDescriptors : 0;
     if (V.mesh && !vk.vkCmdDrawMeshTasksEXT) V.mesh = V.task = 0;
