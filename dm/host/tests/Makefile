@@ -598,9 +598,11 @@ $(B)/t_android_spvpatch: t_android_spvpatch.c t_android_spvpatch_img.h t_android
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_spvpatch.c $(VKA)/vka_spvpatch.c
 # A texture copy's path: copy, blit, or a drawn depth copy where the driver cannot blit (vka_t2tpath.h, Banana Native a4a64a03); the timestamp tick measured against the
 # host clock (vka_tstick.h, Banana Native 5e4212d1; vka_exec.c tick_sample)
-run: $(B)/t_android_gwin $(B)/t_android_rb $(B)/t_android_t2tpath $(B)/t_android_tstick $(B)/t_android_driverpath $(B)/t_android_rtown
+run: $(B)/t_android_gwin $(B)/t_android_join $(B)/t_android_rb $(B)/t_android_t2tpath $(B)/t_android_tstick $(B)/t_android_driverpath $(B)/t_android_rtown
 $(B)/t_android_rtown: t_android_rtown.c $(VKA)/vka_rtown.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_rtown.c
+$(B)/t_android_join: t_android_join.c $(VKA)/vka_join.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_join.c
 $(B)/t_android_gwin: t_android_gwin.c $(VKA)/vka_gwin.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_gwin.c
 $(B)/t_android_rb: t_android_rb.c $(VKA)/vka_rb.h | $(B)

@@ -1479,21 +1479,28 @@ void vka_drv_memo_stats(char *b, size_t n) {
     }
 }
 static VkWriteDescriptorSet g_dw[512]; static uint32_t g_dwn;   // the writes that changed (push_same returns 2)
-static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
-    static uint64_t *buf; static size_t cap;
+// The writes in g_w as the words that decide them: the layout, their number, then four a write (binding, element, type and count; the descriptor). 0 = not made
+static size_t set_words(VkPipelineLayout layout, uint64_t **bufp, size_t *cap) {
+    uint64_t *buf = *bufp;
     size_t need = 2 + (size_t)g_w.n * 5, k = 0;
-    if (need > cap) { cap = need * 2; buf = realloc(buf, cap * sizeof *buf); if (!buf) { cap = 0; return 0; } }
+    if (need > *cap) { *cap = need * 2; *bufp = buf = realloc(buf, *cap * sizeof *buf); if (!buf) { *cap = 0; return 0; } }
     buf[k++] = (uint64_t)layout; buf[k++] = g_w.n;
     for (uint32_t i = 0; i < g_w.n; i++) {
         const VkWriteDescriptorSet *w = &g_w.w[i];
         buf[k++] = (uint64_t)w->dstBinding | (uint64_t)w->dstArrayElement << 16 | (uint64_t)w->descriptorType << 32 | (uint64_t)w->descriptorCount << 48;
-        if (w->descriptorCount != 1) return (g_pd[bp == VK_PIPELINE_BIND_POINT_COMPUTE].n = 0), 0;   // (the walk writes one descriptor per write)
+        if (w->descriptorCount != 1) return 0;   // (the walk writes one descriptor per write)
         if (w->pBufferInfo) { buf[k++] = (uint64_t)w->pBufferInfo->buffer; buf[k++] = w->pBufferInfo->offset; buf[k++] = w->pBufferInfo->range; }
         else if (w->pImageInfo) { buf[k++] = (uint64_t)w->pImageInfo->sampler; buf[k++] = (uint64_t)w->pImageInfo->imageView; buf[k++] = w->pImageInfo->imageLayout; }
         else if (w->pTexelBufferView) { buf[k++] = (uint64_t)*w->pTexelBufferView; buf[k++] = 0; buf[k++] = 0; }
         else { buf[k++] = 1; buf[k++] = 1; buf[k++] = 1; }
     }
+    return k;
+}
+static int push_same(VkPipelineBindPoint bp, VkPipelineLayout layout) {
+    static uint64_t *buf; static size_t cap;
     int c = bp == VK_PIPELINE_BIND_POINT_COMPUTE;
+    size_t k = set_words(layout, &buf, &cap);
+    if (!k) { g_pd[c].n = 0; return 0; }
     if (VKA_ENV("DM_VK_PUSH_DEDUP", 1) && g_pd[c].n == k && !memcmp(g_pd[c].w, buf, k * sizeof *buf)) { g_pd_skip++; g_pd_skip_all++; return 1; }
     // DM_VK_PUSH_DELTA=1 (live, default 0 until phone-checked): the same layout and the same writes in the same order as the last push, some of them with other descriptors:
     // only those are pushed. The Vulkan rule it relies on (the spec's "Push Descriptor Updates", paraphrased): a push updates only the descriptors it names; the others
@@ -1520,7 +1527,7 @@ static vka_span g_mesh_info;
 static vka_shader *g_mesh_pull, *g_mesh_fragment;
 static int g_mesh_aux;
 static int mesh_aux_writes(void);
-static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, VkPipelineBindPoint bp, c0_at *c0) {
+static int sets_build(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], VkPipelineBindPoint bp, c0_at *c0, int *pool) {   // the writes, in g_w (0: the draw is skipped)
     g_w.n = 0;
     int any_pool = 0;
     uint64_t t1_ = g_prof ? cntvct() : 0;
@@ -1543,6 +1550,9 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
         g_w.w[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = VKA_GS_CLAIM_BINDING, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &g_w.bi[k]};
     }
     if (g_mesh_aux && !mesh_aux_writes()) return 0;
+    *pool = any_pool; return 1;
+}
+static int sets_bind(const vka_layout *lay, VkPipelineBindPoint bp, int any_pool) {
     uint64_t t2_ = g_prof ? cntvct() : 0;
     if (lay->push) { int ps = g_w.n ? push_same(bp, lay->layout) : 1;
                      if (ps == 0) vk.vkCmdPushDescriptorSetKHR(g_cb, bp, lay->layout, 0, g_w.n, g_w.w);
@@ -1561,6 +1571,9 @@ static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], cons
         if (ps[0]) vk.vkCmdBindDescriptorSets(g_cb, bp, lay->layout, 1, ps[1] ? 2 : 1, ps, 0, NULL); else VRED_ONCE("a shader reads the texture pool and there is no pool set");
     }
     return 1;
+}
+static int bind_sets(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, VkPipelineBindPoint bp, c0_at *c0) {
+    int pool; return sets_build(d, sh, bp, c0, &pool) && sets_bind(lay, bp, pool);
 }
 // The stage's buffer textures read through image bindings (tbuf_img_fmt), copied for this draw or dispatch (vka_tbuf.c; outside a render pass). dry: only whether one needs it
 static int tbuf_imgs(int st, int dry) {
@@ -2130,6 +2143,119 @@ static void join_census(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], c
          (double)g_jc.why[2] / n, (double)g_jc.why[3] / n, (double)g_jc.why[5] / n);
     memset(&g_jc, 0, sizeof g_jc); g_jc.fr0 = f;
 }
+// ---------- Joined draws ----------
+// DM_VK_JOIN (live, default 0): 1 = draws in a row that differ only in where their vertex uniform buffers start (an object's copies, each with its own constants) become
+// one instanced draw. The first of a run is recorded as an indirect draw with the vertex shader that reads those buffers per instance (vka_join.h) and a table of their
+// device addresses; each draw that goes with it adds its row and raises the indirect record's instance count, and records nothing. The GPU reads both after the
+// submission, so a run needs no look ahead and no draw is held back. A run stays open only while nothing else is recorded into the command buffer (vka_enc_pos) and no
+// record but draws and state came (vka_join_break), so the order of the work is the game's.
+// Whether a run is worth it is known only at its end: each run's length and the buffers that moved in it are kept by its mesh and shaders, and the next frame's run is
+// opened when the last one had DM_VK_JOIN_MIN draws (live, default 8) or more. Its pipeline is made in the background; until it is there the draws stay apart.
+// 2 = counted only: the statistics' line with nothing joined. The idea is Evenwake's (GPL-3.0, no code of it here)
+#include "vka_join.h"
+enum { JH_N = 8192, JS_B = 8 };   // runs remembered; length classes counted (1, 2-3, 4-7, ... 128+)
+static struct { uint64_t h; uint32_t len, moved; } g_jh[JH_N];
+static struct {   // the run the last draw is in
+    int on, open, len, nb, has_sc; VkCommandBuffer cb; uint64_t pos, rp, h; VkPipeline p; vka_shader *sh[5]; p_draw_idx di; p_scissor sc; uint8_t st[sizeof(vka_dstate)];
+    uint64_t *w; size_t n, cap; uint32_t moved, mask, bind[VKA_JOIN_BUFS], rows, max; const uint32_t *need; vka_span tab, cmd;
+} J;
+static struct { uint64_t draws, elig, joined, opened, wait, single, runs[JS_B], rdraws[JS_B], why[4], fr0; } g_js;   // why a draw begins a run: nothing kept or work in between, another mesh or shader, state, a binding that is not a moved buffer
+static void join_end(void) {   // the run is over: remembered for the next frame's
+    if (!J.len) return;
+    int c = 31 - __builtin_clz((unsigned)J.len); if (c >= JS_B) c = JS_B - 1;
+    g_js.runs[c]++; g_js.rdraws[c] += (uint64_t)J.len; g_js.single += J.open && J.rows == 1;
+    typeof(g_jh[0]) *e = &g_jh[J.h % JH_N];
+    if (e->h != J.h) { if (J.len > 1) { e->h = J.h; e->len = (uint32_t)J.len; e->moved = J.moved; } }
+    else { e->len = (uint32_t)J.len >= e->len ? (uint32_t)J.len : (3 * e->len + (uint32_t)J.len) / 4; e->moved |= J.moved; }   // (a mesh drawn in several places of a frame: the longer runs count)
+    J.len = J.on = J.open = 0;
+}
+void vka_join_break(void) { join_end(); }
+static void join_stats(void) {
+    uint64_t f = vka_frame(), n = f - g_js.fr0; if (!g_js.fr0) { g_js.fr0 = f; return; }
+    if (n < 300) return;
+    char b[400]; size_t o = 0; b[0] = 0;
+    static const char *nm[JS_B] = {"1", "2-3", "4-7", "8-15", "16-31", "32-63", "64-127", "128+"};
+    for (int i = 0; i < JS_B && o < sizeof b; i++) if (g_js.runs[i]) o += (size_t)snprintf(b + o, sizeof b - o, " %s: %.1f (%.0f),", nm[i], (double)g_js.runs[i] / n, (double)g_js.rdraws[i] / n);
+    VLOG("joined draws (DM_VK_JOIN=%d), a frame over %llu: %.1f of %.1f draws added to the one before, in %.1f instanced draws (%.1f of them of one draw; %.1f waited for a pipeline); %.1f could take part; runs by length (draws in them):%s "
+         "begun by %.1f work in between, %.1f another mesh or shader, %.1f state, %.1f another binding", (int)VKA_ENV("DM_VK_JOIN", 0), (unsigned long long)n, (double)g_js.joined / n, (double)g_js.draws / n, (double)g_js.opened / n,
+         (double)g_js.single / n, (double)g_js.wait / n, (double)g_js.elig / n, b, (double)g_js.why[0] / n, (double)g_js.why[1] / n, (double)g_js.why[2] / n, (double)g_js.why[3] / n);
+    memset(&g_js, 0, sizeof g_js); g_js.fr0 = f;
+}
+// The draw can be one of a run: a direct indexed draw of one instance through vertex and pixel shaders alone, writing no memory, no input of it advancing per instance
+static int join_can(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, const p_draw_idx *di, int expand, VkPrimitiveTopology topo) {
+    if (!di || di->ind || di->mdi_cnt || di->instances > 1 || di->count <= 0 || expand || sh[2] || sh[3] || sh[4] || !lay->push || !V.bda || d->rast_discard || (k->vin_u | k->vin_s)) return 0;
+    if (di->itype == 0 && !V.idx8) return 0;
+    if (d->restart.on && topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) {   // (only the form drawn from the game's own indices: list_restart below)
+        uint32_t maxi = di->itype == 0 ? 0xffu : di->itype == 1 ? 0xffffu : 0xffffffffu; if (!vka_tri_list_plain_count((uint32_t)di->count, d->restart.index, maxi)) return 0; }
+    if (vka_gp_active || vka_nan_on() || vka_rcg.on || g_mesh_pull || !vka_enc_pos() || draw_writes(sh, d)) return 0;
+    for (int i = 0; i < d->nattr && i < 32; i++) if ((sh[0]->e->vin_mask >> i & 1) && d->attr[i].stream < 16 && d->stream[d->attr[i].stream].divisor) return 0;
+    return g_wk.n[0] > 0 && g_wk.n[1] >= 0;
+}
+// A vertex uniform buffer's device address, 0 when what is bound is not the guest's memory in place (a copy, a virtual pool's pages)
+static uint64_t join_addr(int i) {
+    const vka_res *r = &g_wk.r[0][i]; VkBuffer b; VkDeviceSize o; VkDeviceAddress a = 0;
+    if (r->what != VKA_R_BUF || g_w.w[i].descriptorType != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER || !vka_addr(r->addr, g_w.bi[i].range, &b, &o, &a) || b != g_w.bi[i].buffer || o != g_w.bi[i].offset) return 0;
+    return a;
+}
+static int join_row(void) {   // the draw's row in the open run's table; 0 = it cannot be in it
+    uint32_t e[4 * VKA_JOIN_BUFS]; if (J.rows >= J.max) return 0;
+    for (int b = 0; b < J.nb; b++) {
+        int i = 0; while (i < g_wk.n[0] && (g_w.w[i].dstBinding != J.bind[b] || g_w.w[i].dstArrayElement)) i++;
+        uint64_t a = i < g_wk.n[0] ? join_addr(i) : 0; if (!a || g_w.bi[i].range < J.need[b]) return 0;
+        e[4 * b] = (uint32_t)a; e[4 * b + 1] = (uint32_t)(a >> 32); e[4 * b + 2] = (uint32_t)g_w.bi[i].range; e[4 * b + 3] = 0;
+    }
+    memcpy((uint8_t *)J.tab.ptr + (size_t)J.rows * (size_t)J.nb * VKA_JOIN_ENTRY, e, (size_t)J.nb * VKA_JOIN_ENTRY);
+    J.rows++; __atomic_store_n((uint32_t *)J.cmd.ptr + 1, J.rows, __ATOMIC_RELEASE);   // the indirect record's instance count
+    return 1;
+}
+// The draw, its writes in g_w: 1 = it went into the open run and is drawn (nothing to record); 0 = it is recorded, through *pp (the joined pipeline when it opens a run)
+static int join_draw(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, const p_scissor *sc, int has_sc, const p_draw_idx *di, uint32_t count, VkPipeline *pp) {
+    static uint64_t *w; static size_t cap; size_t n = set_words(lay->layout, &w, &cap); int mode = VKA_ENV("DM_VK_JOIN", 0);
+    const size_t so = offsetof(vka_dstate, blend), sn = sizeof *d - so; uint32_t moved = 0; int same = 0;
+    g_js.elig++;
+    if (!n) { join_end(); return 0; }
+    if (!J.on || J.cb != g_cb || J.pos != vka_enc_pos() || J.rp != vka_n_rp) g_js.why[0]++;
+    else if (memcmp(sh, J.sh, sizeof J.sh) || di->ibuf != J.di.ibuf || di->count != J.di.count || di->itype != J.di.itype || di->prim != J.di.prim || di->base_vertex != J.di.base_vertex || di->base_instance != J.di.base_instance) g_js.why[1]++;
+    else if (*pp != J.p || has_sc != J.has_sc || (has_sc && memcmp(sc, &J.sc, sizeof *sc)) || memcmp((const uint8_t *)d + so, J.st, sn)) g_js.why[2]++;
+    else {
+        same = n == J.n && w[0] == J.w[0] && w[1] == J.w[1];
+        for (uint32_t i = 0; i < g_w.n && same; i++) {
+            const uint64_t *a = w + 2 + 4 * (size_t)i, *b = J.w + 2 + 4 * (size_t)i;
+            if (a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]) continue;
+            if ((int)i < g_wk.n[0] && a[0] == b[0] && a[3] == b[3] && g_w.w[i].dstBinding < 32 && !g_w.w[i].dstArrayElement && join_addr((int)i)) moved |= 1u << g_w.w[i].dstBinding; else same = 0;
+        }
+        if (!same) g_js.why[3]++;
+    }
+    if (same) {
+        J.moved |= moved;
+        if (!J.open || (!(J.moved & ~J.mask) && join_row())) {
+            uint64_t *t = J.w; size_t c = J.cap; J.w = w; J.cap = cap; w = t; cap = c; J.len++;
+            g_js.joined += J.open; return J.open;
+        }
+    }
+    join_end();
+    uint64_t h = 1469598103934665603ull;
+    #define JMIX(v) (h = (h ^ (uint64_t)(v)) * 1099511628211ull, h ^= h >> 29)
+    JMIX(sh[0]->key); JMIX(sh[1] ? sh[1]->key : 0); JMIX(di->ibuf); JMIX(di->count); JMIX(di->base_vertex); JMIX(R.ncolor); JMIX(R.df); JMIX(R.area.extent.width);
+    #undef JMIX
+    h |= !h;
+    const typeof(g_jh[0]) *e = &g_jh[h % JH_N];
+    J.h = h; J.len = 1; J.moved = 0; J.open = 0; J.p = *pp; memcpy(J.sh, sh, sizeof J.sh); J.di = *di; J.has_sc = has_sc; if (has_sc) J.sc = *sc; memcpy(J.st, (const uint8_t *)d + so, sn);
+    { uint64_t *t = J.w; size_t c = J.cap; J.w = w; J.cap = cap; w = t; cap = c; J.n = n; }
+    int nm = __builtin_popcount(e->moved), min = VKA_ENV("DM_VK_JOIN_MIN", 8);
+    if (mode != 1 || e->h != h || (int)e->len < (min < 2 ? 2 : min) || !nm || nm > VKA_JOIN_BUFS) return 0;
+    J.nb = 0; J.mask = e->moved; for (uint32_t b = 0; b < 32; b++) if (e->moved >> b & 1) J.bind[J.nb++] = b;
+    VkPipeline p = vka_gfx_pipeline_join(sh, lay, k, J.bind, J.nb, &J.need);
+    if (!p) { g_js.wait++; return 0; }
+    uint32_t room = 65536 / (uint32_t)(J.nb * VKA_JOIN_ENTRY); J.max = e->len * 2 + 16; if (J.max > room) J.max = room;
+    VkDeviceSize tn = (VkDeviceSize)J.max * (VkDeviceSize)J.nb * VKA_JOIN_ENTRY;
+    if (tn > V.ub_range || !vka_scratch(tn, V.ub_align, &J.tab) || !vka_scratch(20, 16, &J.cmd)) return 0;
+    const uint32_t rec[5] = {count, 0, 0, (uint32_t)di->base_vertex, (uint32_t)di->base_instance}; memcpy(J.cmd.ptr, rec, sizeof rec); J.rows = 0;
+    if (!join_row()) return 0;
+    for (uint32_t i = 0; i < g_w.n; i++) if (g_w.w[i].dstBinding == J.bind[0] && !g_w.w[i].dstArrayElement) g_w.bi[i] = (VkDescriptorBufferInfo){J.tab.buf, J.tab.off, tn};
+    J.open = 1; g_js.opened++; *pp = p;
+    return 0;
+}
 void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     vka_rcg_end();   // (one a draw that returned early left begun)
     if (vka_hung()) SKIPQ();
@@ -2383,13 +2509,23 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     }
     VkPipeline p = vka_gfx_pipeline(sh, &lay, &k, waits);
     if (!p) SKIPQ();
+    const int jon = VKA_ENV("DM_VK_JOIN", 0) != 0; int jcan = 0, jind = 0, pool = 0;   // ("Joined draws")
+    if (jon) {
+        g_js.draws++; join_stats();
+        if (!mesh && join_can(d, sh, &lay, &k, dw ? NULL : di, expand, topo)) {
+            uint32_t jn = (uint32_t)di->count; if (d->restart.on && topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) jn -= jn % 3;
+            if (!sets_build(d, sh, VK_PIPELINE_BIND_POINT_GRAPHICS, NULL, &pool)) SKIPQ();
+            jcan = 1; if (join_draw(d, sh, &lay, &k, sc, has_sc, di, jn, &p)) goto drawn;
+            J.on = 0;   // (until it is recorded: below)
+        } else join_end();
+    } else if (J.len) join_end();
     if (!DY.valid || !g_dyn_filter || DY.pipe != p) {
         vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); DY.pipe = p; VB.vin_stale = 1;
         if (!k.ncolor) g_nc_bound = 1;   // (blend_dyn: Turnip takes such a pipeline's colour blend state as its own)
     }
     if (vka_nan_on()) vka_nan_draw(mesh ? sh[7]->key : sh[0]->key, fs ? fs->key : 0);
     PT(5);
-    if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_GRAPHICS, NULL)) SKIPQ();
+    if (jcan ? !sets_bind(&lay, VK_PIPELINE_BIND_POINT_GRAPHICS, pool) : !bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_GRAPHICS, NULL)) SKIPQ();
     texstat_rt(sh[1], rt, has_rt);   // (diagnostic: DM_VK_TEXSTAT_FS)
     PT(6);
     if (!mesh) vin_bind(d);
@@ -2570,7 +2706,8 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         VkBuffer ib; VkDeviceSize io;
         if (plain && (isz != 1 || V.idx8) && addr_need(di->ibuf, isz * (uint64_t)count, &ib, &io, "an index buffer") && io % isz == 0) {
             ib_bind(ib, io, isz == 1 ? VK_INDEX_TYPE_UINT8 : VK_INDEX_TYPE_UINT16);   // (a 32-bit type has no marker out of range)
-            vk.vkCmdDrawIndexed(g_cb, plain, inst, 0, di->base_vertex, binst);
+            if (jcan && J.open) { vk.vkCmdDrawIndexedIndirect(g_cb, J.cmd.buf, J.cmd.off, 1, 20); jind = 1; }
+            else vk.vkCmdDrawIndexed(g_cb, plain, inst, 0, di->base_vertex, binst);
         } else {
             uint32_t *src = read_indices(di->ibuf, di->itype, count);
             if (!src) SKIP("triangle-list restart indices at %#llx are not readable: the draw is skipped", (unsigned long long)di->ibuf);
@@ -2598,16 +2735,19 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         if (ind) { VkBuffer b; VkDeviceSize o; if (!addr_need(ind, mdi ? (uint64_t)(mdi_max - 1) * mdi_stride + 20 : 20, &b, &o, "indirect draw arguments") || (o & 3)) SKIP("indirect draw arguments at %#llx are not in placed guest RAM: skipped", (unsigned long long)ind);
                    ind_note(1, ind, mdi, mdi ? mdi_max : 1, mdi ? mdi_stride : 0, sh[0] ? sh[0]->key : 0);
                    if (mdi) vk.vkCmdDrawIndexedIndirectCount(g_cb, b, o, mdi_buffer, mdi_offset, mdi_max, mdi_stride); else vk.vkCmdDrawIndexedIndirect(g_cb, b, o, 1, 20); }
+        else if (jcan && J.open) { vk.vkCmdDrawIndexedIndirect(g_cb, J.cmd.buf, J.cmd.off, 1, 20); jind = 1; }
         else vk.vkCmdDrawIndexed(g_cb, (uint32_t)di->count, inst, 0, di->base_vertex, binst);
     }
     vka_rcg_end();
+    if (jcan && J.len && jind == J.open) { J.on = 1; J.cb = g_cb; J.pos = vka_enc_pos(); J.rp = vka_n_rp; }
+drawn:
     draw_log(d, sh, dw, di);
     join_census(d, sh, dw ? NULL : di);
     if (R.scan && d->ds.dt) { R.scan = 0; vka_ndsr_scan_draw(d); }   // (DM_VK_NDSR_CAM_SCAN)
     R.ndraw++; if (d->ds.dt) { R.ndt++; if (d->ds.dw) R.ndw++; if (d->ds.df == 3) R.neq++; }
     if (!g_cr_draws++) { g_cr_vs = sh[0] ? sh[0]->key : sh[7] ? sh[7]->key : 0; g_cr_fs = sh[1] ? sh[1]->key : 0; }   // DM_VK_CRUMBS=2: the pass's first draw (vka_rp_end_at)
     if (ind || mdi || mesh || g_mesh_pull) g_cr_ind++;
-    if (vka_gp_active) vka_gp_draw(sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0, sh[7] ? sh[7]->key : 0, sh[6] ? sh[6]->key : 0, (uint32_t)(dw ? dw->count : di->count), inst, ind != 0);
+    if (vka_gp_active) vka_gp_draw(sh[0] ? sh[0]->key : 0, sh[1] ? sh[1]->key : 0, sh[7] ? sh[7]->key : 0, sh[6] ? sh[6]->key : 0, (uint32_t)(dw ? dw->count : di->count), (uint32_t)((dw ? dw->instances : di->instances) > 0 ? (dw ? dw->instances : di->instances) : 1), ind != 0);
     g_draws++;
     texstat_at();   // (diagnostic: DM_VK_TEXSTAT_AT)
     PT(8);

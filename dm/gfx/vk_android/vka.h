@@ -514,6 +514,9 @@ typedef struct vka_shader {
     int fs_inert;                       // a pixel shader's vka_spv_fs_inert answer + 1, 0 not read yet (vka_shader_fs_inert)
     uint64_t fout_comp;                 // a pixel shader's vka_fout_comp answer | 1 << 32, 0 not read yet (vka_shader_fout_comp)
     uint32_t mod_used;                  // when a pipeline last asked for one of its modules (vka_shader.c mod_clock): the idle trim gives back the modules of shaders unused since
+    struct vka_shader *joins;           // vertex shaders made from this one for joined draws, by their moved buffers (vka_shader_join); in such a shader the next of the list
+    uint32_t join_b[4]; int join_n;     // such a shader's moved buffers (bindings); 0 = a shader of the library
+    uint32_t join_need[4];              // and the bytes its constant rows reach in each (vka_join.h)
     int pins;                           // pipelines being made from its modules now (vka_shader_hold, under vka_shader.c's lock): the trim leaves it alone
 } vka_shader;
 typedef struct { vka_shader *sh[VKA_NSTAGE]; unsigned bad; int uses_layer; } vka_progsh;   // by NVN stage; bad: stages whose shader is refused (bit = NVN stage) or VKA_BAD_MISSING (their draws are skipped)
@@ -536,6 +539,7 @@ const vka_shlib *vka_shader_game_lib(void);   // the game's library, loaded if i
 void vka_shader_hold(vka_shader *const *sh, int n);
 void vka_shader_release(vka_shader *const *sh, int n);
 VkShaderModule vka_shader_module(vka_shader *s, int variant);
+vka_shader *vka_shader_join(vka_shader *s, const uint32_t *bind, int nb);   // vertex shader s with the uniform buffers at those bindings read through a table with a row per instance (vka_join.h), made once; NULL = refused
 uint32_t vka_shader_sg_pin(int stage);              // DMSH_VK_STAGE_*: the subgroup size its subgroup shaders' pipelines require (vka_shader.c sg_plan), 0 = none
 VkShaderModule vka_shader_cs_module(vka_shader *s);  // a compute shader's module: its DMSH_VK_MOD_SHUFFLE_LDS one where the device takes it (vka_shader.c shuffle_plan), else the base
 int vka_shader_cs_variant(vka_shader *s);            // the DMSH_VK_MOD_* variant vka_shader_cs_module gives (DMSH_VK_MOD_SHUFFLE_LDS or DMSH_VK_MOD_BASE)
@@ -563,6 +567,9 @@ void vka_static_block_label(void *h, const char *what);   // vka_shader.c: a vka
 typedef struct { VkPipelineLayout layout; VkDescriptorSetLayout set0; int push; uint32_t ndesc; } vka_layout;
 int vka_layout_of(vka_shader *const sh[VKA_NSTAGE], int compute, vka_layout *out);   // the set-0 layout of these stages' records with the pools' set 1
 VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, int waits);   // waits: with DM_VK_PSO_WAIT_MS, 1 = the draw waits (bounded) for a pipeline being made, 0 = it is skipped (vkpg_draw_waits)
+// The pipeline of vka_gfx_pipeline's key with the vertex shader's uniform buffers bind[0..nb) read per instance (vka_draw.c "Joined draws"): made in the background, NULL
+// until it is there. need: the bytes the shader's constant rows reach in each buffer
+VkPipeline vka_gfx_pipeline_join(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, const uint32_t *bind, int nb, const uint32_t **need);
 VkPipeline vka_cs_pipeline(vka_shader *cs, const vka_layout *lay);
 VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, const vka_imgrt *rt);   // with the images of rt retyped (NULL or all zero: the base module)
 uint64_t vka_pso_active_ns(void);     // the monotonic time without the boot hold (vka_qsched.h qs_active_ns): the GPU-wait scheduler's clock
@@ -589,6 +596,7 @@ typedef struct {
     int inited;
 } vka_dstate;
 void vka_dstate_reset(vka_dstate *d);
+void vka_join_break(void);   // vka_exec.c: a record that is not a draw or state came: the next draw joins none before it
 // DM_VK_PASSSCAN (vka_pscan.c, a diagnostic): one frame's targets and storage images as each pass and dispatch left them
 void vka_pscan_tick(VkCommandBuffer cb);
 int vka_pscan_on(void);
@@ -659,6 +667,7 @@ extern int vka_desc_lock_on; extern _Atomic uint64_t vka_desc_lock_calls, vka_de
 void vka_enc_install(void);                // vka_dev.c: the vk table's vkCmd* entries go through the encoder
 void vka_enc_start(VkCommandBuffer cb);     // after vkBeginCommandBuffer on the replay thread: its calls into cb are deferred (when DM_VK_ENC is on)
 void vka_enc_stop(void);                    // before vkEndCommandBuffer / a submit / a pool use: every deferred call made, none deferred from now on
+uint64_t vka_enc_pos(void);                 // where the replay thread's calls into its command buffer have got to: the same value = nothing recorded in between; 0 = encoder off (not known)
 void vka_enc_sync(void);                    // every deferred call made (a direct call that must land in order follows)
 int vka_enc_on(void);
 int vka_enc_call(void (*fn)(const void *), const void *arg, size_t n);   // fn on the encoder thread in order (1), or 0: encoder off

@@ -580,10 +580,11 @@ static void cs_repair(uint64_t key, const dmsh_vk_entry *e, uint32_t **w, size_t
         free(*w); *w = o; *nb = on * 4;
     }
 }
-static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn) {
+// A module's words as the device gets them: the library's (or an override's) after every rewrite. malloc'd, *nbytes; NULL with *why
+static uint32_t *spv_words(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, size_t *nbytes, const char **why, char *err, size_t errn) {
     size_t nb = 0; uint32_t *w = spv_override(key, m->variant, &nb);
     if (!w) w = vka_shlib_spirv(L, m, &nb, err, errn);
-    if (!w) { *why = err; return VK_NULL_HANDLE; }
+    if (!w) { *why = err; return NULL; }
     mesh_fragment(e, w, &nb);
     cs_repair(key, e, &w, &nb);
     int stage = m->variant == DMSH_VK_MOD_MESH_COMPUTE ? DMSH_VK_STAGE_CS : m->variant == DMSH_VK_MOD_MESH_VERTEX ? DMSH_VK_STAGE_VS : e->stage;
@@ -593,6 +594,10 @@ static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, con
     gm_page(key, &w, &nb);
     fsum(key, stage, &w, &nb);
     isum(key, stage, &w, &nb);
+    *nbytes = nb; return w;
+}
+static VkShaderModule spv_module(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, const char **why, char *err, size_t errn) {
+    size_t nb = 0; uint32_t *w = spv_words(L, e, m, key, &nb, why, err, errn); if (!w) return VK_NULL_HANDLE;
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nb, .pCode = w};
     VkShaderModule mod = VK_NULL_HANDLE; VkResult r = lib_csm(&ci, &mod);
     free(w);
@@ -631,6 +636,31 @@ VkShaderModule vka_shader_module(vka_shader *s, int variant) {
     s->mods[variant] = mod;
     pthread_mutex_unlock(&g_mu);
     return mod;
+}
+// A vertex shader for joined draws (vka_draw.c "Joined draws"): a shader of its own with s's key, entry and bindings, in no table, whose base module is s's rewritten by
+// vka_join.h. Its module is kept (the idle trim walks the table only): one per set of moved buffers a run of draws used, so few. A refusal is kept too, as a bad one
+#include "vka_join.h"
+vka_shader *vka_shader_join(vka_shader *s, const uint32_t *bind, int nb) {
+    if (!s || !s->e || s->e->stage != DMSH_VK_STAGE_VS || s->join_n || nb < 1 || nb > VKA_JOIN_BUFS) return NULL;
+    pthread_mutex_lock(&g_mu);
+    for (vka_shader *v = s->joins; v; v = v->joins) if (v->join_n == nb && !memcmp(v->join_b, bind, (size_t)nb * 4)) { pthread_mutex_unlock(&g_mu); return v->bad ? NULL : v; }
+    pthread_mutex_unlock(&g_mu);
+    vka_shader *v = calloc(1, sizeof *v); if (!v) return NULL;
+    v->key = s->key; v->e = s->e; v->b = s->b; v->lib = s->lib; v->c1 = s->c1; v->c1_len = s->c1_len; v->join_n = nb; memcpy(v->join_b, bind, (size_t)nb * 4); mod_note(v);
+    const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
+    const char *why = NULL; char err[256] = ""; size_t nw = 0, on = 0; vka_join_info in; memset(&in, 0, sizeof in);
+    uint32_t *w = m ? spv_words(s->lib, s->e, m, s->key, &nw, &why, err, sizeof err) : NULL, *o = w ? vka_join_spv(w, nw / 4, bind, nb, &on, &in, &why) : NULL;
+    if (o) {
+        VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = on * 4, .pCode = o};
+        VkResult r = lib_csm(&ci, &v->mods[DMSH_VK_MOD_BASE]); if (r) { v->mods[DMSH_VK_MOD_BASE] = VK_NULL_HANDLE; snprintf(err, sizeof err, "vkCreateShaderModule %d", r); why = err; }
+    }
+    memcpy(v->join_need, in.need, sizeof v->join_need); v->bad = !v->mods[DMSH_VK_MOD_BASE];
+    static _Atomic int n; int k = atomic_fetch_add(&n, 1);
+    if (k < 8 || !(k & 63)) VLOG("joined draws: vertex shader %016llx with %d uniform buffer%s read per instance: %s (%d rows up front, %d computed; %d shaders so far)", (unsigned long long)s->key, nb, nb > 1 ? "s" : "",
+                                 v->bad ? why ? why : "no module" : "made", in.rows, in.dyn, k + 1);
+    free(w); free(o);
+    pthread_mutex_lock(&g_mu); v->joins = s->joins; s->joins = v; pthread_mutex_unlock(&g_mu);   // (made by one thread, vk-psopt: no other makes the same one meanwhile)
+    return v->bad ? NULL : v;
 }
 // A geometry shader that writes memory, with those writes made by one run per primitive (vka_spv_gs_claim: the Adreno 840 runs a geometry shader several times for each
 // primitive, each run writing memory). out NULL: only counts them. Made from the base module after the one-invocation subgroup rewrite

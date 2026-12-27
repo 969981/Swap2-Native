@@ -2082,6 +2082,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         // The list's own flow (BEGIN, JUMP, CALL, and END back into a calling list) records nothing either, so updates in lists one after another share a copy; only the
         // outermost list's END flushes (its caller may record the submission's end)
         if (g_inline_ub.n && h.op != OP_UPDATE_UB && !ub_state_only(h.op) && !ub_list_flow(h.op, depth)) ub_flush(g_cb);
+        if (h.op != OP_DRAW && h.op != OP_DRAW_IDX && !ub_state_only(h.op) && !ub_list_flow(h.op, depth)) vka_join_break();   // (vka_draw.c "Joined draws")
         if (g_ub_np && h.op == OP_SIGNAL_EVENT) { g_ub_bound_ends++; vka_rp_end(); }
         switch (h.op) {   // GPU work other than a dispatch: after the barrier the dispatches before it left pending (vka_draw.c "Dispatch order"), and before a part ends at a draw
         case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_TEX: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX: case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_COPY_B2T:
