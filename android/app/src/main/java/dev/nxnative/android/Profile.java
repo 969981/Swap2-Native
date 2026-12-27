@@ -23,6 +23,7 @@ import java.util.Map;
 final class Profile {
     final String titleId, name, shaderInputs, builds, reqs, status;
     final int shaderTotal;
+    int shaderFirst;   // the starter shaders a quick preparation makes (build.gradle shaderFirstOf: the profile's shader_first.tsv), 0: none, the whole set is prepared
     String delta = "";   // the shader delta manifest's "from" rows: "version=shaders to translate", ',' between them (ShaderLibs.toTranslate)
     String stamp = "";   // its "stamp" rows: "version:old SHA-256:new SHA-256", ';' between them (ShaderLibs.restamp)
     String resolution = "";   // what Game resolution sets (build.gradle resolutionOf): "window", "scale:<choice>=<scale>/<console|handheld>,…", "ue:<W>x<H>,…" or "" (nothing: not offered)
@@ -227,6 +228,7 @@ final class Profile {
             p.textPatch = c.length > 26 && c[26].matches(TEXT_PATCHES) ? c[26] : "";
             p.overlayBlock = c.length > 27 ? c[27] : "";
             p.nativeSceneBuilds = c.length > 28 ? c[28] : "";
+            p.shaderFirst = c.length > 29 && c[29].matches("[0-9]{1,6}") ? Integer.parseInt(c[29]) : 0;
             out.add(p);
         }
         return Collections.unmodifiableList(out);

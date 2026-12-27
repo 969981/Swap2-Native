@@ -877,4 +877,11 @@
     <string name="s2_gfx_effect_note_start">Выкл.: облегчённый вариант собственной настройки игры, ради большего числа кадров в секунду. Применяется при следующем запуске.</string>
     <string name="s2_gfx_effect_shadows">Тени</string>
     <string name="s2_gfx_effect_far_detail">Детализация вдали</string>
+    <string name="s2_prepare_quick_body">%1$s, DLC: %2$d.\n\nПриложение создаст из вашего дампа пакет игры и первые шейдеры (%3$,d): %4$s. Остальные создаются во время игры, поэтому в первый раз объект может появиться с небольшой задержкой.\n\nНужно около %5$.1f GB свободного места (сейчас свободно %6$.1f GB).</string>
+    <string name="s2_prepare_quick_redo">Первые шейдеры (%1$,d) будут созданы заново: %2$s. Остальные создаются во время игры.</string>
+    <string name="s2_prepare_all">Подготовить все шейдеры</string>
+    <string name="s2_prepare_all_note">Чтобы ничего не создавалось во время игры</string>
+    <string name="s2_prepare_all_link">Подготовить все шейдеры сейчас (намного дольше)</string>
+    <string name="s2_shaders_live">Создаются во время игры (уже %1$,d)</string>
+    <string name="s2g_making_shaders">Создание шейдеров: %1$d</string>
 </resources>

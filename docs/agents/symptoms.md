@@ -1112,6 +1112,7 @@ One line per symptom in the [subsystem references](../reference/): what you see 
 - a Switch 2 compute shader that spills more than 4 KiB an invocation reads and writes past its local memory array; the others declare more than they need. → [NVN2 compute local memory was always 4 KiB](../reference/shaders.md#nvn2-compute-local-memory-was-always-4-kib)
 - the GPU stalls on a compute dispatch early in startup, on Qualcomm's driver (upstream: Adreno 740). → [Workgroup barriers after lane exits (Android)](../reference/shaders.md#workgroup-barriers-after-lane-exits-android)
 - Qualcomm's driver before 512.800 fails or crashes while it compiles very large compute shaders. → [Huge compute shaders fail to compile on older Qualcomm drivers (Android)](../reference/shaders.md#huge-compute-shaders-fail-to-compile-on-older-qualcomm-drivers-android)
+- a first preparation takes hours on a phone (every shader of the game is translated before the first start), or `[RED] … shader … missing`: the game binds a shader that no table has, and its draws are skipped until the next preparation. → [Shaders made while the game runs (Android)](../reference/shaders.md#shaders-made-while-the-game-runs-android)
 
 ## Game state
 

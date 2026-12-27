@@ -275,3 +275,12 @@ Validation: Android Java/resources compilation; the correction is in source only
 Observed on the POCO: Pokopia's card said interrupted at 100% while the actual `job.json` was done and its preparation screen offered Play. The imported 10.26 GB library loaded and the game reached character selection after Continue refreshed the job. Preserve that library and all progress; repeating the import is not the correction.
 
 The interface now compares job timestamps and reconciles an idle service's stale snapshot with newer completion on disk. Every preparation screen pins the selected job file and returns it with Play/import, rather than looking up whichever game became globally remembered meanwhile. Active worker progress retains priority. See the [mechanism, tests and remaining device verification](reference/packing.md#an-imported-preparation-remains-interrupted-at-100-percent). Validation: the five game-flow tests pass; the corrective APK's card refresh and cross-game return still need device testing.
+
+## Quick preparation (2026-12-26)
+
+A first preparation makes the game's code and the profile's starter shaders only; the others are made while the game runs ([how](reference/shaders.md#shaders-made-while-the-game-runs-android)).
+
+- **When:** the profile has `shader_first.tsv` and the pack has no shader library of any version (`Job.quickFits`). Prepare's question says so and offers **Prepare every shader now**. Otherwise the preparation is the whole one, or the update of the changed shaders, as before.
+- **The steps stay five** (`job.json` `quick`): `split` runs `shader_seed.py`, `shaders` runs `shader_layer.py`, both into the pack's `shaders/layer`, and `pack` runs with `--no-shaders`. All three resume after a stop. The count shown is the starter list's.
+- **Afterwards:** the game's settings show how many shaders are made so far, and its advanced options **Prepare every shader**. Importing shaders ends the quick job, as the pack then has a library.
+- **While playing:** a small label at the top middle counts the shaders still to be made.

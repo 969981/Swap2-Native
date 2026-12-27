@@ -120,6 +120,19 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) overlay.getLayoutParams();
             if (lp.topMargin != b) { lp.topMargin = b; overlay.post(overlay::requestLayout); }
         });
+        float dpx = getResources().getDisplayMetrics().density;
+        making = new TextView(this);   // the shaders still being made (LayerWatch), top middle
+        making.setTextColor(0xffffffff);
+        making.setTextSize(12);
+        making.setPadding(Math.round(10 * dpx), Math.round(4 * dpx), Math.round(10 * dpx), Math.round(4 * dpx));
+        android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+        pill.setColor(0x99081426);
+        pill.setCornerRadius(12 * dpx);
+        making.setBackground(pill);
+        making.setVisibility(View.GONE);
+        FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        mp.topMargin = Math.round(8 * dpx);
+        root.addView(making, mp);
         fps = new PerformanceOverlay(this);
         root.addView(fps, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
         stats = new Overlay(this);
@@ -512,6 +525,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // DM_NVN_SHDUMP_DIR): only for a game prepared on the phone (its work folder is there)
             File work = Switch2Layout.workOf(game, id);
             if (work.isDirectory()) env.add("DM_NVN_SHDUMP=" + new File(work, "nvn_shdump"));
+            // Shaders the library lacks are made while the game runs, in the pack's shaders/layer (LayerWatch below); env.txt's DM_VK_LAYER=0 turns it off
+            File layer = ShaderLayer.dir(packDir);
+            if ((layer.isDirectory() || layer.mkdirs()) && layer.canWrite()) env.add("DM_VK_LAYER_DIR=" + layer); else layer = null;
             env.add(0, "NX_BUILD_TAG=" + Prefs.buildTag(this) + " \u00b7 signer " + Prefs.signerId(this));   // nxlaunch.c writes it as the log's first line; the signer says which key signed the APK (Signer)
             // Game resolution: the game's own setting, else the main screen's: the window size the host gives the game (window_fn), or the graphics scale and operation
             // mode that give that size (graphics_scale rows), as its profile says (Profile.resolutionEnv); nothing for a game with neither
@@ -600,6 +616,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // Read once the game has run a while (the host finds the game's limiter after it starts); the in-game panel updates it too
             ui.postDelayed(this::noteOwnRate, 30000);
             hostRunning = true;
+            if (layer != null && !env.contains("DM_VK_LAYER=0")) (layerWatch = new LayerWatch(this, id, layer, this::layerShown)).start();
             if (diagRun != null) AutoDiag.started(this, diagRun);
             if ("java".equals(testCrash)) { Native.note("[RED] DM_TEST_CRASH=java: an exception on the main thread in 10 s"); ExitWatch.testCrash(ui); }   // =native: nxlaunch.c
             if (refusedCrash) Native.note("[nxlaunch] DM_TEST_CRASH not taken: the test app only");
@@ -710,6 +727,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
      */
     @Override protected void onDestroy() {
         TextInput.gone(this);
+        if (layerWatch != null) layerWatch.stop();
         ui.removeCallbacksAndMessages(null);
         if (inputManager != null) inputManager.unregisterInputDeviceListener(this);
         if (audio != null) {
@@ -1042,6 +1060,13 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (!paused) Native.motionStart();   // paused: the sensors stay off (they would wake the host at their rate for a frozen game); unpause starts them
     }
     private boolean resumedNow;
+
+    private LayerWatch layerWatch;
+    private TextView making;
+    private void layerShown(int pending) {
+        making.setVisibility(pending > 0 ? View.VISIBLE : View.GONE);
+        if (pending > 0) making.setText(getString(R.string.s2g_making_shaders, pending));
+    }
     @Override protected void onPause() {
         resumedNow = false;
         if (controls != null) controls.cancelInput();

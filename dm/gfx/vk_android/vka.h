@@ -512,17 +512,21 @@ typedef struct vka_shader {
     uint32_t mod_used;                  // when a pipeline last asked for one of its modules (vka_shader.c mod_clock): the idle trim gives back the modules of shaders unused since
     int pins;                           // pipelines being made from its modules now (vka_shader_hold, under vka_shader.c's lock): the trim leaves it alone
 } vka_shader;
-typedef struct { vka_shader *sh[VKA_NSTAGE]; unsigned bad; } vka_progsh;   // by NVN stage; bad: stages whose shader is refused (bit = NVN stage) or VKA_BAD_MISSING (their draws are skipped)
+typedef struct { vka_shader *sh[VKA_NSTAGE]; unsigned bad; int uses_layer; } vka_progsh;   // by NVN stage; bad: stages whose shader is refused (bit = NVN stage) or VKA_BAD_MISSING (their draws are skipped)
 #define VKA_BAD_MISSING (1u << VKA_NSTAGE)   // vka_progsh.bad: a stage's shader is not in the library (its NVN stage unknown)
 int vka_prog_shaders(const prog_t *p, vka_progsh *out);      // 1 = resolved (stages the program lacks are NULL); 0 = no library or no program
 #define VKA_ST_UNKNOWN (1u << VKA_NSTAGE)   // vka_prog_stage_mask: a stage whose shader is not in the library (or no library)
 unsigned vka_prog_stage_mask(const prog_t *p);   // the NVN stages a program's shaders take (bit = NVN stage, 6 / 7 task / mesh), from the library's index without making modules
 void vka_prog_put(uint64_t serial, const vka_progsh *ps);   // a program made by the host itself (the selftest), by serial
 vka_shader *vka_shader_make(const vka_shlib *L, uint64_t key);
+// The run-time shader layer (vka_shader.c; docs/reference/shaders.md "Shaders made while the game runs")
+unsigned vka_layer_gen(void);           // raised when the layer grows or its failed requests are to be asked again: programs that lack a shader or use the layer are resolved again
+void vka_layer_poll(void);              // once a second from the present path: maps a layer the packer made (one stat a second)
+int vka_shader_lib_ready(void);         // the game's library loaded, or none and the layer supplies the shaders; 0 = nothing can be drawn
 const char *vka_shader_lib_path(void);   // the library file loaded ("" before or without one): this version's, or an older one of the same ABI
 int vka_shader_absent(uint64_t key);        // the game's library loaded and has no shader of key: a prewarm record of an earlier version (vka_shader.c)
 vka_shader *vka_shader_by_key(uint64_t key);   // the game library's shader of key (the library loaded first if needed); NULL = not there or refused
-const vka_shlib *vka_shader_game_lib(void);   // the game's library, loaded if it is not yet; NULL = none usable
+const vka_shlib *vka_shader_game_lib(void);   // the game's library, loaded if it is not yet; NULL = none usable, or none in the pack (every shader from the layer)
 // Modules of shaders idle for DM_VK_MOD_IDLE_S seconds are given back (vka_shader.c "Idle modules given back") and made again when a pipeline asks. Whoever takes a module
 // handle from the getters below and makes a pipeline with it pins those shaders (n entries of sh, NULL ones skipped) from before the first getter to the pipeline's creation
 void vka_shader_hold(vka_shader *const *sh, int n);

@@ -862,4 +862,11 @@
     <string name="s2_gfx_effect_note_start">オフ:ゲーム自身の設定を軽くして、フレームレートを上げます。次回の起動から反映されます。</string>
     <string name="s2_gfx_effect_shadows">影</string>
     <string name="s2_gfx_effect_far_detail">遠景の詳細</string>
+    <string name="s2_prepare_quick_body">%1$s、DLC %2$d 個。\n\nアプリがダンプからゲームのパックと最初の %3$,d 個のシェーダーを作成します(%4$s)。残りはプレイ中に作成されるため、初めて見る物の表示が少し遅れることがあります。\n\n約 %5$.1f GB の空き容量が必要です(現在の空き %6$.1f GB)。</string>
+    <string name="s2_prepare_quick_redo">最初の %1$,d 個のシェーダーを作り直します(%2$s)。残りはプレイ中に作成されます。</string>
+    <string name="s2_prepare_all">すべてのシェーダーを準備</string>
+    <string name="s2_prepare_all_note">プレイ中に作成されないようにします</string>
+    <string name="s2_prepare_all_link">今すべてのシェーダーを準備(かなり時間がかかります)</string>
+    <string name="s2_shaders_live">プレイ中に作成(現在 %1$,d 個)</string>
+    <string name="s2g_making_shaders">シェーダーを作成中: %1$d</string>
 </resources>

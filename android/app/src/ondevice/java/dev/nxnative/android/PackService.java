@@ -513,6 +513,7 @@ public final class PackService extends Service {
         // tools take where they take the folders (android/NUP.md "Naming a package"); the dump itself goes to pack_android.py as it is, folder or .nup
         String upRomfs = DumpCheck.versionPath(dump, j.version(), "romfs"), upMain = DumpCheck.versionPath(dump, j.version(), "exefs/main");
         File split = new File(od, "split"), splitTmp = new File(od, "split.tmp"), splitScan = j.splitScan(this), xlate = new File(od, "xlate"), lib = new File(od, "lib");
+        File layer = ShaderLayer.dir(pack);   // a quick preparation's shaders, and those the game asks for later
         String tool;
         String[] argv;
         // The tools' arguments: the in-process forms (pack_android.py --in-process: the rewriter in the same Python; shader_split.py with J=1 below: no process pool;
@@ -528,6 +529,12 @@ public final class PackService extends Service {
                 argv = new String[] {dump.getPath(), "--version", v, "--out", pack.getPath(), "--code-only", "-j", "1", "--in-process"};
                 break;
             case "split":
+                if (j.quick()) {   // the starter shaders' requests, read from the few RomFS files that hold them (one already there is skipped, so a stopped run goes on)
+                    tool = "dm/gfx/tools/shader_seed.py";
+                    argv = new String[] {"--game", j.titleId(), "--root", layer.getPath(), "--first", new File(PackNative.repo(), "dm/games/" + j.titleId() + "/shader_first.tsv").getPath(),
+                            "--romfs", upRomfs, "--main", upMain, "--jobs", "1"};
+                    break;
+                }
                 // only outputs a stopped run may have half written: the split writes them all at its end; what it kept is in Job.splitScan. The marker goes first
                 Outputs.begin(split);
                 Job.deleteTree(splitTmp);   // left by an older build, which wrote into split.tmp/ and renamed it
@@ -537,6 +544,16 @@ public final class PackService extends Service {
                         new File(split, "pso_pairs.tsv").getPath()};
                 break;
             case "shaders": {
+                if (j.quick()) {   // every request in one run: the starter shaders, and those an earlier version's play asked for
+                    if (ShaderLayer.requested(layer).isEmpty()) {
+                        stepCode = GameFlow.DUMP;
+                        j.stepState("split", "pending");
+                        return "none of the game's starter shaders was found in the dump. It may be incomplete: dump the game again, then Retry";
+                    }
+                    tool = "dm/gfx/tools/shader_layer.py";
+                    argv = new String[] {"--game", j.titleId(), "--root", layer.getPath(), "--build", "--batch", "1000000"};
+                    break;
+                }
                 // the split went (a finished job deletes it; an APK update then translates again), or it is not complete (no marker, and not an older build's
                 // renamed split/): split first
                 if (!Job.splitComplete(split)) {
@@ -551,7 +568,10 @@ public final class PackService extends Service {
             }
             case "pack":
                 tool = "scripts/pack_android.py";
-                argv = new String[] {dump.getPath(), "--version", v, "--out", pack.getPath(), "--shader-cache", j.shaderCache().getPath(), "--keep-code", "-j", "1", "--in-process"};
+                // no library to take: a quick preparation, or new code for a pack one made (its shaders are in the layer)
+                boolean none = j.quick() || Pack.onLayer(pack) && !new File(j.shaderCache(), "v-" + BuildConfig.NX_DMSH_VK_CHAIN + "/dmsh_vk.lib").isFile();
+                argv = none ? new String[] {dump.getPath(), "--version", v, "--out", pack.getPath(), "--no-shaders", "--keep-code", "-j", "1", "--in-process"}
+                        : new String[] {dump.getPath(), "--version", v, "--out", pack.getPath(), "--shader-cache", j.shaderCache().getPath(), "--keep-code", "-j", "1", "--in-process"};
                 break;
             default:
                 return "unknown step " + s;
@@ -562,7 +582,7 @@ public final class PackService extends Service {
         String head = "== " + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(new Date()) + " " + Prefs.buildTag(this) + ", engine " + BuildConfig.NX_PACK_ENGINE + ": "
                 + tool + " " + String.join(" ", argv) + "\n";
         Files.write(log.toPath(), head.getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
-        if (s.equals("shaders")) {   // a failed shader's kept result would fail every Retry the same way: those shaders are translated again (ShaderResults)
+        if (s.equals("shaders") && !j.quick()) {   // a failed shader's kept result would fail every Retry the same way: those shaders are translated again (ShaderResults)
             List<ShaderResults.Failed> again = ShaderResults.dropFailed(xlate);
             StringBuilder b = new StringBuilder();
             for (ShaderResults.Failed f : again) b.append("[retry] translating again, it failed before: ").append(f).append('\n');
@@ -625,7 +645,7 @@ public final class PackService extends Service {
         applyEnvFile(j, log);
         // the split resumed from kept scan results runs faster than a whole one: only a whole split teaches the phone's split rate
         String[] kept = splitScan.list();
-        Tail tail = new Tail(j, s, log, !s.equals("split") || kept == null || kept.length == 0);
+        Tail tail = new Tail(j, s, log, !s.equals("split") || !j.quick() && (kept == null || kept.length == 0));
         long t0 = SystemClock.elapsedRealtime();
         tail.start();
         int code;
@@ -641,7 +661,14 @@ public final class PackService extends Service {
         tail.learn(code == 0 ? (SystemClock.elapsedRealtime() - t0) / 1000.0 : -1);
         if (code == PackEngine.INTERRUPTED) return "interrupted";
         if (code != 0) return s + " stopped with code " + code + (tail.lastRed != null ? ": " + tail.lastRed : "") + " (log: " + log + ")";
-        if (s.equals("split")) {
+        if (j.quick() && s.equals("shaders")) {
+            File vd = ShaderLayer.versionDir(layer, BuildConfig.NX_DMSH_VK_CHAIN);
+            if (!new File(vd, "dmsh_vk.lib").isFile()) return "the starter shaders were not made (log: " + log + ")";
+            Files.write(ShaderLayer.mark(layer, BuildConfig.NX_DMSH_VK_CHAIN).toPath(), new byte[0]);
+            File[] old = new File(layer, "lib").listFiles();   // an earlier version's library of the same requests
+            if (old != null) for (File f : old) if (!f.equals(vd)) Job.deleteTree(f);
+        }
+        if (s.equals("split") && !j.quick()) {
             // A completed scan can still omit an unreadable archive. Do not publish that partial split or blame the user's dump.
             String incomplete = incompleteSplit(log);
             if (incomplete != null) return incomplete;

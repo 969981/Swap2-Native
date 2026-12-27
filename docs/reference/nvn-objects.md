@@ -379,7 +379,7 @@ Games read this count as a position in their own command memory and size their h
 - **Symptom:** `[RED] vk: a GPU wait parked queue …` lines say the producer did not come, just before `prepare: the game goes on`; the first frame's queues run in the wrong order.
 - **Cause:** the boot hold stops the guest clock and the frame path while the prewarm list is made, so the CPU cannot set the event a parked queue waits for. The scheduler counted that time, and a valid wait used up its 200 ms (`DM_VK_EVENT_PARK_MS`).
 - **Fix:** the scheduler's clock leaves the hold out (`vka_qsched.h` `qs_active_ns`, `vka_pso.c` `vka_pso_active_ns`; Banana Native 51e1efeb, MIT), for the park time and for a CPU wait's release. The hold's own limits and the GPU hang detection keep wall time.
-- **Check:** `t_android_qsched` (dm/host/tests): parks before and during the hold, signals after it, and a missing producer that still runs out. Not run on a phone here.
+- **Check:** `t_android_qsched` (dm/host/tests): parks before and during the hold, signals after it, and a missing producer that still runs out. On the POCO F7 Ultra (2026-12-25) Ocarina of Time's boot went from 4 forced releases to none.
 - **Found on:** [Super Mario Bros. Wonder – Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md) (Banana Native's report).
 
 ### A CPU wait gave the parks up while the GPU still worked for their producer (Android)

@@ -352,7 +352,63 @@ static void test_real(void) {
     vka_shlib_close(&L);
 }
 
+// The entry hash of the pipeline cache's stamp (vka_pso.c, vka_pckeep.h): the same for an entry whose bytes are the same in another library, wherever they lie and
+// whatever its header says (a restamped library, a delta update's reused entry); another for a changed module or c1 byte
+static void test_entry_hash(void) {
+    img_t I = make_lib(); vka_shlib L; char err[256];
+    CHECK(vka_shlib_check(&L, I.p, I.n, NULL, NULL, NULL, NULL, err, sizeof err), "made library refused: %s", err);
+    uint64_t h0 = vka_shlib_entry_hash(&L, &L.ent[0]), h1 = vka_shlib_entry_hash(&L, &L.ent[1]);
+    CHECK(h0 && h1 && h0 != h1, "entry hashes %llx %llx", (unsigned long long)h0, (unsigned long long)h1);
+    // Restamped: another header (inputs, ABI), the same entries
+    img_t R = {malloc(I.n), I.n}; memcpy(R.p, I.p, I.n); dmsh_vk_header *rh = (dmsh_vk_header *)R.p; put_str(rh->inputs, "restamped"); memset(rh->abi, '7', sizeof rh->abi);
+    vka_shlib LR; CHECK(vka_shlib_check(&LR, R.p, R.n, NULL, NULL, NULL, NULL, err, sizeof err), "restamped library refused: %s", err);
+    CHECK(vka_shlib_entry_hash(&LR, &LR.ent[0]) == h0 && vka_shlib_entry_hash(&LR, &LR.ent[1]) == h1, "a restamped library changed the entry hashes");
+    // Moved: the blob's bytes 16 further on (module and c1 offsets with them)
+    const dmsh_vk_header *h = (const dmsh_vk_header *)I.p; size_t blo = (size_t)h->blob_off, blob = (size_t)h->blob_size;
+    img_t M = {calloc(1, I.n + 16), I.n + 16}; memcpy(M.p, I.p, blo); memcpy(M.p + blo + 16, I.p + blo, blob);
+    dmsh_vk_header *mh = (dmsh_vk_header *)M.p; mh->blob_size += 16;
+    dmsh_vk_module *mm = (dmsh_vk_module *)(M.p + mh->mod_off); for (uint32_t i = 0; i < mh->mod_count; i++) mm[i].off += 16;
+    dmsh_vk_entry *me = (dmsh_vk_entry *)(M.p + mh->entry_off); me[1].c1_off += 16;
+    vka_shlib LM; CHECK(vka_shlib_check(&LM, M.p, M.n, NULL, NULL, NULL, NULL, err, sizeof err), "moved library refused: %s", err);
+    CHECK(vka_shlib_entry_hash(&LM, &LM.ent[0]) == h0 && vka_shlib_entry_hash(&LM, &LM.ent[1]) == h1, "moving the blob changed the entry hashes");
+    // Changed: one byte of the pixel shader's stored module, then one of its c1 bytes; the vertex shader stays
+    size_t zo = (size_t)((const dmsh_vk_module *)(I.p + h->mod_off))[1].off;
+    R.p[blo + zo + 20] ^= 1;
+    CHECK(vka_shlib_entry_hash(&LR, &LR.ent[1]) != h1 && vka_shlib_entry_hash(&LR, &LR.ent[0]) == h0, "a changed module byte");
+    R.p[blo + zo + 20] ^= 1; R.p[blo + ((const dmsh_vk_entry *)(I.p + h->entry_off))[1].c1_off] ^= 1;
+    CHECK(vka_shlib_entry_hash(&LR, &LR.ent[1]) != h1, "a changed c1 byte");
+    free(I.p); free(R.p); free(M.p);
+}
+
+// One entry as a library of its own (vka_shlib_extract: what a shader of the run-time layer keeps, so no shader points into a layer file a newer one replaces): the same entry
+// hash, bindings, c1 bytes and modules, the header's translator answers, and a copy that outlives the library it came from
+static void test_extract(void) {
+    img_t I = make_lib(); vka_shlib L; char err[256];
+    dmsh_vk_header *H = (dmsh_vk_header *)I.p; H->subgroup_size = 64; H->ssbo_align = 16;
+    CHECK(vka_shlib_check(&L, I.p, I.n, NULL, NULL, NULL, NULL, err, sizeof err), "made library refused: %s", err);
+    for (uint32_t i = 0; i < L.h->entry_count; i++) {
+        const dmsh_vk_entry *e = &L.ent[i]; uint64_t h = vka_shlib_entry_hash(&L, e);
+        vka_shlib X; CHECK(vka_shlib_extract(&X, &L, e, err, sizeof err), "entry %u not extracted: %s", i, err);
+        if (!X.h) continue;
+        CHECK(X.mapped == 2 && X.h->entry_count == 1 && X.h->subgroup_size == 64 && X.h->ssbo_align == 16, "extracted header");
+        const dmsh_vk_entry *xe = vka_shlib_find(&X, e->key);
+        CHECK(xe == &X.ent[0] && xe->stage == e->stage && xe->bind_count == e->bind_count && xe->mod_count == e->mod_count, "extracted entry");
+        CHECK(vka_shlib_entry_hash(&X, xe) == h, "entry hash %llx, extracted %llx", (unsigned long long)h, (unsigned long long)vka_shlib_entry_hash(&X, xe));
+        CHECK(!memcmp(vka_shlib_binds(&X, xe), vka_shlib_binds(&L, e), e->bind_count * sizeof(dmsh_vk_bind)), "bindings");
+        CHECK(e->c1_len == xe->c1_len && (!e->c1_len || !memcmp(vka_shlib_c1(&X, xe), vka_shlib_c1(&L, e), e->c1_len)), "c1 bytes");
+        size_t na = 0, nb = 0; uint32_t *wa = vka_shlib_spirv(&L, vka_shlib_module(&L, e, DMSH_VK_MOD_BASE), &na, err, sizeof err);
+        memset(I.p + H->blob_off, 0xee, (size_t)H->blob_size);   // the library's bytes gone (a replaced layer unmapped): the copy stands alone
+        uint32_t *wb = vka_shlib_spirv(&X, vka_shlib_module(&X, xe, DMSH_VK_MOD_BASE), &nb, err, sizeof err);
+        CHECK(wa && wb && na == nb && !memcmp(wa, wb, na), "module words: %s", err);
+        free(wa); free(wb);
+        vka_shlib_close(&X); CHECK(!X.h, "closed");
+        free(I.p); I = make_lib(); H = (dmsh_vk_header *)I.p; H->subgroup_size = 64; H->ssbo_align = 16; vka_shlib_check(&L, I.p, I.n, NULL, NULL, NULL, NULL, err, sizeof err);
+    }
+    free(I.p);
+}
+
 int main(void) {
+    test_entry_hash(); test_extract();
     test_made();
     test_walk();
     test_real();

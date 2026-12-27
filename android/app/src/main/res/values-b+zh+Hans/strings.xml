@@ -862,4 +862,11 @@
     <string name="s2_gfx_effect_note_start">关闭:减轻游戏自身的设置,以提高帧率。下次启动时生效。</string>
     <string name="s2_gfx_effect_shadows">阴影</string>
     <string name="s2_gfx_effect_far_detail">远景细节</string>
+    <string name="s2_prepare_quick_body">%1$s，%2$d 个 DLC。\n\n应用会从你的转储生成游戏包和首批 %3$,d 个着色器：%4$s。其余的会在你游玩时生成，因此第一次看到的物体可能会稍晚出现。\n\n需要约 %5$.1f GB 可用空间（当前可用 %6$.1f GB）。</string>
+    <string name="s2_prepare_quick_redo">将重新生成首批 %1$,d 个着色器：%2$s。其余的会在你游玩时生成。</string>
+    <string name="s2_prepare_all">准备全部着色器</string>
+    <string name="s2_prepare_all_note">这样游玩时就不再生成</string>
+    <string name="s2_prepare_all_link">现在准备全部着色器（耗时长得多）</string>
+    <string name="s2_shaders_live">游玩时生成（目前 %1$,d 个）</string>
+    <string name="s2g_making_shaders">正在生成着色器：%1$d</string>
 </resources>

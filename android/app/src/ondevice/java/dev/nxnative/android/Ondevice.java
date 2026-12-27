@@ -157,6 +157,13 @@ final class Ondevice {
     /** Prepare the dump (MainActivity's Add game, a game card's Prepare again): checked off the main thread, then asked before anything is written */
     static void prepare(MainActivity a, File dump, boolean again) { if (panel != null && panel.a == a) panel.picked(dump, false, null, again); }
 
+    /** Prepares every shader of a game a quick preparation set up (Job.quick), so none is made while it runs */
+    static void prepareAll(MainActivity a, File dump) {
+        if (panel == null || panel.a != a) return;
+        panel.wholeSet = true;
+        panel.picked(dump, false, null, true);
+    }
+
     /** Shaders a delta update of this pack translates (the profile's manifest rows for the pack's older libraries, ShaderLibs.toTranslate), -1 when the manifest has none of them */
     static int deltaShaders(File packDir, String titleId) { return Pack.deltaShaders(packDir, titleId); }
 
@@ -190,6 +197,9 @@ final class Ondevice {
         if (isDump(new File(g.gameDir)) && profile)
             box.addView(new Ui.Setting(a, R.drawable.s2_ic_retry, a.getString(R.string.s2_prepare_again), v -> { close.run(); a.prepareAgain(g); })
                     .value(a.getString(R.string.s2_prepare_again_note)).chevron(a).view);
+        if (isDump(new File(g.gameDir)) && profile && Pack.onLayer(new File(g.packDir)))
+            box.addView(new Ui.Setting(a, R.drawable.s2_ic_retry, a.getString(R.string.s2_prepare_all), v -> { close.run(); prepareAll(a, new File(g.gameDir)); })
+                    .value(a.getString(R.string.s2_prepare_all_note)).chevron(a).view);
         box.addView(new Ui.Setting(a, R.drawable.s2_ic_folder_open, a.getString(R.string.s2_pick_pack), v -> { close.run(); a.pickPackFor(new File(g.gameDir), g.titleId); })
                 .value(a.getString(R.string.s2_pick_pack_note)).chevron(a).view);
         if (profile)
@@ -680,8 +690,13 @@ final class Ondevice {
             return a.getString(res, name) + "\n\n" + r.error;
         }
 
+        /** The next check prepares every shader (prepareAll), not the quick preparation's few; one request's, checked() takes it */
+        boolean wholeSet;
+
         void checked(Found f, boolean start, File packOverride, boolean again, boolean card, boolean codeOnly) {
             DumpCheck.Result r = f.r;
+            boolean whole = wholeSet;
+            wholeSet = false;
             if (!card && !start) screen = false;
             if (!r.ok()) { if (!card) { quiet(); a.error(dumpError(r)); show(); } return; }
             // A job in progress for this dump is resumed as it is (Prepare again on an unfinished job goes on: no second question)
@@ -719,10 +734,11 @@ final class Ondevice {
             if (f.pack != null) {
                 File pd = f.packDir;
                 String lp = PackCheck.shaders(pd, r.titleId);
-                boolean code = f.build != null || again && !Boolean.TRUE.equals(f.code), shaders = lp != null;
-                if (!code && !shaders) { adopt(r, pd, false, false, 0, card); return; }
+                boolean code = f.build != null || again && !Boolean.TRUE.equals(f.code), shaders = lp != null || whole && Pack.onLayer(pd);
+                boolean quick = shaders && !whole && Job.quickFits(r.titleId, pd);
+                if (!code && !shaders) { adopt(r, pd, false, false, false, 0, card); return; }
                 long need = (shaders ? DumpCheck.NEED_FULL : DumpCheck.NEED_CODE) + f.tools;
-                Runnable redo = () -> adopt(r, pd, code, shaders, need, card);
+                Runnable redo = () -> adopt(r, pd, code, shaders, quick, need, card);
                 // Play's short job only rewrites code: a library to make too (missing, or only an older one) is a real preparation, so it is asked like Prepare
                 // again (never a translation started from Play, on the screen that then starts the game by itself)
                 if (start && !(codeOnly && shaders) || card) { redo.run(); return; }
@@ -730,7 +746,8 @@ final class Ondevice {
                 // Prepare again (Options): one plain question, what it does and takes
                 Profile prof = Profile.of(r.titleId);
                 int delta = shaders ? deltaShaders(pd, r.titleId) : -1;
-                String what = code && shaders ? (delta >= 0 ? a.getString(R.string.s2_redo_code_and_update, shadersText(a, pd, r.titleId))
+                String what = quick ? a.getString(R.string.s2_prepare_quick_redo, prof.shaderFirst, about(a, r.titleId, prof.shaderFirst, prof.shaderFirst, code))
+                        : code && shaders ? (delta >= 0 ? a.getString(R.string.s2_redo_code_and_update, shadersText(a, pd, r.titleId))
                                 : a.getString(R.string.s2_redo_all, about(a, r.titleId, prof.shaderTotal, prof.shaderTotal, true)))
                         : code ? a.getString(R.string.s2_redo_code) : shadersText(a, pd, r.titleId);
                 confirm(a.getString(code ? R.string.s2_redo_title_code : R.string.s2_redo_title_shaders, prof.name),
@@ -746,10 +763,13 @@ final class Ondevice {
             String text = imported ? a.getString(R.string.s2_prepare_code_only, prof.shaderTotal) + "\n\n" + a.getString(R.string.s2_space_line, r.free / 1073741824.0, need / 1073741824.0)
                     : a.getString(R.string.s2_prepare_body, r.version == 0 ? a.getString(R.string.s2_version_base) : a.getString(R.string.s2_version_update, r.version), r.dlc,
                     prof.shaderTotal, about(a, r.titleId, prof.shaderTotal, prof.shaderTotal, true), need / 1073741824.0, r.free / 1073741824.0);
-            Runnable go = () -> {
+            // The quick preparation (Job.quickFits: the starter shaders, the rest while the game runs) unless its question's other choice is taken
+            boolean quick = !imported && Job.quickFits(r.titleId, target);
+            java.util.function.Consumer<Boolean> go = q -> {
                 try {
                     Job j = Job.create(r, AppStorage.pack(a, r.titleId));
                     if (packOverride != null) j.pack(packOverride);
+                    if (q) j.quick(true);
                     if (!"fake".equals(BuildConfig.NX_PACK_ENGINE) && ShaderZip.ready(j.pack(), r.titleId)) j.shadersInPack();
                     begin(j, r, need, false);
                 } catch (Exception e) {
@@ -759,8 +779,13 @@ final class Ondevice {
                 }
             };
             // Play's short job on a pack that no longer reads: the whole job is asked, never started from Play
-            if (start && !codeOnly) go.run();
-            else { quiet(); askPrepare(r, prof, text, go, imported); }
+            if (start && !codeOnly) go.accept(quick);
+            else {
+                quiet();
+                askPrepare(r, prof, quick ? a.getString(R.string.s2_prepare_quick_body, r.version == 0 ? a.getString(R.string.s2_version_base) : a.getString(R.string.s2_version_update, r.version), r.dlc,
+                        prof.shaderFirst, about(a, r.titleId, prof.shaderFirst, prof.shaderFirst, true), need / 1073741824.0, r.free / 1073741824.0) : text,
+                        () -> go.accept(quick), quick ? () -> go.accept(false) : null, imported);
+            }
         }
 
         /**
@@ -835,7 +860,7 @@ final class Ondevice {
          * picker; the picked folder becomes the game's, MainActivity.pickPackFor) and "Import pack…" (a .zip from Export pack… or a pack folder into the app's
          * storage, PackUi; the game gets its card first, so the import has a game to go to)
          */
-        void askPrepare(DumpCheck.Result r, Profile prof, String text, Runnable go, boolean imported) {
+        void askPrepare(DumpCheck.Result r, Profile prof, String text, Runnable go, Runnable all, boolean imported) {
             LinearLayout box = new LinearLayout(a);
             box.setOrientation(LinearLayout.VERTICAL);
             Ui.add(box, Ui.body(a, text), 0);
@@ -853,6 +878,12 @@ final class Ondevice {
                             v -> { d[0].dismiss(); ShaderUi.importPick(a, a.cardFor(r.dump, r.titleId)); }), 8);
                 }
             }
+            if (all != null) {   // every shader before the first start: hours for a large game, and none made while it runs
+                android.widget.TextView every = Ui.text(a, a.getString(R.string.s2_prepare_all_link), 14, R.color.bn_banana, 600);
+                every.setPadding(0, dp(12), 0, dp(12));
+                every.setOnClickListener(v -> { d[0].dismiss(); all.run(); });
+                Ui.add(box, every, 12);
+            }
             // Packs and shaders made elsewhere: one small link to the advanced choices, never four buttons beside Prepare
             android.widget.TextView more = Ui.text(a, a.getString(R.string.s2_have_pack_link), 14, R.color.bn_banana, 600);
             more.setPadding(0, dp(12), 0, dp(12));
@@ -863,9 +894,10 @@ final class Ondevice {
         }
 
         /** A pack that is already there (PackCheck): ready (a done job pointing at it, the game added to the list), or a job that redoes its code, its shaders or both */
-        void adopt(DumpCheck.Result r, File packDir, boolean code, boolean shaders, long need, boolean card) {
+        void adopt(DumpCheck.Result r, File packDir, boolean code, boolean shaders, boolean quick, long need, boolean card) {
             try {
                 Job j = Job.adopt(r, packDir, code, shaders);
+                if (quick) j.quick(true);
                 if (code || shaders) { begin(j, r, need, card); return; }
                 if (card) return;   // a background update with nothing to update
                 if (importBusy(a, j.titleId(), true)) { quiet(); return; }

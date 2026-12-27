@@ -279,27 +279,7 @@ static char *vka_pck_format(uint64_t lib, uint64_t dead, const vka_pck_ent *keep
 static const vka_shlib *_Atomic g_pc_shlib;
 static uint64_t g_pc_lib;   // the library this run's cache file is stamped with (0: none; no stamp read or written)
 static vka_pck_stamp g_pck;   // the shaders the file was read with that this library has the same, and the stale estimate (written again with this run's)
-static uint64_t pck_mix(const void *p, size_t n, uint64_t h) {   // 8 bytes a step (a game's stored modules are tens of MB)
-    const uint8_t *b = p; size_t i = 0;
-    for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, b + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
-    for (; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
-    return h;
-}
-static uint64_t pck_entry_hash(const vka_shlib *L, const dmsh_vk_entry *e) {
-    dmsh_vk_entry z = *e; z.mod = 0; z.bind = 0; z.c1_off = 0; z.c1_off_hi = 0;
-    uint64_t h = pck_mix("DMVKPC1", 8, 1469598103934665603ull);
-    h = pck_mix(&z, sizeof z, h);
-    h = pck_mix(L->bind + e->bind, (size_t)e->bind_count * sizeof(dmsh_vk_bind), h);
-    if (e->c1_len) h = pck_mix(vka_shlib_c1(L, e), e->c1_len, h);
-    for (unsigned i = 0; i < e->mod_count; i++) {
-        dmsh_vk_module m = L->mod[e->mod + i]; const uint8_t *src = L->blob + vka_shlib_mod_off(&m);
-        m.off = 0; m.off_hi = 0;
-        h = pck_mix(&m, sizeof m, h); h = pck_mix(src, m.stored, h);
-    }
-    h ^= h >> 32;
-    return h ? h : 1;
-}
-static uint64_t pck_hash_of(void *ctx, uint64_t key) { const vka_shlib *L = ctx; const dmsh_vk_entry *e = L ? vka_shlib_find(L, key) : NULL; return e ? pck_entry_hash(L, e) : 0; }
+static uint64_t pck_hash_of(void *ctx, uint64_t key) { const vka_shlib *L = ctx; const dmsh_vk_entry *e = L ? vka_shlib_find(L, key) : NULL; return e ? vka_shlib_entry_hash(L, e) : 0; }
 static uint64_t pck_lib_id(const vka_shlib *L) {
     if (!L || !L->h) return 0;
     const uint8_t *p = (const uint8_t *)L->h; uint64_t h = 1469598103934665603ull;
@@ -319,7 +299,7 @@ static void pck_note(const vka_shader *s) {
     if (!g_pc_lib || !s || !s->key || !s->e || s->lib != L) return;
     pthread_mutex_lock(&g_pck_mu); int had = pck_run_has(s->key); pthread_mutex_unlock(&g_pck_mu);
     if (had || vka_shlib_find(L, s->key) != s->e) return;   // (a mesh shader's pulling vertex stage has its key, not its entry: the mesh shader is listed)
-    uint64_t h = pck_entry_hash(L, s->e);
+    uint64_t h = vka_shlib_entry_hash(L, s->e);
     pthread_mutex_lock(&g_pck_mu);
     if (!pck_run_has(s->key)) {
         if (2 * (g_pck_runn + 1) > g_pck_runcap) {
@@ -487,7 +467,7 @@ void vka_pcache_path(char *out, size_t n) { snprintf(out, n, "%s", g_pc_path); }
 // (the prewarm threads it starts call it too: they wait for it). sh: the pipeline's shaders, whose library stamps the file (the first game library one is taken)
 static void pc_open(vka_shader *const *sh, int n) {
     if (!atomic_load_explicit(&g_pc_shlib, memory_order_relaxed))
-        for (int i = 0; i < n; i++) if (sh[i] && sh[i]->lib && sh[i]->lib->mapped) { const vka_shlib *z = NULL; atomic_compare_exchange_strong(&g_pc_shlib, &z, sh[i]->lib); break; }
+        for (int i = 0; i < n; i++) if (sh[i] && sh[i]->lib && sh[i]->lib->mapped == 1) { const vka_shlib *z = NULL; atomic_compare_exchange_strong(&g_pc_shlib, &z, sh[i]->lib); break; }
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, pc_open_once);
 }
 // Pipelines made with the main cache (pc == g_pc) while the delta is on: from the main cache when it has them (FAIL_ON_PIPELINE_COMPILE_REQUIRED: nothing added to it),
@@ -2280,8 +2260,8 @@ static _Atomic uint32_t g_warm_total;
 int vka_pso_warm(unsigned out[4]) {
     g_warm_only = 1;
     const vka_shlib *L = vka_shader_game_lib();
-    if (!L) { VRED("pipeline warm: no shader library for this game: nothing compiled"); return -1; }
-    const vka_shlib *z = NULL; atomic_compare_exchange_strong(&g_pc_shlib, &z, L);   // (the cache file's stamp: pc_open's job when a draw's shaders come first)
+    if (!L && !vka_shader_lib_ready()) { VRED("pipeline warm: no shader library for this game: nothing compiled"); return -1; }   // (ready without one: the run-time layer's shaders)
+    const vka_shlib *z = NULL; if (L) atomic_compare_exchange_strong(&g_pc_shlib, &z, L);   // (the cache file's stamp: pc_open's job when a draw's shaders come first)
     uint64_t t0 = now_ns();
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, pc_open_once);   // reads the cache, loads the list, starts the threads (pw_start)
     atomic_store(&g_warm_total, g_pw_load_n);

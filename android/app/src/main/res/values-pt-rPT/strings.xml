@@ -872,4 +872,11 @@
     <string name="s2_gfx_effect_note_start">Desligado: versão mais leve da definição do próprio jogo, para mais fotogramas por segundo. Aplica-se no próximo arranque.</string>
     <string name="s2_gfx_effect_shadows">Sombras</string>
     <string name="s2_gfx_effect_far_detail">Detalhe à distância</string>
+    <string name="s2_prepare_quick_body">%1$s, %2$d DLC.\n\nA aplicação cria o pacote do jogo e os primeiros %3$,d shaders a partir do teu dump: %4$s. Os restantes são criados enquanto jogas, por isso um objeto pode aparecer com um ligeiro atraso na primeira vez.\n\nSão precisos cerca de %5$.1f GB livres (%6$.1f GB livres agora).</string>
+    <string name="s2_prepare_quick_redo">Os primeiros %1$,d shaders são refeitos: %2$s. Os restantes são criados enquanto jogas.</string>
+    <string name="s2_prepare_all">Preparar todos os shaders</string>
+    <string name="s2_prepare_all_note">Para nenhum ser criado durante o jogo</string>
+    <string name="s2_prepare_all_link">Preparar já todos os shaders (demora muito mais)</string>
+    <string name="s2_shaders_live">Criados enquanto jogas (%1$,d até agora)</string>
+    <string name="s2g_making_shaders">A criar shaders: %1$d</string>
 </resources>

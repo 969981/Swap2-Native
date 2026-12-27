@@ -874,7 +874,7 @@ uint64_t vka_present_reserve(void) {
     return tk;
 }
 uint64_t vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const int crop[4]) {   // the fence the copy waits for (mtl_present_fenced)
-    vka_perf_frame(period_s);
+    vka_layer_poll(); vka_perf_frame(period_s);
     pthread_mutex_lock(&g_pmu);
     if (!g_thread_up || tk <= g_pq_fill) { pthread_mutex_unlock(&g_pmu); return vka_fence_queued(); }
     pq_item *it = &g_pq[(tk - 1) % PQ];

@@ -11,6 +11,8 @@
 #include "../nvn/dmsh_chain_vk.h"
 #include "game_profile.h"
 #include "vka_spvpatch.h"
+#include "vka_layerreq.h"
+#include "plat/plat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +23,12 @@
 #include <malloc.h>
 
 static vka_shlib g_lib; static int g_lib_state;   // 0 not tried, 1 loaded, -1 none
+static int g_lib_empty; static dmsh_vk_header g_lib_empty_h;   // no library in the pack: an empty one played, every shader from the run-time layer (lib_load)
+static const char *layer_root(void); static void layer_map(const char *root);
+static void layer_drop(void *obj) { vka_shlib_close(obj); free(obj); }
+static vka_lylife g_ly = VKA_LYLIFE_INIT(layer_drop);   // the run-time layer's mappings (vka_layerreq.h): the current one, and replaced ones while a lookup still holds them
+static const vka_shlib g_ly_tag;                    // the layer's shaders in the shader table: their library there, whichever file they were read from
+static _Atomic unsigned g_layer_gen; static time_t g_layer_polled; static struct stat g_layer_stat;
 static char g_lib_path[1024];                       // the library loaded (vka_shader_lib_path)
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -126,19 +134,30 @@ static int lib_load(void) {
             VRED("shader library %s: this host's version %s is %s; playing version %s, made before versioned shader updates (no ABI in its header, this host's is %s): "
                  "it may draw wrong. Update the shaders once in the app; later updates are then partial", path, DMSH_VK_CHAIN, why, v, DMSH_VK_ABI);
             snprintf(path, sizeof path, "%s", old); have = 1;
+        } else if (layer_root()) {
+            // No library at all, but the run-time layer may make every shader the game asks for (docs/reference/shaders.md "Shaders made while the game runs"): an empty library of this
+            // host's header, so every key is a miss (noted, requested, its draws skipped until the layer has it). Its translator answers are the ones this host's tools build
+            // the layer with (DMSH_VK_SUBGROUP_SIZE, DMSH_VK_SSBO_ALIGN), so the subgroup plan below is the layer's
+            char e2[256];
+            if (!vka_shlib_empty(&g_lib, &g_lib_empty_h, DMSH_CHAIN, DMSH_VK_CHAIN, DM_GAME_ID, DMSH_VK_ABI, DMSH_VK_SUBGROUP_SIZE, DMSH_VK_SSBO_ALIGN, e2, sizeof e2)) {
+                VRED("no shader library at %s and no empty one made (%s): nothing is drawn", path, e2); return 0; }
+            VRED("no shader library at %s (the pack's shaders/" DMSH_VK_DIR_PREFIX "%s: %s) and none of another version with this host's ABI %s: playing with an empty one; the shader "
+                 "layer (%s) makes each shader the game asks for while it runs, and the draws and dispatches that need one are skipped until it has it", path, DMSH_VK_CHAIN, why, DMSH_VK_ABI, layer_root());
+            g_lib_empty = 1; have = 1;
         } else { VRED("no shader library at %s (the pack's shaders/" DMSH_VK_DIR_PREFIX "%s: %s) and none of another version with this host's ABI %s: nothing is drawn", path, DMSH_VK_CHAIN, why, DMSH_VK_ABI); return 0; }
     }
     if (!have) { VRED("shader library %s refused: %s; nothing is drawn", path, access(path, R_OK) ? "missing" : err); return 0; }
-    snprintf(g_lib_path, sizeof g_lib_path, "%s", path);
+    if (!g_lib_empty) snprintf(g_lib_path, sizeof g_lib_path, "%s", path);
     // The translator's answers in the header against this device: modules built for 64-lane subgroups split ballots and shuffles into 32-lane halves, so they are right on
     // 32 or 64 lanes; storage buffers are bound rounded down to ssbo_align, which the device's alignment must divide (android/SHADERS.md "Translator answers")
     unsigned sg = g_lib.h->subgroup_size ? g_lib.h->subgroup_size : 32, sa = g_lib.h->ssbo_align;
     sg_plan(sg); if (g_shuffle_lds < 0) shuffle_plan();   // (once a run: a selftest compute pipeline may have made the plan already)
     if (sa && (sa % V.sb_align)) { VRED("shader library %s refused: built for storage buffers at %u-byte boundaries, the device needs %llu; nothing is drawn", path, sa, (unsigned long long)V.sb_align); vka_shlib_close(&g_lib); return 0; }
     char inputs[17]; vka_shlib_str(g_lib.h->inputs, inputs);
-    VLOG("shader library %s: %u shaders, %u modules, %.1f MB (chain %s, Vulkan chain %s, inputs %s; %u-lane subgroups, storage buffers at %u)", path, g_lib.h->entry_count, g_lib.h->mod_count,
+    VLOG("shader library %s: %u shaders, %u modules, %.1f MB (chain %s, Vulkan chain %s, inputs %s; %u-lane subgroups, storage buffers at %u)", g_lib_empty ? "(none: empty, the shader layer only)" : path, g_lib.h->entry_count, g_lib.h->mod_count,
          g_lib.size / 1e6, DMSH_CHAIN, DMSH_VK_CHAIN, inputs, sg, sa ? sa : 1);
     g_lib_state = 1;
+    if (g_lib_empty) layer_map(layer_root());   // an earlier run's layer at once, not at the first present's poll (the prewarm threads take their shaders from it: vka_shader_by_key)
     const char *ck = getenv("DM_VK_SHLIB_CHECK");
     if (ck && atoi(ck)) vka_shlib_check_all(&g_lib);
     return 1;
@@ -349,21 +368,22 @@ static VkResult lib_csm(const VkShaderModuleCreateInfo *ci, VkShaderModule *m) {
 }
 
 // ---------- Shaders by key ----------
-typedef struct { uint64_t key; vka_shader *sh; const vka_shlib *lib; } shent;
+// lib: the library the shader was asked of (&g_ly_tag: the run-time layer); ch: a layer shader's entry hash, so an entry rebuilt otherwise is another shader (0 for a library's)
+typedef struct { uint64_t key; vka_shader *sh; const vka_shlib *lib; uint64_t ch; } shent;
 static shent *g_sh; static size_t g_shcap, g_shn;
 static size_t hslot(uint64_t k, size_t cap) { return (size_t)((k * 0x9E3779B97F4A7C15ull) >> 17) & (cap - 1); }
-static shent *sh_find(uint64_t key, const vka_shlib *L) {
+static shent *sh_find(uint64_t key, const vka_shlib *L, uint64_t ch) {
     if (!g_shcap) return NULL;
-    for (size_t i = hslot(key, g_shcap);; i = (i + 1) & (g_shcap - 1)) { if (!g_sh[i].sh) return NULL; if (g_sh[i].key == key && g_sh[i].lib == L) return &g_sh[i]; }
+    for (size_t i = hslot(key, g_shcap);; i = (i + 1) & (g_shcap - 1)) { if (!g_sh[i].sh) return NULL; if (g_sh[i].key == key && g_sh[i].lib == L && g_sh[i].ch == ch) return &g_sh[i]; }
 }
-static void sh_put(uint64_t key, const vka_shlib *L, vka_shader *s) {
+static void sh_put(uint64_t key, const vka_shlib *L, uint64_t ch, vka_shader *s) {
     if (2 * (g_shn + 1) > g_shcap) {
         size_t nc = g_shcap ? 2 * g_shcap : 1024; shent *n = calloc(nc, sizeof *n);
         for (size_t i = 0; i < g_shcap; i++) if (g_sh[i].sh) { size_t j = hslot(g_sh[i].key, nc); while (n[j].sh) j = (j + 1) & (nc - 1); n[j] = g_sh[i]; }
         free(g_sh); g_sh = n; g_shcap = nc;
     }
     size_t j = hslot(key, g_shcap); while (g_sh[j].sh) j = (j + 1) & (g_shcap - 1);
-    g_sh[j] = (shent){key, s, L}; g_shn++;
+    g_sh[j] = (shent){key, s, L, ch}; g_shn++;
 }
 
 static const char *stage_name(int s) { static const char *n[] = {"vertex", "tess control", "tess evaluation", "geometry", "fragment", "compute", "task", "mesh"}; return s >= 0 && s < 8 ? n[s] : "?"; }
@@ -879,11 +899,8 @@ static void mod_trim_start(void) {
     if (g_mod_idle <= 0) { VLOG("shader modules: kept for the process (DM_VK_MOD_IDLE_S=0)"); return; }
     pthread_t t; if (!pthread_create(&t, NULL, mod_trim_main, NULL)) pthread_detach(t);
 }
-vka_shader *vka_shader_make(const vka_shlib *L, uint64_t key) {
-    pthread_mutex_lock(&g_mu);
-    shent *h = sh_find(key, L);
-    if (h) { vka_shader *s = h->sh; pthread_mutex_unlock(&g_mu); return s->bad ? NULL : s; }
-    pthread_mutex_unlock(&g_mu);
+// A new shader of key from L (not in the table yet)
+static vka_shader *make_new(const vka_shlib *L, uint64_t key) {
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, mod_trim_start);
     vka_shader *s = calloc(1, sizeof *s); s->key = key; s->lib = L; mod_note(s);
     const dmsh_vk_entry *e = vka_shlib_find(L, key);
@@ -926,30 +943,64 @@ vka_shader *vka_shader_make(const vka_shlib *L, uint64_t key) {
         s->bad = 1;
         static _Atomic int n; if (atomic_fetch_add(&n, 1) < 64) VRED("shader %016llx (%s): %s; its draws are skipped", (unsigned long long)key, e ? stage_name(e->stage) : "?", why);
     }
+    return s;
+}
+// s into the table under (key, tag, ch), unless another thread put one there meanwhile: then s is undone and that one returned. own: s's own library (a layer shader's)
+static vka_shader *sh_settle(uint64_t key, const vka_shlib *tag, uint64_t ch, vka_shader *s, vka_shlib *own) {
     pthread_mutex_lock(&g_mu);
-    h = sh_find(key, L);
-    if (h) { if (s->mods[0]) vk.vkDestroyShaderModule(V.dev, s->mods[0], NULL); free(s); s = h->sh; }   // another thread made it meanwhile
-    else sh_put(key, L, s);
+    shent *h = sh_find(key, tag, ch);
+    if (h) { if (s->mods[0]) vk.vkDestroyShaderModule(V.dev, s->mods[0], NULL); free(s->mesh_vertex); free(s); if (own) { vka_shlib_close(own); free(own); } s = h->sh; }
+    else sh_put(key, tag, ch, s);
     pthread_mutex_unlock(&g_mu);
     return s->bad ? NULL : s;
 }
+vka_shader *vka_shader_make(const vka_shlib *L, uint64_t key) {
+    pthread_mutex_lock(&g_mu);
+    shent *h = sh_find(key, L, 0);
+    if (h) { vka_shader *s = h->sh; pthread_mutex_unlock(&g_mu); return s->bad ? NULL : s; }
+    pthread_mutex_unlock(&g_mu);
+    return sh_settle(key, L, 0, make_new(L, key), NULL);
+}
+// A shader of the run-time layer LY (held by the caller: vka_ly_get): found by key and entry hash, else made from a copy of its entry, so it never points into LY.
+// NULL = LY lacks key, the copy failed (logged), or the shader is refused
+static vka_shader *layer_make(const vka_shlib *LY, uint64_t key) {
+    const dmsh_vk_entry *e = vka_shlib_find(LY, key);
+    if (!e) return NULL;
+    uint64_t ch = vka_shlib_entry_hash(LY, e);
+    pthread_mutex_lock(&g_mu);
+    shent *h = sh_find(key, &g_ly_tag, ch);
+    if (h) { vka_shader *s = h->sh; pthread_mutex_unlock(&g_mu); return s->bad ? NULL : s; }
+    pthread_mutex_unlock(&g_mu);
+    char err[256]; vka_shlib *own = calloc(1, sizeof *own);
+    if (!own || !vka_shlib_extract(own, LY, e, err, sizeof err)) {
+        static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("shader %016llx of the shader layer not copied (%s): its draws are skipped", (unsigned long long)key, own ? err : "out of memory");
+        free(own); return NULL;
+    }
+    vka_shader *s = make_new(own, key);
+    return sh_settle(key, &g_ly_tag, ch, s, own);
+}
 
+
+int vka_shader_lib_ready(void) { pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu); return ok; }
 // The game's library, loaded if it is not yet (vka_pso.c vka_pso_warm: the warm has no draw whose shaders would load it); NULL = none usable
 const vka_shlib *vka_shader_game_lib(void) {
-    pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu);
-    return ok ? &g_lib : NULL;
+    return vka_shader_lib_ready() && !g_lib_empty ? &g_lib : NULL;
 }
 // A shader of the game's library by key, the library loaded if it is not yet (the prewarm threads, vka_pso.c); NULL = no library, not in it, or refused
 // key names no shader this run can make: the game's library loaded and has no entry of key. The prewarm threads ask before vka_shader_by_key, so a record of an earlier
 // game or shader library version is dropped with a line saying so, instead of vka_shader_make's [RED] "its draws are skipped", which is for a draw (Banana Native #942,
-// MIT: Pokemon Pokopia's first start after its 3.0.0 update read four 2.0.1 keys of the list as skipped draws). No library loaded: never absent (nothing to compare with)
+// MIT: Pokemon Pokopia's first start after its 3.0.0 update read four 2.0.1 keys of the list as skipped draws). No library loaded: never absent (nothing to compare with), nor
+// with an empty one, whose shaders come from the run-time layer, which may still gain the key
 int vka_shader_absent(uint64_t key) {
-    pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu);
-    return ok && !vka_shlib_find(&g_lib, key);
+    return vka_shader_lib_ready() && !g_lib_empty && !vka_shlib_find(&g_lib, key);
 }
 vka_shader *vka_shader_by_key(uint64_t key) {
-    pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu);
-    return ok ? vka_shader_make(&g_lib, key) : NULL;
+    if (!vka_shader_lib_ready()) return NULL;
+    if (!g_lib_empty) return vka_shader_make(&g_lib, key);
+    vka_lyh *LH = vka_ly_get(&g_ly);   // no library: the layer's shader, as every stage of every program comes from it (vka_prog_shaders); NULL while the layer lacks it
+    vka_shader *s = LH ? layer_make(LH->obj, key) : NULL;
+    vka_ly_put(&g_ly, LH);
+    return s;
 }
 
 // Every shader of a library through the device's compiler: each module made, each stage's set-0 layout made, each compute shader's pipeline built (graphics pipelines need
@@ -1007,20 +1058,193 @@ void mtl_prog_release(prog_t *p) {
 }
 void mtl_prog_prefetch(const prog_t *p) { (void)p; }   // modules are made at the program's first draw (vka_prog_shaders)
 
+static int mem_read(uint64_t addr, void *out, size_t n) {
+    if (vka_addr(addr, n, NULL, NULL, NULL)) { memcpy(out, (const void *)(uintptr_t)addr, n); return 1; }
+    return !plat_mem_read(addr, out, n);
+}
+
+// The stage of a program's shader as shader_split.py reads it (nvn2_stage, sph_stage): the NVN2 control section says compute / task / mesh, else the code's SPH type; "?" when
+// neither can be read
+static const char *miss_stage(const prog_t *p, unsigned i) {
+    const uint8_t *c = nvn_prog_ctl(p, i);   // (the guest's section is valid only inside nvnProgramSetShaders: the host's copy of an NVN2 one)
+    if (!c) return "?";
+    static const char *by[8] = {NULL, NULL, NULL, NULL, NULL, "compute", "task", "mesh"}; uint8_t b = c[0x56];
+    if (b < 8 && by[b]) return by[b];
+    uint8_t w[4];
+    if (!p->sd[i].data || !mem_read(p->sd[i].data, w, 4)) return "?";   // NVN2: the SPH's word 0 starts the code area
+    uint32_t sw; memcpy(&sw, w, 4);
+    unsigned ty = sw >> 10 & 0xf;
+    if (ty == 0 && (sw & 0x1f) == 1) return "vertex";
+    static const char *g[6] = {NULL, "vertex", "hull", "domain", "geometry", "pixel"};
+    return ty < 6 && g[ty] ? g[ty] : "?";
+}
+#define PROG_CTL_LEN_HOST 0xd8   // (hle_nvn.c PROG_CTL_LEN)
+
+// ---- The run-time layer (docs/reference/shaders.md "Shaders made while the game runs"; from Banana Native, MIT): a second, small library of the shaders the game asked for and the prepared one lacks, made while
+// the game runs by the app's packer (dm/gfx/tools/shader_layer.py) in the folder DM_VK_LAYER_DIR, which the launcher sets. Requests: for a program with a shader the library lacks, each stage's control section
+// (nvn_prog_ctl) and code as req/<key>.ctl and .code (.ctl last: it says the pair is whole), and the program's (vertex, pixel) pairs as req/pairs.tsv. The layer is
+// lib/v-<DMSH_VK_CHAIN>/dmsh_vk.lib, polled once a second (vka_layer_poll, from the present path). A new layer is a new mapping; the one it replaces is unmapped as soon as
+// no lookup holds it (g_ly, vka_layerreq.h), which frees the disk space of the file the packer replaced: a shader made from a layer keeps a copy of its entry (layer_make,
+// vka_shlib_extract) and is found again by key and entry hash, so a rebuilt layer whose entry is unchanged gives the same shader, modules and pipelines. DM_VK_LAYER=0:
+// neither requests nor layer; the draws of a missing shader stay skipped. The prepared library is never changed, and an entry it has wins over the layer's.
+// DM_VK_LAYER_DROP=<n> (a test): the prepared library is taken to lack the keys whose value mod 1000 is below n, so the layer's whole path runs on a game that lacks nothing
+static const dmsh_vk_entry *main_find(uint64_t key) {
+    static int drop = -1; if (drop < 0) { const char *e = getenv("DM_VK_LAYER_DROP"); drop = e ? atoi(e) : 0; }
+    const dmsh_vk_entry *en = vka_shlib_find(&g_lib, key);
+    return en && drop > 0 && (int)(key % 1000) < drop ? NULL : en;
+}
+// DM_VK_LAYER_DIR=<folder> (restart): the layer's folder; the launcher sets it when it can build one. Without it there is no layer, so nothing asks for shaders no one makes, and
+// a pack without a library says so as before, unless DM_VK_LAYER=1 is set: then $DM_TEMP/shader_layer (a test by hand)
+static const char *layer_root(void) {
+    static char root[1024]; static int init;
+    if (!init) { init = 1; const char *d = getenv("DM_VK_LAYER_DIR"); vka_layer_root_of(root, sizeof root, d, getenv("DM_TEMP"), VKA_ENV("DM_VK_LAYER", d && *d) != 0); }
+    return root[0] ? root : NULL;
+}
+unsigned vka_layer_gen(void) { return atomic_load(&g_layer_gen); }
+// The requests (vka_layerreq.h): each key once a run (g_req) and each (vertex, pixel) pair once (g_pairs), the stages' control sections and code copied here and written
+// by the writer thread, so the program's first draw (the submit thread) does no file work. A key or pair is marked when its request is queued and unmarked when the writer
+// could not write it (req_unwritten: the disk full, the folder removed by Storage while the game runs); a request the queue refuses (full: 256 requests or 64 MB waiting)
+// leaves its keys and pairs unmarked. Either way the programs that lack a shader are resolved again (req_retry: at the next poll once the queue has room after a refusal;
+// after a write failure 1 s later, the wait doubling up to 64 s while writes keep failing), so they ask again. g_req holds VKA_KEYSET_CAP keys: past that a key is not
+// marked, and a stage whose request file is there already is not copied again (one stat)
+static vka_keyset g_req, g_pairs; static pthread_mutex_t g_req_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int g_req_refused, g_req_failed; static time_t g_req_retry_at; static int g_req_wait = 1; static unsigned long long g_req_written;
+static void req_unwritten(void *ctx, int pair, uint64_t a, uint64_t b, int err) {
+    (void)ctx;
+    pthread_mutex_lock(&g_req_mu); vka_keyset_del(pair ? &g_pairs : &g_req, pair ? vka_lreq_pair_id(a, b) : a); pthread_mutex_unlock(&g_req_mu);
+    atomic_store(&g_req_failed, 1);
+    static _Atomic unsigned n; unsigned k = atomic_fetch_add(&n, 1);
+    if (k < 16) {
+        if (pair) VRED("shader layer request pair %016llx %016llx not written: %s (asked again later)", (unsigned long long)a, (unsigned long long)b, strerror(err));
+        else VRED("shader layer request %016llx not written: %s (asked again later)", (unsigned long long)a, strerror(err));
+    } else if (k == 16) VRED("shader layer requests: more not written, not logged");
+}
+static vka_lrq g_lrq = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .idle = PTHREAD_COND_INITIALIZER, .max_n = 256, .max_bytes = 64u << 20, .unwritten = req_unwritten};
+// A program that lacks a shader or takes one from the layer (LY: held by the caller, or NULL): each of its stages the layer lacks (not asked for this run yet), and its pairs
+static void layer_request(const prog_t *p, const vka_shlib *LY) {
+    const char *root = layer_root(); if (!root) return;
+    vka_lreq *r = calloc(1, sizeof *r); if (!r) return;
+    uint64_t kk[6] = {0}; const char *st[6] = {0};
+    pthread_mutex_lock(&g_req_mu);
+    for (unsigned i = 0; i < p->nstage && i < 6; i++) {
+        const uint8_t *ctl = nvn_prog_ctl(p, i); uint8_t md[8]; uint32_t nctl = 0, ncode = 0;
+        if (!ctl || !prog_key(p, i, md)) continue;
+        kk[i] = vka_shlib_key(md); st[i] = miss_stage(p, i);
+        if ((LY && vka_shlib_find(LY, kk[i])) || vka_keyset_has(&g_req, kk[i])) continue;
+        if (g_req.n >= VKA_KEYSET_CAP) {   // (not marked any more: the request file says it was asked for)
+            VRED_ONCE("shader layer: %u shaders asked for this run, more than the key set holds; a request on disk is not copied again (one stat a stage)", g_req.n);
+            char f[1200]; snprintf(f, sizeof f, "%s/req/%016llx.ctl", root, (unsigned long long)kk[i]);
+            if (!access(f, F_OK)) continue;
+        }
+        nvn_ctl_lens(ctl, &nctl, &ncode);
+        if (!p->sd[i].data || !ncode || ncode >= (1u << 24)) continue;
+        void *code = malloc(ncode); if (!code) continue;
+        if (mem_read(p->sd[i].data, code, ncode)) vka_lreq_add(r, kk[i], ctl, PROG_CTL_LEN_HOST, code, ncode);
+        free(code);
+    }
+    for (unsigned a = 0; a < 6; a++) for (unsigned b = 0; b < 6; b++)   // (pairs already recorded this run: not again)
+        if (kk[a] && kk[b] && st[a] && st[b] && !strcmp(st[a], "vertex") && !strcmp(st[b], "pixel") && !vka_keyset_has(&g_pairs, vka_lreq_pair_id(kk[a], kk[b]))) vka_lreq_pair(r, kk[a], kk[b]);
+    uint64_t ks[VKA_LREQ_STAGES], pv[VKA_LREQ_STAGES * VKA_LREQ_STAGES], pp[VKA_LREQ_STAGES * VKA_LREQ_STAGES]; unsigned nk = r->ns, np = r->np;
+    for (unsigned i = 0; i < nk; i++) ks[i] = r->st[i].key;
+    for (unsigned i = 0; i < np; i++) { pv[i] = r->pr[i].vs; pp[i] = r->pr[i].ps; }
+    if ((nk || np) && vka_lrq_push(&g_lrq, root, r)) {   // (r is the writer's now)
+        for (unsigned i = 0; i < nk; i++) vka_keyset_add(&g_req, ks[i]);
+        for (unsigned i = 0; i < np; i++) vka_keyset_add(&g_pairs, vka_lreq_pair_id(pv[i], pp[i]));
+        r = NULL;
+    } else if (nk || np) {
+        atomic_store(&g_req_refused, 1);
+        static _Atomic int n; if (atomic_fetch_add(&n, 1) < 4) VRED("shader layer: the request queue is full; the program's %u shaders and %u pairs are asked for again once it has room", nk, np);
+    }
+    pthread_mutex_unlock(&g_req_mu);
+    vka_lreq_free(r);
+}
+// A layer replacement or a failed shader or pair request can affect an already-resolved program. g_mu held.
+static void layer_stale(void) {
+    for (size_t i = 0; i < g_prcap; i++) {
+        prent *e = &g_pr[i];
+        if (!e->serial || e->serial == ~0ull) continue;
+        if ((e->ps.bad & VKA_BAD_MISSING) || e->ps.uses_layer) e->serial = ~0ull;   // (a tombstone, which g_prn counts until the table grows)
+    }
+    atomic_fetch_add(&g_layer_gen, 1);
+}
+// A layer file that changed, mapped as a new layer; the programs whose draws were skipped for a missing shader are resolved again. g_mu held (or lib_load's first call).
+// A layer built for other translator answers than the main library's (its subgroup size: sg_plan ran for the main one's), or for storage buffers this device cannot bind, is refused
+static void layer_map(const char *root) {
+    if (!root || g_lib_state <= 0) return;
+    char path[1200]; struct stat sb;
+    snprintf(path, sizeof path, "%s/lib/" DMSH_VK_DIR_PREFIX "%s/" DMSH_VK_LIB_FILE, root, DMSH_VK_CHAIN);
+    if (stat(path, &sb) || (sb.st_dev == g_layer_stat.st_dev && sb.st_ino == g_layer_stat.st_ino &&
+        sb.st_mtim.tv_sec == g_layer_stat.st_mtim.tv_sec && sb.st_mtim.tv_nsec == g_layer_stat.st_mtim.tv_nsec && sb.st_size == g_layer_stat.st_size)) return;
+    vka_shlib *n = calloc(1, sizeof *n); char err[256];
+    if (n && vka_shlib_open(n, path, DMSH_CHAIN, DMSH_VK_CHAIN, DM_GAME_ID, DMSH_VK_ABI, err, sizeof err)) {
+        unsigned lsg = n->h->subgroup_size ? n->h->subgroup_size : 32, msg = g_lib.h->subgroup_size ? g_lib.h->subgroup_size : 32, lsa = n->h->ssbo_align;
+        if (lsg != msg || (lsa && (lsa % V.sb_align))) {
+            VRED("shader layer %s not used: built for %u-lane subgroups and storage buffers at %u, the shader library for %u-lane subgroups, the device's storage buffers at %llu",
+                 path, lsg, lsa ? lsa : 1, msg, (unsigned long long)V.sb_align);
+            vka_shlib_close(n); free(n); return;
+        }
+        unsigned cnt = n->h->entry_count;
+        if (!vka_ly_set(&g_ly, n)) { VRED("shader layer %s not used: out of memory", path); vka_shlib_close(n); free(n); return; }
+        g_layer_stat = sb;
+        layer_stale();
+        pthread_mutex_lock(&g_ly.mu); unsigned live = g_ly.live; unsigned long long dropped = g_ly.dropped; pthread_mutex_unlock(&g_ly.mu);
+        VLOG("shader layer %s: %u shaders (layer-dependent programs resolve again; %u layer mapping%s, %llu replaced ones unmapped)", path, cnt,
+             live, live == 1 ? "" : "s", dropped);
+    } else { VRED("shader layer %s not used: %s", path, n ? err : "out of memory"); free(n); }
+}
+// Requests the queue refused or the writer could not write are asked for again (see g_req). g_mu held
+static void req_retry(time_t now) {
+    unsigned long long w = vka_lrq_written(&g_lrq);
+    if (w != g_req_written) { g_req_written = w; g_req_wait = 1; }   // (writes go through again: no more waiting)
+    int want = 0;
+    if (atomic_load(&g_req_refused) && vka_lrq_room(&g_lrq)) { atomic_store(&g_req_refused, 0); want = 1; }
+    if (atomic_load(&g_req_failed)) {
+        if (!g_req_retry_at) g_req_retry_at = now + g_req_wait;
+        else if (now >= g_req_retry_at) { atomic_store(&g_req_failed, 0); g_req_retry_at = 0; want = 1; if (g_req_wait < 64) g_req_wait *= 2; }
+    }
+    if (want) layer_stale();
+}
+// Once a second (the present path)
+void vka_layer_poll(void) {
+    const char *root = layer_root(); if (!root) return;
+    time_t now = time(NULL); if (now == g_layer_polled) return;
+    pthread_mutex_lock(&g_mu);
+    g_layer_polled = now;
+    layer_map(root);
+    if (g_lib_state > 0) req_retry(now);
+    pthread_mutex_unlock(&g_mu);
+}
+
+// A missing compute shader skips its dispatches, whose results later work may read (a wrong picture until the layer has it, never a wait: vka_dispatch returns at once).
+// A line for each of the first 32 keys a run, then one at every 1,000th
+static void miss_compute(const prog_t *p, unsigned i, uint64_t key) {
+    static vka_keyset seen; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static unsigned nkeys;
+    pthread_mutex_lock(&mu); int fresh = vka_keyset_add(&seen, key) == 1; pthread_mutex_unlock(&mu);
+    if (!fresh || strcmp(miss_stage(p, i), "compute")) return;
+    pthread_mutex_lock(&mu); unsigned k = ++nkeys; pthread_mutex_unlock(&mu);
+    if (k > 32) { if (k % 1000 == 0) VRED("compute shaders missing: %u this run (their dispatches skipped; the first 32 logged by key)", k); return; }
+    if (layer_root()) VRED("compute shader %016llx missing: its dispatch is skipped until the shader layer has it%s", (unsigned long long)key, k == 32 ? " (the last one logged by key)" : "");
+    else VRED("compute shader %016llx missing: its dispatch is skipped (no shader layer: DM_VK_LAYER_DIR not set, or DM_VK_LAYER=0)%s", (unsigned long long)key, k == 32 ? " (the last one logged by key)" : "");
+}
 int vka_prog_shaders(const prog_t *p, vka_progsh *out) {
     memset(out, 0, sizeof *out);
     if (!p || !p->serial) return 0;
     pthread_mutex_lock(&g_mu); prent *e = pr_find(p->serial); if (e) *out = e->ps; pthread_mutex_unlock(&g_mu);
     if (e) return 1;
-    pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu);
-    if (!ok) return 0;
+    if (!vka_shader_lib_ready()) return 0;
+    // A program with a shader the prepared library lacks takes its other stages from the layer too, where the layer has them: the layer built the program's vertex shader padded for
+    // the program's pixel shader (the requests carry the pairs), which the prepared library's own vertex shader is not. The layer is held (g_ly) while it is looked up in
+    unsigned generation = atomic_load(&g_layer_gen);
+    vka_lyh *LH = vka_ly_get(&g_ly); const vka_shlib *LY = LH ? LH->obj : NULL; int ly = 0, missing = 0;
+    for (unsigned i = 0; i < p->nstage && i < 6; i++) { uint8_t md[8]; if (prog_key(p, i, md) && !main_find(vka_shlib_key(md))) ly = 1; }
     for (unsigned i = 0; i < p->nstage && i < 6; i++) {   // (a program has at most 6 shaders: hle_nvn.c nvnProgramSetShaders)
         uint8_t md[8];
         if (!prog_key(p, i, md)) continue;
         uint64_t key = vka_shlib_key(md);
-        const dmsh_vk_entry *en = vka_shlib_find(&g_lib, key);
+        const dmsh_vk_entry *en = ly && LY ? vka_shlib_find(LY, key) : NULL; const vka_shlib *L = LY;
+        if (!en) { en = main_find(key); L = &g_lib; }
         if (!en) {
-            out->bad |= VKA_BAD_MISSING; static _Atomic int n; if (atomic_fetch_add(&n, 1) < 32) VRED("shader %016llx (program stage %u) is not in the shader library", (unsigned long long)key, i);
+            out->bad |= VKA_BAD_MISSING; missing = 1; miss_compute(p, i, key); static _Atomic int n; if (atomic_fetch_add(&n, 1) < 32) VRED("shader %016llx (program stage %u) is not in the shader library", (unsigned long long)key, i);
             // DM_NVN_SHDUMP=directory, as nvn_mtl.m: <key>.ctl (the whole NVN2 control section) and <key>.code (the code area), which shader_split.py nvn_dumps takes into the map
             static const char *shd; static int shd_init; if (!shd_init) { shd = getenv("DM_NVN_SHDUMP"); shd_init = 1; if (shd && *shd) mkdir(shd, 0777); }
             if (shd && *shd && p->sd[i].control) {
@@ -1038,10 +1262,17 @@ int vka_prog_shaders(const prog_t *p, vka_progsh *out) {
         int st = vka_nvn_stage(en->stage);
         if (st < 0) { out->bad |= VKA_BAD_MISSING; continue; }   // (vka_shlib_open refuses a stage past DMSH_VK_STAGE_MS)
         if (out->sh[st]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("program serial %llu has two %s shaders (%016llx, %016llx): the second is used", (unsigned long long)p->serial, stage_name(en->stage), (unsigned long long)out->sh[st]->key, (unsigned long long)key); }
-        out->sh[st] = vka_shader_make(&g_lib, key);
+        out->sh[st] = L == LY ? layer_make(LY, key) : vka_shader_make(L, key);
         if (!out->sh[st]) out->bad |= 1u << st;
     }
-    vka_prog_put(p->serial, out);
+    // Once for the program, when it lacks a shader or takes one from the layer: the stages the layer lacks and its pairs (a vertex shader of the layer is padded for the
+    // pixel shaders it is paired with, so a new pairing of shaders asked for before is recorded too)
+    out->uses_layer = ly;
+    if (missing || ly) layer_request(p, LY);
+    vka_ly_put(&g_ly, LH);
+    pthread_mutex_lock(&g_mu);
+    if (generation == atomic_load(&g_layer_gen)) pr_put(p->serial, out);   // (the layer grew meanwhile: resolved again at the next draw)
+    pthread_mutex_unlock(&g_mu);
     return 1;
 }
 unsigned vka_prog_stage_mask(const prog_t *p) {
@@ -1049,17 +1280,21 @@ unsigned vka_prog_stage_mask(const prog_t *p) {
     static struct { uint64_t serial; unsigned mask; } memo[256];   // (a program's serial is new at each SetShaders: hle_nvn.c)
     unsigned h = (unsigned)(p->serial ^ p->serial >> 8) & 255u;
     if (p->serial && memo[h].serial == p->serial) return memo[h].mask;
-    pthread_mutex_lock(&g_mu); int ok = lib_load(); pthread_mutex_unlock(&g_mu);
-    if (!ok) return VKA_ST_UNKNOWN;
+    if (!vka_shader_lib_ready()) return VKA_ST_UNKNOWN;
+    pthread_mutex_lock(&g_mu); prent *e = p->serial ? pr_find(p->serial) : NULL; vka_progsh ps; if (e) ps = e->ps; pthread_mutex_unlock(&g_mu);
     unsigned m = 0;
+    if (e && !(ps.bad & VKA_BAD_MISSING)) {   // resolved: its shaders, which the run-time layer may have supplied
+        for (int st = 0; st < VKA_NSTAGE; st++) if (ps.sh[st] || (ps.bad >> st & 1)) m |= 1u << st;   // (a refused shader still names its stage)
+        memo[h].serial = p->serial; memo[h].mask = m; return m;
+    }
     for (unsigned i = 0; i < p->nstage && i < 6; i++) {
         uint8_t md[8];
         if (!prog_key(p, i, md)) { m |= VKA_ST_UNKNOWN; continue; }
-        const dmsh_vk_entry *en = vka_shlib_find(&g_lib, vka_shlib_key(md));
+        const dmsh_vk_entry *en = main_find(vka_shlib_key(md));
         int st = en ? vka_nvn_stage(en->stage) : -1;
         m |= st >= 0 ? 1u << st : VKA_ST_UNKNOWN;
     }
-    if (p->serial) { memo[h].serial = p->serial; memo[h].mask = m; }
+    if (p->serial && !(m & VKA_ST_UNKNOWN)) { memo[h].serial = p->serial; memo[h].mask = m; }   // (unknown: asked again, the layer may get the shader)
     return m;
 }
 #endif
