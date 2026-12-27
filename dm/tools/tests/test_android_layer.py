@@ -28,6 +28,13 @@ class Lists(unittest.TestCase):
             self.assertEqual(len(keys), len(set(keys)), f'{f}: a key twice')
             self.assertEqual([k for k in keys if k not in have], [], f'{f}: keys its map lacks')
 
+    def test_starter_list_grows_in_order(self):
+        import starter_list as T
+        self.assertEqual(T.asked(f'{A}.ctl\n{B}\nnot a key\n'), [A, B])
+        out, lost = T.grow([(C, 'ps')], [[B, C], [A, 'f' * 16, B]], {A: 'vs', B: 'cs', C: 'ps'})
+        self.assertEqual(out, [(C, 'ps'), (B, 'cs'), (A, 'vs')])   # the list's own order first, then each run's
+        self.assertEqual(lost, {'f' * 16})
+
 
 class Tools(unittest.TestCase):
     def test_pick(self):
@@ -36,6 +43,10 @@ class Tools(unittest.TestCase):
         got = L.pick(reqs, [(A, C)], {}, 'v', 1)
         self.assertEqual(set(got), {A, C})   # a program's stages go together, past the batch
         self.assertEqual(set(L.pick(reqs, [(A, C)], {A: ('ok', 'v'), C: ('ok', 'v')}, 'v', 1)), {A, B, C})   # the made ones stay in the library
+        many = {'%016x' % i: None for i in range(2000)}
+        for made, new in ((0, 64), (200, 100), (1000, 128)):   # small steps, whatever is made already
+            built = {k: ('ok', 'v') for k in list(many)[:made]}
+            self.assertEqual(len(L.pick(many, [], built, 'v')), made + new)
 
     def test_built(self):
         import shader_layer as L

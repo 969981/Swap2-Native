@@ -17,7 +17,8 @@ final class PackFacts {
     boolean legacy;           // ... or one from before versioned updates (Pack.legacyLibrary)
     boolean shadersImported;  // no pack yet, its shader library imported (ShaderZip.ready): Prepare only rewrites the code
     boolean deltaKnown;       // the profile's delta manifest knows the pack's older library (Ondevice.deltaShaders >= 0): an update needs no question
-    // What a Prepare of it would do now, for its expected time (PrepareTime.seconds): the game's shader map (Profile.shaderTotal), the shaders it translates (0: kept
+    // What a Prepare of it would do now, for its expected time (PrepareTime.seconds): the game's shader map (Profile.shaderTotal; the starter
+    // shaders of a quick preparation, Ondevice.quickShaders), the shaders it translates (0: kept
     // or imported; an older library's update: the delta manifest's count, which may be 0; -1: not known), whether it makes the shader library (the split and the
     // shaders step run, even for 0 to translate) and whether it rewrites the code too
     int mapShaders;

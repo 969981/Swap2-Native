@@ -167,6 +167,9 @@ final class Ondevice {
     /** Shaders a delta update of this pack translates (the profile's manifest rows for the pack's older libraries, ShaderLibs.toTranslate), -1 when the manifest has none of them */
     static int deltaShaders(File packDir, String titleId) { return Pack.deltaShaders(packDir, titleId); }
 
+    /** The starter shaders a Prepare of this pack folder makes when it is the quick one (Job.quickFits), 0 when it makes the whole set or an update */
+    static int quickShaders(File packDir, String titleId) { return Job.quickFits(titleId, packDir) ? Profile.of(titleId).shaderFirst : 0; }
+
     /** What making a pack's shaders does and takes, for Prepare's dialogs: an update of the changed ones when the manifest knows the pack's older library, else all of them */
     static String shadersText(android.content.Context c, File packDir, String titleId) {
         int n = deltaShaders(packDir, titleId);

@@ -135,6 +135,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         root.addView(making, mp);
         fps = new PerformanceOverlay(this);
         root.addView(fps, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
+        // The performance bar can sit at the top middle too: the count of shaders being made then goes right under it, never behind it
+        fps.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> underBar());
         stats = new Overlay(this);
         panel = new SidePanel(this, (ctx, box) -> controls.controlRows(ctx, box));   // the panel's themed context (its Controls tab)
         // an open panel takes every pad key: it must never open under the curtain (the guide button, Back, the controls' settings), so the curtain leaves first
@@ -1063,8 +1065,17 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private LayerWatch layerWatch;
     private TextView making;
+    /** Puts the count of shaders being made below the performance bar when the bar is at the top and over the middle, else at the top */
+    private void underBar() {
+        View top = (View) making.getParent();
+        if (top == null) return;
+        float gap = 8 * getResources().getDisplayMetrics().density, mid = top.getWidth() / 2f, half = Math.max(making.getWidth(), 160 * getResources().getDisplayMetrics().density) / 2f;
+        boolean over = fps.getVisibility() == View.VISIBLE && fps.getY() < top.getHeight() / 4f && fps.getX() < mid + half && fps.getX() + fps.getWidth() > mid - half;
+        making.setTranslationY(over ? fps.getY() + fps.getHeight() + gap / 2 - making.getTop() : 0);
+    }
     private void layerShown(int pending) {
         making.setVisibility(pending > 0 ? View.VISIBLE : View.GONE);
+        if (pending > 0) underBar();
         if (pending > 0) making.setText(getString(R.string.s2g_making_shaders, pending));
     }
     @Override protected void onPause() {

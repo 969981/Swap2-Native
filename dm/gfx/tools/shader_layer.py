@@ -13,7 +13,8 @@ lib/v-<V>/built.tsv: two apps of other versions sharing a pack folder do not set
 Without --build it only makes the package and the profile (--work, for tests). Exit code: the build's, 2 on a bad request, 3 when the layer folder is past --max-bytes.
 
 Speed (docs/reference/shaders.md "Shaders made while the game runs"): a run builds the requests in the order the game asked for them (the .ctl files' times), a program's vertex and pixel shaders
-together, at most --batch new ones (default max(64, half of those already built)), so the first library appears after one small batch and later runs grow with the layer. The
+together, at most --batch new ones (default: half of those already built, 64 to 128), so what the game waits for appears in small steps: a run's own cost is about 5 s on a phone
+with 1,350 built, and one run of 369 left the scene black for 138 s (Zelda on a Snapdragon 8 Elite, 2026-12-27). The
 layer's profile tables change with every new request, which changes the profile's inputs digest that each result file is stamped with: without care every run would translate
 every request again. carry_results moves the results of the last run over to the new digest when nothing a shader's translation reads has changed (the game's own inputs the
 same, and for a vertex shader the same pixel shaders paired with it among the layer's keys); the others are translated again. The state it compares with is saved before the
@@ -45,6 +46,7 @@ BUILT_PAIRS = 'built_pairs.tsv'   # pairs in the published library, updated only
 BUILT = 'built.tsv'          # in lib/v-<V>/: what that version built (write_built); <layer folder>/built.tsv is the older place, read for its rows of that version
 GRACE_S = 60                 # a request pair younger than this that does not read back may still be being written by the host: left for the next run
 BATCH_MIN = 64               # new shaders a run builds at least (programs stay whole, so a run may take a few more)
+BATCH_MAX = 128              # ... and at most: nothing of a run is in the game before all of it is made
 
 
 def chain_version():
@@ -120,11 +122,11 @@ def settled(row, version):
 
 def pick(reqs, pairs, built, version, batch=None):
     """The keys of this run, in the order asked: every request already built (the library is written from all of them; their result files make that cheap) and, of the
-    rest, at most batch new ones in the order the game asked (default max(BATCH_MIN, half the built ones)), each with the shaders paired with it among the requests, so a
+    rest, at most batch new ones in the order the game asked (default: half the built ones, BATCH_MIN to BATCH_MAX), each with the shaders paired with it among the requests, so a
     program's stages come in the same run. A failure settled for this version is left out. → [keys]"""
     done = [k for k in reqs if built.get(k, ('',))[0] == 'ok']
     new = [k for k in reqs if not settled(built.get(k), version)]
-    batch = max(BATCH_MIN, len(done) // 2) if batch is None else batch
+    batch = min(BATCH_MAX, max(BATCH_MIN, len(done) // 2)) if batch is None else batch
     mate = {}
     for v, p in pairs: mate.setdefault(v, []).append(p); mate.setdefault(p, []).append(v)
     chosen, seen = [], set(done)
@@ -287,7 +289,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--game', required=True); ap.add_argument('--root', required=True); ap.add_argument('--work')
     ap.add_argument('--build', action='store_true')
-    ap.add_argument('--batch', type=int, help='new shaders this run builds at most (default max(64, half of those already built))')
+    ap.add_argument('--batch', type=int, help='new shaders this run builds at most (default: half of those already built, 64 to 128)')
     ap.add_argument('--max-bytes', type=int, default=0, help='no build when the layer folder holds more than this (the app\'s quota, LayerGuard); 0: no limit')
     a = ap.parse_args(argv)
     game = G.load(a.game)
