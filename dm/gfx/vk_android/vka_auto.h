@@ -4,7 +4,7 @@
 #define VKA_AUTO_H
 #include <stdio.h>
 
-enum { VKA_DRV_QCOM = 8, VKA_DRV_TURNIP = 18 };   // VK_DRIVER_ID_QUALCOMM_PROPRIETARY, VK_DRIVER_ID_MESA_TURNIP
+enum { VKA_DRV_QCOM = 8, VKA_DRV_TURNIP = 18, VKA_DRV_PANVK = 20 };   // VK_DRIVER_ID_QUALCOMM_PROPRIETARY, VK_DRIVER_ID_MESA_TURNIP, VK_DRIVER_ID_MESA_PANVK
 
 // Qualcomm's own driver before 512.800: driverID 8 and a driverVersion of 512.x with x below 800. Qualcomm packs the version as major << 22 | minor << 12 | patch
 // (0x802a4000 = 512.676.0 on an Adreno 740, 0x802fa029 = 512.762.41 on a Snapdragon 8 Gen 3); another major (891.x, a later branch) or another driver ID never
@@ -16,4 +16,8 @@ static inline int vka_qcom_old(int driver_id, unsigned driver_version) {
 static inline void vka_qcom_version(unsigned driver_version, char *b, size_t n) {
     snprintf(b, n, "%u.%u.%u", driver_version >> 22, driver_version >> 12 & 0x3ff, driver_version & 0xfff);
 }
+// PanVK on a Valhall v9 Mali (G57, G68, G77, G78). The device ID is the GPU ID (0x92041010 on a G68), whose top 4 bits are the architecture. A pixel shader that this
+// driver compiles without its vertex shader reads every input as zero, so graphics pipeline libraries are off there (vka_dev.c; docs/reference/rendering.md "Pixel shader
+// inputs are zero in pipelines linked from libraries"). Other architectures take other paths of the driver, which set those inputs up
+static inline int vka_panvk_v9(int driver_id, unsigned device_id) { return driver_id == VKA_DRV_PANVK && device_id >> 28 == 9; }
 #endif
