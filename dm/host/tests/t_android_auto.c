@@ -1,5 +1,6 @@
 // Which drivers are "Qualcomm before 512.800" (dm/gfx/vk_android/vka_auto.h vka_qcom_old: the prewarm's default, the dynamic state filter's, DM_VK_DESC_LOCK in
-// vka_dev.c): driverID 8 and 512.x below 512.800 only, never 891.x, Turnip or another driver with the same version number (Peanuts Native 6ea3acb0, MIT)
+// vka_dev.c): driverID 8 and 512.x below 512.800 only, never 891.x, Turnip or another driver with the same version number (Peanuts Native 6ea3acb0, MIT); and which are
+// "PanVK on a Valhall v9 Mali" (vka_panvk_v9: no graphics pipeline libraries by default)
 #include <stdio.h>
 #include <string.h>
 #include "../../gfx/vk_android/vka_auto.h"
@@ -25,6 +26,11 @@ int main(void) {
     CHECK(!strcmp(b, "512.762.41"), "version as written: %s", b);
     vka_qcom_version(512u << 22 | 676u << 12 | 53u, b, sizeof b);
     CHECK(!strcmp(b, "512.676.53"), "version as written: %s", b);
+    CHECK(vka_panvk_v9(VKA_DRV_PANVK, 0x92041010u), "a Mali-G68 with PanVK");
+    CHECK(vka_panvk_v9(VKA_DRV_PANVK, 0x90910010u) && vka_panvk_v9(VKA_DRV_PANVK, 0x90000000u), "other v9 GPU IDs with PanVK");
+    CHECK(!vka_panvk_v9(9, 0x92041010u), "the same Mali with Arm's own driver is not");
+    CHECK(!vka_panvk_v9(VKA_DRV_PANVK, 0x72120000u) && !vka_panvk_v9(VKA_DRV_PANVK, 0xa8670000u) && !vka_panvk_v9(VKA_DRV_PANVK, 0xc8700000u), "Bifrost v7 and v10 / v12 with PanVK are not");
+    CHECK(!vka_panvk_v9(VKA_DRV_TURNIP, 0x92041010u) && !vka_panvk_v9(VKA_DRV_QCOM, 0x92041010u), "another driver is not");
     if (fails) { printf("t_android_auto: %d failed\n", fails); return 1; }
     printf("t_android_auto: ok\n");
     return 0;
