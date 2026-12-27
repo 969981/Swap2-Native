@@ -650,7 +650,7 @@ static int mesh_compute(vka_dstate *d, vka_shader *s, int stage) {
     if (!vka_layout_of(sh, 0, &lay)) return 0;
     walk_all(d, sh);
     if (make_images(d, sh, 1)) { vka_rp_end(); make_images(d, sh, 0); }
-    VkPipeline p = vka_cs_pipeline(s, &lay); if (!p) return 0;
+    VkPipeline p = vka_cs_pipeline(s, &lay, NULL, NULL); if (!p) return 0;
     if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE, NULL)) return 0;
     // DM_VK_MESH_PACK: two of the program's workgroups a 64-lane subgroup, from the controller's packed record (mesh_pack_get)
     mesh_pk *pke; VkPipeline pk = mesh_pack_get(s, lay.layout, &pke);

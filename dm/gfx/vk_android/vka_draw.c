@@ -2721,7 +2721,8 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     walk_all(d, sh);   // (before the pipeline: the storage and sampled images it binds integer textures to are retyped in its module, img_retype_of)
     vka_imgrt rt; img_retype_of(sh[5], g_wk.r[5], g_wk.n[5], &rt);
     VkPipeline p = vka_ndsr_pipeline(d, sh[5], &lay, g_wk.r[5], g_wk.n[5], &rt, g_cb);   // DM_VK_NDSR=fsr: agl's NDSR network replaced by FSR 1 EASU (vka_ndsr.c), else NULL
-    if (!p) p = rt.b[0] ? vka_cs_pipeline_img(sh[5], &lay, &rt) : vka_cs_pipeline(sh[5], &lay);
+    const VkPipeline *more = NULL; uint32_t nmore = 0;   // the further parts of a workgroup over the device's limit (vka_cssplit.h)
+    if (!p) p = rt.b[0] ? vka_cs_pipeline_img(sh[5], &lay, &rt, &more, &nmore) : vka_cs_pipeline(sh[5], &lay, &more, &nmore);
     if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
     if (!p) SKIPQ();
     d->b.dispatch[0] = (uint32_t)dp->x; d->b.dispatch[1] = (uint32_t)dp->y; d->b.dispatch[2] = (uint32_t)dp->z; d->b.nvn2 = (uint32_t)vka_nvn2();
@@ -2774,11 +2775,14 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     }   // DM_VK_CRUMBS=2 (vka_exec.c "GPU breadcrumbs"): the GPU got to this dispatch
     if (prebar_of(sh[5]->key)) vka_barrier(g_cb);   // DM_VK_DISPATCH_PREBAR (diagnostic)
     watch_dispatch(g_cb, sh[5]->key);   // DM_VK_DISPATCH_WATCH (diagnostic): its uniform buffers' first words, as the CPU and the GPU see them
-    vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
-    if (dp->ind) { ind_note(2, dp->ind, 0, 1, 0, sh[5]->key); vk.vkCmdDispatchIndirect(g_cb, ib, io); }
-    else if (dp->x > 0 && dp->y > 0 && dp->z > 0) {
-        if (sb && (uint64_t)dp->x * dp->y * dp->z > ns) spill_dispatch((uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, ns);
-        else vk.vkCmdDispatch(g_cb, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z);
+    if (dp->ind) ind_note(2, dp->ind, 0, 1, 0, sh[5]->key);
+    for (uint32_t part = 0; part <= nmore; part++) {   // (no barrier between the parts: the invocations of a workgroup without one have no order among themselves either)
+        vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, part ? more[part - 1] : p);
+        if (dp->ind) vk.vkCmdDispatchIndirect(g_cb, ib, io);
+        else if (dp->x > 0 && dp->y > 0 && dp->z > 0) {
+            if (sb && (uint64_t)dp->x * dp->y * dp->z > ns) spill_dispatch((uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, ns);
+            else vk.vkCmdDispatch(g_cb, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z);
+        }
     }
     g_disp_n++;
     if (sb || vka_nan_on() || VKA_ENV("DM_VK_DISPATCH_ORDER", 0)) vka_barrier(g_cb);   // (a spill: frees the shared memory spill buffer for the next dispatch)
