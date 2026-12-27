@@ -1003,37 +1003,58 @@ int vka_gmem_page_shift(void) {
 uint32_t vka_gmem_page_base(void) { return (uint32_t)(VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY / 4); }   // the map's first word in the table buffer
 enum { GM_RING = 3 };
 static struct { vka_span s; uint64_t gen, fence; int made, used; } g_gr[GM_RING];
-static uint64_t g_gr_builds, g_gr_scratch;
-void vka_gmem_retire(uint64_t fence) { for (int i = 0; i < GM_RING; i++) if (g_gr[i].used) { g_gr[i].used = 0; g_gr[i].fence = fence; } }
-static void gmem_fill(uint8_t *t, size_t n, int sh) {
-    memset(t, 0xff, (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY); memset(t, 0, DMSH_GMEM_MAP_ENTRY);
+static uint64_t g_gr_builds, g_gr_scratch, g_gr_same, g_gr_ns;
+// The chunks as last listed (gmem_list), and which ring buffer holds a table of exactly them (-1 none): with the guest window (vka_mem.c) most changes of the segments
+// leave the few entries as they were, and the table made for them is still right
+static uint64_t g_gl_lo[VKA_GMEM_MAP_ENTRIES], g_gl_hi[VKA_GMEM_MAP_ENTRIES], g_gl_bda[VKA_GMEM_MAP_ENTRIES]; static int g_gl_k = -1, g_gl_ring = -1;
+static uint64_t gr_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static void gmem_list(void) {
     static uint64_t lo[VKA_GMEM_MAP_ENTRIES], hi[VKA_GMEM_MAP_ENTRIES], bda[VKA_GMEM_MAP_ENTRIES];
-    int k = vka_mem_chunks(lo, hi, bda, VKA_GMEM_MAP_ENTRIES - 1);
+    int k = vka_mem_chunks(lo, hi, bda, VKA_GMEM_MAP_ENTRIES - 1); size_t b = (size_t)(k < VKA_GMEM_MAP_ENTRIES - 1 ? k : VKA_GMEM_MAP_ENTRIES - 1) * 8;
+    if (k == g_gl_k && !memcmp(lo, g_gl_lo, b) && !memcmp(hi, g_gl_hi, b) && !memcmp(bda, g_gl_bda, b)) return;
+    memcpy(g_gl_lo, lo, b); memcpy(g_gl_hi, hi, b); memcpy(g_gl_bda, bda, b); g_gl_k = k; g_gl_ring = -1;
+}
+void vka_gmem_retire(uint64_t fence) { for (int i = 0; i < GM_RING; i++) if (g_gr[i].used) { g_gr[i].used = 0; g_gr[i].fence = fence; } }
+static void gmem_make(uint8_t *t, size_t n, int sh) {
+    memset(t, 0xff, (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY); memset(t, 0, DMSH_GMEM_MAP_ENTRY);
+    const uint64_t *lo = g_gl_lo, *hi = g_gl_hi, *bda = g_gl_bda; int k = g_gl_k;   // (gmem_list, just before)
     for (int i = 0; i < k && i + 1 < VKA_GMEM_MAP_ENTRIES; i++) { uint64_t e[4] = {lo[i], hi[i], bda[i] - lo[i], 0}; memcpy(t + (size_t)(i + 1) * DMSH_GMEM_MAP_ENTRY, e, sizeof e); }
     uint32_t *tw = (uint32_t *)t;   // the chunks' lookup hints in words 6 and 7, zero where there is none (vka_gmem_hint.h); a library without them does not read them
     for (int i = k + 1; i < VKA_GMEM_MAP_ENTRIES; i++) tw[i * 8 + 6] = tw[i * 8 + 7] = 0;
     if (VKA_ENV("DM_VK_GMEM_HINT", 1)) vka_gmem_hints(tw, VKA_GMEM_MAP_ENTRIES, lo, hi, k < VKA_GMEM_MAP_ENTRIES - 1 ? k : VKA_GMEM_MAP_ENTRIES - 1);
     if (!sh || n <= (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY) return;
+    // A few entries of gigabytes (the guest window) would take a million pages for a table a kept entry answers from: no pages, the few misses search
+    if (k <= 16) { memset(t + (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY, 0, n - (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY); return; }
     int lost = 0, pages = vka_gmpage_fill((uint32_t *)(t + (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY), lo, hi, k, sh, &lost);
     static int said; int lvl = k >= 4000 ? 4 : k >= 2000 ? 3 : k >= 1000 ? 2 : k >= 100 ? 1 : 0;
     if (lvl > said) { said = lvl; VLOG("raw global memory: the page map holds %d pages of %u KiB of %d segments (%.0f MiB); %d pages left to the search for a word another took; tables made %llu (%llu in scratch)",
                                     pages, 1u << (sh - 10), k, pages * (double)(1u << sh) / 1048576.0, lost, (unsigned long long)g_gr_builds, (unsigned long long)g_gr_scratch); }
+}
+// Written in the process's own memory and copied once: the hints and the page map read back what they wrote, and mapped device memory may be uncached
+static void gmem_fill(uint8_t *out, size_t n, int sh) {
+    static uint8_t tmp[(size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY + VKA_GMPAGE_BYTES] __attribute__((aligned(64)));
+    gmem_make(tmp, n, sh); memcpy(out, tmp, n);
 }
 static int gmem_map(VkDescriptorBufferInfo *bi) {
     int sh = vka_gmem_page_shift();
     size_t n = (size_t)VKA_GMEM_MAP_ENTRIES * DMSH_GMEM_MAP_ENTRY + (sh ? VKA_GMPAGE_BYTES : 0);
     uint64_t gen = vka_mem_gen();
     if (g_drv_memo && g_gm.valid && g_gm.gen == gen) { *bi = (VkDescriptorBufferInfo){g_gm.s.buf, g_gm.s.off, n}; return 1; }
-    vka_span s; int r = -1;
-    if (sh) {   // a ring buffer of this gen, else one whose readers are done
+    vka_span s; int r = -1; uint64_t t0 = gr_now();
+    gmem_list();
+    if (sh && g_gl_ring >= 0) { r = g_gl_ring; g_gr[r].gen = gen; g_gr_same++; }
+    if (sh && r < 0) {   // a ring buffer of this gen, else one whose readers are done
         for (int i = 0; i < GM_RING && r < 0; i++) if (g_gr[i].made && g_gr[i].gen == gen) r = i;
         if (r < 0) { uint64_t done = vka_done();
             for (int i = 0; i < GM_RING && r < 0; i++) if (!g_gr[i].used && g_gr[i].fence <= done) {
                 if (!g_gr[i].made && !vka_static(n, V.sb_align, &g_gr[i].s)) break;
-                g_gr[i].made = 1; g_gr[i].gen = gen; gmem_fill(g_gr[i].s.ptr, n, sh); g_gr_builds++; r = i; } }
+                g_gr[i].made = 1; g_gr[i].gen = gen; gmem_fill(g_gr[i].s.ptr, n, sh); g_gr_builds++; g_gl_ring = r = i; } }
     }
     if (r >= 0) { g_gr[r].used = 1; s = g_gr[r].s; }
     else { if (!vka_scratch(n, V.sb_align, &s)) return 0; gmem_fill(s.ptr, n, sh); g_gr_scratch += sh != 0; }
+    g_gr_ns += gr_now() - t0;
+    { static uint64_t next = 64, tot; if (++tot >= next) { next *= 2; VLOG("raw global memory: %llu tables asked for after a change of the segments: %llu made, %llu in scratch, %llu the same as before; %.0f ms in all", (unsigned long long)tot,
+        (unsigned long long)g_gr_builds, (unsigned long long)g_gr_scratch, (unsigned long long)g_gr_same, g_gr_ns / 1e6); } }
     g_gm.valid = 1; g_gm.gen = gen; g_gm.s = s;   // (a segment that came between the read of gen and the table: the next draw sees a new gen and builds it again)
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, n}; return 1;
 }
@@ -2071,6 +2092,44 @@ static int draw_off(vka_shader *const *sh, int n) {
     for (int i = 0; i < n; i++) if (sh[i]) for (int j = 0; j < g_doff_n; j++) if (sh[i]->key == g_doff_k[j]) { g_skipped++; return 1; }
     return 0;
 }
+// Diagnostic: DM_VK_JOIN_LOG=<n> (live) logs every n frames how many draws could be one instanced draw with the draw before them: the same pass, shaders, index and vertex
+// buffers, counts and state, and the same resources but for where uniform buffers start (an object's own constants). What joining them would save is bounded by this
+enum { JN_RES = 256 };
+static struct { int n[VKA_NSTAGE]; vka_res r[VKA_NSTAGE][JN_RES]; vka_shader *sh[VKA_NSTAGE]; uint8_t st[sizeof(vka_dstate)]; p_draw_idx di; int ok; } g_jn;
+static struct { uint64_t draws, cand, join, vs_only, same, runs, run, longest, idx_join, colour, fr0; uint64_t why[6]; } g_jc;   // why: another shader, mesh or count, state, a texture or storage buffer, no indexed direct draw, the pass's first
+static void join_census(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const p_draw_idx *di) {
+    int every = VKA_ENV("DM_VK_JOIN_LOG", 0); if (every <= 0) { g_jn.ok = 0; return; }
+    const size_t so = offsetof(vka_dstate, blend), sn = sizeof *d - so; int joined = 0, fs = 0, moved = 0;
+    int can = di && !di->ind && !di->mdi_cnt && di->instances <= 1; for (int st = 0; st < VKA_NSTAGE; st++) can &= g_wk.n[st] >= 0 && g_wk.n[st] <= JN_RES;
+    g_jc.draws++; if (can) g_jc.cand++;
+    if (!can) g_jc.why[4]++;
+    else if (!R.ndraw || !g_jn.ok) g_jc.why[5]++;
+    else if (memcmp(sh, g_jn.sh, sizeof g_jn.sh)) g_jc.why[0]++;
+    else if (di->ibuf != g_jn.di.ibuf || di->count != g_jn.di.count || di->itype != g_jn.di.itype || di->prim != g_jn.di.prim || di->base_vertex != g_jn.di.base_vertex || di->base_instance != g_jn.di.base_instance) g_jc.why[1]++;
+    else if (memcmp((const uint8_t *)d + so, g_jn.st, sn)) g_jc.why[2]++;
+    else {
+        joined = 1;
+        for (int st = 0; st < VKA_NSTAGE && joined; st++) {
+            if (g_wk.n[st] != g_jn.n[st]) { joined = 0; break; }
+            for (int i = 0; i < g_wk.n[st] && joined; i++) { const vka_res *a = &g_wk.r[st][i], *b = &g_jn.r[st][i];
+                if (a->what != b->what || a->binding != b->binding || a->elem != b->elem || a->tid != b->tid || a->sid != b->sid || a->size != b->size) joined = 0;
+                else if (a->addr != b->addr) { if (a->what == VKA_R_BUF && a->desc == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) { moved = 1; fs |= st != 0; } else joined = 0; } }
+        }
+        if (!joined) g_jc.why[3]++;
+    }
+    if (joined) { g_jc.join++; g_jc.vs_only += moved && !fs; g_jc.same += !moved; g_jc.idx_join += (uint64_t)di->count; g_jc.colour += R.nci > 0; if (!g_jc.run++) g_jc.runs++; if (g_jc.run > g_jc.longest) g_jc.longest = g_jc.run; } else g_jc.run = 0;
+    if ((g_jn.ok = can)) {
+        memcpy(g_jn.sh, sh, sizeof g_jn.sh); memcpy(g_jn.st, (const uint8_t *)d + so, sn); g_jn.di = *di;
+        for (int st = 0; st < VKA_NSTAGE; st++) { g_jn.n[st] = g_wk.n[st]; memcpy(g_jn.r[st], g_wk.r[st], (size_t)g_wk.n[st] * sizeof(vka_res)); }
+    }
+    uint64_t f = vka_frame(), n = f - g_jc.fr0; if (!g_jc.fr0) { g_jc.fr0 = f; return; }
+    if (n < (uint64_t)every) return;
+    VLOG("joinable draws, a frame over %llu: %.1f of %.1f draws (%.1f direct indexed) go with the one before, in %.1f runs, the longest %llu; %.1f move only vertex constants, %.1f no address, %.1f into colour, %.0f indices; "
+         "the others: %.1f another shader, %.1f another mesh, %.1f state, %.1f a texture or storage buffer, %.1f first of a pass", (unsigned long long)n, (double)g_jc.join / n, (double)g_jc.draws / n, (double)g_jc.cand / n,
+         (double)g_jc.runs / n, (unsigned long long)g_jc.longest, (double)g_jc.vs_only / n, (double)g_jc.same / n, (double)g_jc.colour / n, (double)g_jc.idx_join / n, (double)g_jc.why[0] / n, (double)g_jc.why[1] / n,
+         (double)g_jc.why[2] / n, (double)g_jc.why[3] / n, (double)g_jc.why[5] / n);
+    memset(&g_jc, 0, sizeof g_jc); g_jc.fr0 = f;
+}
 void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di) {
     vka_rcg_end();   // (one a draw that returned early left begun)
     if (vka_hung()) SKIPQ();
@@ -2543,6 +2602,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     }
     vka_rcg_end();
     draw_log(d, sh, dw, di);
+    join_census(d, sh, dw ? NULL : di);
     if (R.scan && d->ds.dt) { R.scan = 0; vka_ndsr_scan_draw(d); }   // (DM_VK_NDSR_CAM_SCAN)
     R.ndraw++; if (d->ds.dt) { R.ndt++; if (d->ds.dw) R.ndw++; if (d->ds.df == 3) R.neq++; }
     if (!g_cr_draws++) { g_cr_vs = sh[0] ? sh[0]->key : sh[7] ? sh[7]->key : 0; g_cr_fs = sh[1] ? sh[1]->key : 0; }   // DM_VK_CRUMBS=2: the pass's first draw (vka_rp_end_at)

@@ -252,6 +252,8 @@ uint32_t vks_tiled(const vks_img *s);               // image levels bound tile b
 uint64_t vks_img_bytes(vks_img *s);
 void vks_free(vks_img *s);                          // img_destroy, before vkDestroyImage
 void vks_queue_locked(uint32_t *nw, VkSemaphore *ws, uint64_t *wv, VkPipelineStageFlags *wst);   // before a vkQueueSubmit of the replay or an upload batch, under V.qmu
+uint64_t vks_buffer_bind(VkBuffer b, const VkSparseMemoryBind *binds, uint32_t n);   // binds into a sparse buffer, at once; the batch's value, 0 = failed
+int vks_wait(uint64_t v);                           // the batch of that value has run: 1
 void vks_stats(char *b, size_t n);
 uint64_t vks_bytes_nolock(void);
 
@@ -269,6 +271,7 @@ uint64_t vka_addr_run_need(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceS
 VkBufferView vka_buf_view(uint64_t addr, uint64_t bytes, VkFormat f, uint32_t texel, int storage, int atomic, uint64_t *range, char *why, size_t nwhy);
 int vka_pool_bda(uint64_t addr, VkDeviceAddress *bda);   // the device address of a pool byte (the table the binding side reads)
 void *vka_mem_mapped(size_t n);   // no placed maps: a mapped allocation as a segment where the driver maps it (the selftest on an emulator)
+void vka_mem_window_sub(void);   // the replay thread at a submission's start: segments gone leave the guest window (vka_mem.c), so that their memory is freed
 int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max);   // the placed segments by address (guest range and device address); the count
 uint64_t vka_mem_placed_bytes(uint64_t *peak);     // bytes of placed Vulkan memory now (and the peak)
 

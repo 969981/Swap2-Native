@@ -24,6 +24,19 @@ static void vka_fd_destroy(vka_fns *f, VkDevice dev, vka_fd_memory *m) {
     *m = (vka_fd_memory){.fd = -1};
 }
 
+// Set before the first pool: the memory is made without naming its buffer (no dedicated allocation), so that sparse buffers may take it too (vka_mem.c "Guest window").
+// A driver that exports only dedicated allocations keeps them: vka_fd_shared then answers 0
+static int vka_fd_undedicated;
+static VkExternalMemoryFeatureFlags vka_fd_features(vka_fns *f, VkPhysicalDevice pd, VkBufferCreateFlags flags, VkBufferUsageFlags usage) {
+    if (!f->vkGetPhysicalDeviceExternalBufferProperties) return 0;
+    VkPhysicalDeviceExternalBufferInfo qi = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO, .flags = flags, .usage = usage, .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
+    VkExternalBufferProperties ep = {VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES}; f->vkGetPhysicalDeviceExternalBufferProperties(pd, &qi, &ep);
+    return ep.externalMemoryProperties.externalMemoryFeatures;
+}
+static int vka_fd_shared(vka_fns *f, VkPhysicalDevice pd, VkBufferCreateFlags flags, VkBufferUsageFlags usage) {   // buffers of these flags take exported memory that is not dedicated
+    VkExternalMemoryFeatureFlags x = vka_fd_features(f, pd, flags, usage);
+    return (x & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) && !(x & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT);
+}
 static VkResult vka_fd_create(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, const VkPhysicalDeviceMemoryProperties *mp,
                               VkDeviceSize n, int bda, vka_fd_memory *out) {
     *out = (vka_fd_memory){.fd = -1};
@@ -43,7 +56,7 @@ static VkResult vka_fd_create(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, con
     if (type == UINT32_MAX) { r = VK_ERROR_FEATURE_NOT_PRESENT; goto fail; }
     VkMemoryAllocateFlagsInfo af = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
     VkMemoryDedicatedAllocateInfo ded = {VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .pNext = bda ? &af : NULL, .buffer = out->buf};
-    VkExportMemoryAllocateInfo ex = {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, .pNext = &ded, .handleTypes = qi.handleType};
+    VkExportMemoryAllocateInfo ex = {VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, .pNext = vka_fd_undedicated && !(ep.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) ? ded.pNext : &ded, .handleTypes = qi.handleType};
     VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &ex, .allocationSize = mr.size, .memoryTypeIndex = type};
     if ((r = f->vkAllocateMemory(dev, &ai, NULL, &out->mem)) || (r = f->vkBindBufferMemory(dev, out->buf, out->mem, 0)) ||
         (r = f->vkMapMemory(dev, out->mem, 0, VK_WHOLE_SIZE, 0, &out->mapped))) goto fail;
