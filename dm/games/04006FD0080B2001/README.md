@@ -12,4 +12,5 @@ The full split scanned the original RomFS first, then program 1 and the add-ons.
 
 ## Found on this game
 
+- [Unity 6000.0 FMOD Switch 2 OutputStream spawns two mixer threads](../../../docs/reference/audio.md#unity-60000-fmod-switch-2-outputstream-spawns-two-mixer-threads) (`OutputAudioStream::init` at `main+0x234502c` in 1.0.19, matched offline upstream; the engine-wide rule applies here).
 - [Loose Unity assets skipped before the second pass](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/01177aef25de94c0a6c76e6c1905391097a11fa1/docs/reference/shaders.md#loose-unity-assets-skipped-before-the-second-pass) (resolved).
