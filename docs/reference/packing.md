@@ -157,6 +157,13 @@
 - **Fix:** `dm/tools/nro_collect.py` `compressed_nros` decodes the loose module with the dictionary its frame names (`dm/tools/sarc.py`, from Banana Native 6d6cfc24, MIT), checks its declared size and identifies it by the registered NRR hash. Not yet run on the game here.
 - **Found on:** [Tears of the Kingdom – Nintendo Switch 2 Edition](../../dm/games/0400F2C0115B6001/README.md).
 
+### Unreal pak versions 5 through 8 skipped during shader discovery
+
+- **Symptom:** the shader split skips an Unreal pak (`[RED] /<pak>: the pak cannot be read (pak version 7, only 4 and 11 are read)`) before scanning its cooked packages.
+- **Cause:** the footer reader took only version 4 of the per-file index and version 11. Version 5 makes block ranges entry-relative, 6 adds delete records, 7 a 16-byte key GUID before the index flag (the magic stays as far from the end), and 8 names the compression methods in the footer.
+- **Fix:** `dm/gfx/tools/uepak.py` reads versions 4 to 8 (unencrypted 5 to 7, the index checked against the footer's start, every block range checked), decodes Gzip blocks beside Zlib, and takes a single block as the whole file; `shader_split.py ue_legacy_jobs` applies a patch pak's delete records before it schedules the inline shader scans (Banana Native 02adcb1f, MIT, without its streamed shader-archive reader, which this tree lacks).
+- **Found on:** synthetic stored, Gzip and multi-block Zlib paks (`dm/tools/tests/test_uepak_legacy.py`); no game of this tree is known to need it yet.
+
 ## Package identification
 
 ### An NSP without a ticket or a title ID in its name stops with "no NSP with a readable title ID"

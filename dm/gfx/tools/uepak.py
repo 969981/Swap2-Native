@@ -151,14 +151,16 @@ class R:
         if n < 0: return self.raw(-2 * n).decode('utf-16-le')[:-1]
         return self.raw(n)[:-1].decode('utf-8', 'replace') if n else ''
 
-LEGACY = (4,)   # legacy pak versions read (the per-file index); 11 has the encoded one
+# Legacy pak versions read (the per-file index); 11 has the encoded one. Version 5 makes block ranges entry-relative, 6 adds delete records, 7 the footer's key GUID and
+# 8 (UE 4.22 to 4.25) names the compression methods in the footer, version 11's form, an FPakEntry's method being an index (from 1) into them (Banana Native 02adcb1f, MIT)
+LEGACY = (4, 5, 6, 7, 8)
 LEGACY_METHODS = {1: 'Zlib', 2: 'Gzip', 3: 'LZ5', 4: 'Custom'}   # compression flags of a legacy pak (3: DRAGON QUEST XI S's engine, see the header)
 
 def magic_back(f):
     """(how far from the end the footer's magic is, the pak version): a legacy footer is the last 0x2d bytes (magic 0x2c from the end); version 11's magic is 0xc8 from the end in
     Octopath Traveler 0 (UE5) and 0xcc in Unreal Engine 4.27 (DRAGON QUEST VII Reimagined: five whole 32-byte compression method names after the SHA-1)"""
     size = f.seek(0, 2)
-    for back, foot in ((0x2c, 0x2d), (0xc8, 0xc8 + 21), (0xcc, 0xcc + 21)):
+    for back, foot in ((0x2c, 0x2d), (0xc8, 0xc8 + 17), (0xcc, 0xcc + 17)):
         if size < foot: continue   # shorter than this footer
         f.seek(-back, 2); m, ver = struct.unpack('<II', f.read(8))
         if m == PAK_MAGIC: return back, ver
@@ -170,16 +172,19 @@ def pak_version(f):
 def footer(f):
     """(encrypted index, index offset, index size, compression method names by number from 1, version); ValueError when the index does not lie inside the file"""
     back, ver = magic_back(f)
-    if (ver in LEGACY or ver == 11) and (ver in LEGACY) != (back == 0x2c): raise ValueError(f'a version {ver} pak footer with its magic {back:#x} bytes from the end, where that version has none')
-    if ver in LEGACY:
-        f.seek(-0x2d, 2); ft = f.read(0x2d); ioff, isz = struct.unpack_from('<QQ', ft, 9)
-        enc, methods = ft[0], [LEGACY_METHODS.get(i, f'flags {i}') for i in range(1, 8)]
-    elif ver != 11: raise ValueError(f'pak version {ver}, only {", ".join(map(str, LEGACY))} and 11 are read')
+    if ver not in LEGACY and ver != 11: raise ValueError(f'pak version {ver}, only {", ".join(map(str, LEGACY))} and 11 are read')
+    if (ver < 8) != (back == 0x2c): raise ValueError(f'a version {ver} pak footer with its magic {back:#x} bytes from the end, where that version has none')
+    # The encrypted flag is right before the magic; version 7 and later put a 16-byte key GUID before the flag, the magic staying as far from the end
+    start = f.seek(0, 2) - back - (17 if ver >= 7 else 1)
+    if start < 0: raise ValueError(f'truncated version {ver} pak footer')
+    f.seek(-back - 1, 2)
+    enc, ioff, isz = struct.unpack('<B8xQQ20x', f.read(45))
+    if ioff + isz > start: raise ValueError(f'the index ({isz:#x} bytes at {ioff:#x}) overlaps the pak footer')
+    if 5 <= ver <= 7 and enc: raise ValueError(f'encrypted version {ver} pak index is unsupported')
+    if ver < 8: methods = [LEGACY_METHODS.get(i, f'flags {i}') for i in range(1, 8)]
     else:
-        f.seek(-(back + 21), 2); ft = f.read(back + 21); k = 21
-        ioff, isz = struct.unpack_from('<QQ', ft, k + 8)
-        enc, methods = ft[k - 1], [ft[k + 44 + 32 * i:k + 76 + 32 * i].rstrip(b'\0').decode('latin1') for i in range(5)]
-    if ioff + isz > f.seek(0, 2): raise ValueError(f'the index ({isz:#x} bytes at {ioff:#x}) runs past the end of the pak')
+        names = f.read(back - 44)
+        methods = [names[i:i + 32].rstrip(b'\0').decode('latin1') for i in range(0, len(names), 32)]
     return enc, ioff, isz, methods, ver
 
 def read_range(f, off, n, what, *, length=None):
@@ -236,15 +241,34 @@ class Pak:
         if enc and not key: raise ValueError(f'{path}: the index is encrypted and no key was given')
         r = R(self.read_at(ioff, isz, enc), what=f'{path}: the index')
         self.mount = r.fstr(); self.count = r.take('<i')
+        self.deleted = set()   # (version 6 and later: the names a patch pak deletes from the paks below it)
         if self.version in LEGACY:   # one FPakEntry per file, kept as parsed
             self.files = {}
+            if self.count < 0: raise ValueError(f'{path}: negative pak entry count')
             for _ in range(self.count):
                 name = r.fstr(); off, size, raw, meth = r.take('<qqqi'); r.raw(20)
-                blocks = [r.take('<qq') for _ in range(r.take('<i'))] if meth else []
-                e, bsz = r.take('<BI'); head = 53 + (4 + 16 * len(blocks) if meth else 0)
-                if self.version < 5: blocks = [(s - off, t - s) for s, t in blocks]
-                else: blocks = [(s, t - s) for s, t in blocks]
-                self.files[name] = dict(off=off, raw=raw, size=size, method=LEGACY_METHODS.get(meth, f'flags {meth}') if meth else '', encrypted=e, block_size=bsz, blocks=blocks or [(head, size)])
+                count = r.take('<i') if meth else 0
+                if count < 0: raise ValueError(f'{path}: negative block count for {name}')
+                head = 53 + (4 + 16 * count if meth else 0)
+                base = off if self.version == 4 else 0   # (version 5 on: block ranges relative to the entry)
+                blocks = []
+                for _ in range(count):
+                    start, end = r.take('<qq'); blocks.append((start - base, end - start))
+                flags, bsz = r.take('<BI')
+                if self.version >= 6 and flags & 2: self.deleted.add(name); continue
+                e = flags & 1
+                if 5 <= self.version <= 7:
+                    if e: raise ValueError(f'{path}: encrypted version {self.version} pak entry {name} is unsupported')
+                    if min(off, size, raw) < 0 or off + head + size > ioff: raise ValueError(f'{path}: {name} lies outside the pak payload')
+                    if not meth and size != raw: raise ValueError(f'{path}: inconsistent stored size for {name}')
+                    if meth and not blocks: raise ValueError(f'{path}: compressed entry {name} has no blocks')
+                    previous = head
+                    for start, n in blocks:
+                        if start < previous or n <= 0 or start + n > head + size: raise ValueError(f'{path}: invalid compression block in {name}')
+                        previous = start + n
+                method = ''
+                if meth: method = LEGACY_METHODS.get(meth, f'flags {meth}') if self.version < 8 else self.methods[meth - 1] if 0 < meth <= len(self.methods) else f'method {meth}'
+                self.files[name] = dict(off=off, raw=raw, size=size, method=method, encrypted=e, block_size=bsz, blocks=blocks or [(head, size)])
             return
         r.take('<Q')
         if r.take('<i'): r.take('<QQ'); r.raw(20)   # path hash index (not needed with the full directory index)
@@ -284,21 +308,25 @@ class Pak:
         import zlib
         bad = (zlib.error,)   # a block its decoder refuses
         if e['method'] == 'Zlib': decode = zlib_block
+        elif e['method'] == 'Gzip': decode = lambda b, k: zlib_block(b, k, 16 + zlib.MAX_WBITS)
         elif e['method'] == 'LZ4': import lz4.block; decode = lambda b, k: lz4.block.decompress(b, uncompressed_size=lz4_raw(b, k, path)); bad = (lz4.block.LZ4BlockError,)
         elif not decode: raise ValueError(f'{path} is {e["method"]}-compressed in the pak')
         out, left = [], e['raw']
+        bsz = left if len(e['blocks']) == 1 else e['block_size']   # (one block holds the whole file, whatever block size the entry names: Banana Native 02adcb1f)
+        if len(e['blocks']) > 1 and bsz <= 0: raise ValueError(f'{self.path}: {path} has non-positive block size {bsz:#x}')
         for i, (s, n) in enumerate(e['blocks']):
-            k = min(left, e['block_size'])
+            k = min(left, bsz)
             try: b = decode(self.read_at(e['off'] + s, n, e['encrypted']), k)
             except bad as x: raise ValueError(f'{self.path}: {path} block {i} does not decode ({x})') from None
             if len(b) != k: raise ValueError(f'{self.path}: {path} block {i} decodes to {len(b):#x} bytes, not {k:#x}')
             out.append(b); left -= k
+        if left: raise ValueError(f'{self.path}: {path} decoded {e["raw"] - left:#x} bytes, not {e["raw"]:#x}')
         return b''.join(out)
 
-def zlib_block(b, k):
-    """A Zlib block of k raw bytes: inflated no further than k (a damaged stream could inflate about 1,000 times its size), short when the stream ends early"""
+def zlib_block(b, k, wbits=15):
+    """A Zlib (or, with wbits 16 + 15, Gzip) block of k raw bytes: inflated no further than k (a damaged stream could inflate about 1,000 times its size), short when the stream ends early"""
     import zlib
-    z = zlib.decompressobj(); out = z.decompress(b, max(k, 1))   # (a max_length of 0 means no limit)
+    z = zlib.decompressobj(wbits); out = z.decompress(b, max(k, 1))   # (a max_length of 0 means no limit)
     if not z.eof: raise zlib.error(f'the stream does not end within its {k:#x} raw bytes')
     return out
 
@@ -484,6 +512,9 @@ def inline_shaders(path):
     container) and Octopath Traveler 0's index is encrypted (reading it takes main's key; it holds the archives): neither counts"""
     with open(path, 'rb') as f:
         enc, ioff, isz, _, ver = footer(f)
+        if 5 <= ver <= 7:   # the legacy index holds the names: a pak naming a shader code archive keeps its shaders there
+            index = read_range(f, ioff, isz, path); suffix = '.ushaderbytecode\0'
+            return not (suffix.encode() in index or suffix.encode('utf-16-le') in index)
         if ver in LEGACY: return True
         if enc: return False
         r = R(read_range(f, ioff, isz, path), what=f'{path}: the index'); r.fstr(); r.take('<iQ')
