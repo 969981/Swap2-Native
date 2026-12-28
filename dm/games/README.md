@@ -53,12 +53,15 @@ One row per profile; the notes are each profile's `README.md`.
 | [Ace Attorney Investigations Collection](010005501E68C000/README.md) | `010005501E68C000` | 1.0.0.2 | 17.5.3 | Unity 2022.3.17f1 IL2CPP | NVN |
 | [Advance Wars 1+2: Re-Boot Camp](0100300012F2A000/README.md) | `0100300012F2A000` | 1.0.0 (base) | 10.4.1 | Unity 2020.2.1f3 IL2CPP | NVN |
 | [AI: THE SOMNIUM FILES](010089B00D09C000/README.md) | `010089B00D09C000` | 1.0.1 | 6.4.2 | Unity 2017.4.17f1 IL2CPP | NVN |
+| [Animal Crossing: New Horizons – Nintendo Switch 2 Edition](04006F8002326000/README.md) | `04006F8002326000` | 3.0.3 (Mac bring-up) (Switch 2; from Banana Native, untested here) | 20.5.4 Ounce | Nintendo EPD (sead / agl / gsys) | NVN2 |
+| [Assassin's Creed Shadows](04008150213A2000/README.md) | `04008150213A2000` | 1.0.21 (provisional) (Switch 2; from Banana Native, untested here) | 21.4.3 (Ounce) | Ubisoft Anvil, Havok, Wwise, Oodle, DLSS | NVN2 |
 | [ASTRAL CHAIN](01007300020FA000/README.md) | `01007300020FA000` | 1.0.1 | 6.4.0 | PlatinumGames' engine | NVN |
 | [AI: THE SOMNIUM FILES - nirvanA Initiative](0100713016CCC000/README.md) | `0100713016CCC000` | 1.0.2 | 13.3.5 | Unity 2020.3.30f1 IL2CPP | NVN |
 | [ANIMAL WELL](010020D01AD24000/README.md) | `010020D01AD24000` | 1.0.10 | 20.5.7 | its own (not named) | NVN |
 | [Animal Crossing: New Horizons](01006F8002326000/README.md) | `01006F8002326000` | 3.0.3 | 20.5.4 | Nintendo EPD (sead / agl / gsys) | NVN |
 | [Atelier Ryza: Ever Darkness & the Secret Hideout DX](0100199023B2E000/README.md) | `0100199023B2E000` | 1.2.0 | 18.3.2 | Gust's engine on Koei Tecmo's KTGL | NVN |
 | [Baba Is You](01002CD00A51C000/README.md) | `01002CD00A51C000` | 1.0.12 | 19.3.3 | Multimedia Fusion 2 game on MP2 Games' runtime (Lua) | NVN |
+| [Back to the Dawn](040055202608A000/README.md) | `040055202608A000` | V2.0.0.33-RC (provisional) (Switch 2; from Banana Native, untested here) | 20.5.21 (Ounce) | Unity 6000.0.61f1 IL2CPP, FMOD | NVN2 |
 | [BALL x PIT](010086A022444000/README.md) | `010086A022444000` | 1.293 | 20.5.19 | Unity 6000.0.62f1 IL2CPP | NVN |
 | [Balatro](0100CD801CE5E000/README.md) | `0100CD801CE5E000` | 1.1.3 | 18.3.2 | LÖVE 11.4 (love-nx, LuaJIT, SDL) | OpenGL |
 | [Bastion](010038600B27E000/README.md) | `010038600B27E000` | 1.0.0 (base) | 5.4.0 | Supergiant Games' engine on MonoGame 3.0 | NVN |
@@ -70,14 +73,21 @@ One row per profile; the notes are each profile's `README.md`.
 | [Blasphemous](0100698009C6E000/README.md) | `0100698009C6E000` | 1.0.8 | 8.3.1 | Unity 2017.4.28f1 IL2CPP, FMOD | NVN |
 | [Blasphemous 2](010040801A4C8000/README.md) | `010040801A4C8000` | 1.0.8 | 15.3.2 | Unity 2021.3.20f1 IL2CPP, FMOD | NVN |
 | [Brain Memory Training Academy](0100F5D01DA3A000/README.md) | `0100F5D01DA3A000` | 1.0.0 (base) | 16.2.4 | Unity 2022.3.5f1 IL2CPP | NVN |
+| [Bravely Default Flying Fairy HD Remaster](0400DC401FCE6000/README.md) | `0400DC401FCE6000` | v131072 (Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 19.3.7 (Ounce) | Unity 6000.0.28f1 IL2CPP, CRIWARE | NVN2 | — |
+| [BRIGANDINE ABYSS](040010002804A000/README.md) | `040010002804A000` | 1.0.2 (Switch 2, Mac opening battle verified) (Switch 2; from upstream nxnative, untested here) | 20.5.28 (Ounce) | Unreal Engine 5.7.1, Bink 2, Oodle, NintendoSDK_movie | NVN2 | [60 fps target](040010002804A000/README.md#frame-rate) |
 | [Captain Toad: Treasure Tracker](01009BF0072D4000/README.md) | `01009BF0072D4000` | 1.4.2 | 8.2.0 | Nintendo EPD Tokyo (`al` over sead / agl) | NVN |
 | [Castlevania: Belmont's Curse](0100BA4026E94000/README.md) | `0100BA4026E94000` | 1.1.0 | 19.3.16 | Unity 2022.3.62f2 IL2CPP, FMOD | NVN |
 | [Catherine: Full Body](0100BF00112C0000/README.md) | `0100BF00112C0000` | 1.0.1a | 8.2.1 | Atlus GFD (CRI middleware) | NVN |
 | [Celeste](01002B30028F6000/README.md) | `01002B30028F6000` | 1.4.1.1 | 15.3.2 | MonoGame (C# → C++ by BRUTE) | NVN |
+| [Cronos: The New Dawn](040023502410A000/README.md) | `040023502410A000` | v655360 (provisional) (Switch 2; from Banana Native, untested here) | 20.5.7 (Ounce) | Unreal Engine 5, Wwise, Bink 2, Oodle, DLSS | NVN2 |
 | [Cult of the Lamb](01002E7016C46000/README.md) | `01002E7016C46000` | 1.5.28 | 19.3.14 | Unity 2022.3.62f3 IL2CPP, FMOD | NVN |
 | [Cuphead](0100A5C00D162000/README.md) | `0100A5C00D162000` | 1.3.7 | 5.5.0 | Unity 2017.4.9f1 IL2CPP | NVN |
+| [Cyberpunk 2077](0400DDB020648000/README.md) | `0400DDB020648000` | v262144 (Switch 2) (Switch 2; from upstream nxnative, untested here) | 20.5.3 (Ounce) | REDengine 4, Wwise | NVN2 | — |
 | [DARK SOULS: REMASTERED](01004AB00A260000/README.md) | `01004AB00A260000` | 1.0.3 | 4.5.0 | FromSoftware's engine | NVN |
+| [DAVE THE DIVER – Nintendo Switch 2 Edition](040097F018538001/README.md) | `040097F018538001` | 1.0.5.1111 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 20.5.14 (Ounce) | Unity 6000.0.52f1 IL2CPP, FMOD | NVN2 | — |
 | [Dead Cells](0100646009FBE000/README.md) | `0100646009FBE000` | 1.25.0 | 13.3.5 | Heaps / HashLink (HL/C) | NVN |
+| [DELTARUNE](0400303021AAC000/README.md) | `0400303021AAC000` | v655360 (Switch 2, Mac Chapter 1 opening tested) (Switch 2; from upstream nxnative, untested here) | 19.3.7 (Ounce) | GameMaker Studio 2 | OpenGL | — |
+| [Devil May Cry 5](0400CA902660C000/README.md) | `0400CA902660C000` | 1.1.0 (Switch 2, Mac opening tested) (Switch 2; from upstream nxnative, untested here) | 21.4.3 (Ounce) | RE Engine, Havok, Wwise | NVN2 | — |
 | [Digimon Story Cyber Sleuth: Complete Edition](010014E00DB56000/README.md) | `010014E00DB56000` | 1.0.3 | 6.4.0 | Media.Vision MVGL | OpenGL |
 | [Donkey Kong Bananza](040074A01BF12000/README.md) | `040074A01BF12000` | v458752 (Switch 2) | 20.5.19 (Ounce) | Nintendo EPD (sead / agl / gsys) | NVN2 |
 | [Donkey Kong Country Returns HD](01009D901BC56000/README.md) | `01009D901BC56000` | 1.1.0 | 18.3.5 | Unity 6000.0.28f1 IL2CPP | NVN |
@@ -86,12 +96,21 @@ One row per profile; the notes are each profile's `README.md`.
 | [DRAGON QUEST III HD-2D Remake](01003E601E324000/README.md) | `01003E601E324000` | 1.1.2 | 16.2.6 | Unreal Engine 4.27 | NVN |
 | [DRAGON QUEST VII Reimagined](0100A9D01C446000/README.md) | `0100A9D01C446000` | 1.2.0 | 19.3.1 | Unreal Engine 4.27 | NVN |
 | [DRAGON QUEST XI S: Echoes of an Elusive Age – Definitive Edition](01006C300E9F0000/README.md) | `01006C300E9F0000` | 1.0.4 | 7.3.2 | Unreal Engine 4.18 | NVN |
+| [Dragon’s Dogma 2: Dark Arisen](0400BB80271AE000/README.md) | `0400BB80271AE000` | 1.4.20 (Switch 2, Mac Gaol gameplay verified) (Switch 2; from upstream nxnative, untested here) | 22.2.0 (Ounce) | Capcom's RE Engine, Havok, Wwise | NVN2 | — |
+| [DYNASTY WARRIORS: ORIGINS](0400617024E42000/README.md) | `0400617024E42000` | 1.0.6 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 20.5.14 (Ounce) | Koei Tecmo's Katana Engine / KTGL, DLSS, NintendoSDK_movie | NVN2 | 60 fps target, 120 fps option |
+| [EA SPORTS FC 26](0400C460219B2000/README.md) | `0400C460219B2000` | 1.8b.4f9d (Switch 2, Mac match tested) (Switch 2; from upstream nxnative, untested here) | 20.5.8 (Ounce) | Frostbite 2024.1.2 (its NVN2 renderer in an NRO) | NVN2 | [60 fps target](0400C460219B2000/README.md#frame-rate) |
 | [EA SPORTS FC 27](0100C49025D3E000/README.md) | `0100C49025D3E000` | 1.8d.310c | 22.2.0 | Frostbite 2025.1.2 (its NVN renderer in an NRO) | NVN |
+| [EA SPORTS FC 27](0400CE0025D42000/README.md) | `0400CE0025D42000` | 1.8f.d0b6 (Switch 2, Mac match tested) (Switch 2; from upstream nxnative, untested here) | 22.2.0 (Ounce) | Frostbite 2025.1.2 (its NVN2 renderer in an NRO) | NVN2 | [60 fps target](0400CE0025D42000/README.md#frame-rate) |
+| [eFootball Kick-Off!](0400984020BE8000/README.md) | `0400984020BE8000` | v0 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 20.5.24 (Ounce) | Unreal Engine 5.4.2, CRIWARE | NVN2 | — |
+| [ELDEN RING Tarnished Edition](0400F5802371E000/README.md) | `0400F5802371E000` | v0 (1.0.1, Switch 2) (Switch 2; from Banana Native, untested here) | 19.3.9 (Ounce) | FromSoftware's engine, Havok, Wwise, Bink 2 | NVN2 |
+| [Fallout 4 Anniversary Edition](0400B7A02454A000/README.md) | `0400B7A02454A000` | 1.11.290.0 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 20.5.17 (Ounce) | Bethesda's Creation Engine, Havok, Bink 2 | NVN2 | — |
 | [Fast Fusion](040041E0212AE000/README.md) | `040041E0212AE000` | v262144 (Switch 2; from Banana Native, untested here) | 20.5.13 (Ounce) | Shin'en's engine | NVN2 |
+| [FATAL FRAME II: Crimson Butterfly REMAKE](04005550254B8000/README.md) | `04005550254B8000` | 1.04.00 (provisional) (Switch 2; from Banana Native, untested here) | 20.5.14 (Ounce) | Koei Tecmo's Katana Engine / KTGL, DLSS, NintendoSDK_movie | NVN2 |
 | [FINAL FANTASY CRYSTAL CHRONICLES Remastered Edition](0100CE4010AAC000/README.md) | `0100CE4010AAC000` | 1.0.3 | 8.2.1 | Unity 2018.4.2f1 IL2CPP, FMOD | NVN |
 | [FINAL FANTASY RESONANCE](0100606026F12000/README.md) | `0100606026F12000` | 1.0.1 | 20.5.17 | Unreal Engine 5.6.1 | NVN |
 | [FINAL FANTASY RESONANCE, Asian release](0100B8A026F14000/README.md) | `0100B8A026F14000` | 1.0.1 | 20.5.17 | Unreal Engine 5.6.1 | NVN |
 | [FINAL FANTASY TACTICS - The Ivalice Chronicles](010038B015560000/README.md) | `010038B015560000` | 1.4.0 | 19.3.9 | Square Enix's engine | NVN |
+| [FINAL FANTASY VII REMAKE INTERGRADE](040093D0233B0000/README.md) | `040093D0233B0000` | 1.0.1 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 20.5.15 (Ounce) | Unreal Engine 4.18.3, Bink 2 | NVN2 | [60 fps target](040093D0233B0000/README.md#frame-rate) |
 | [FINAL FANTASY X/X-2 HD Remaster](0100BC300CB48000/README.md) | `0100BC300CB48000` | 1.0.0 (base) | 5.4.0 | PhyreEngine (Virtuos) | NVN |
 | [Fire Emblem Engage](0100A6301214E000/README.md) | `0100A6301214E000` | 2.0.0 | 12.3.7 | Unity 2020.3.18f1 IL2CPP, Wwise | NVN |
 | [Fire Emblem Fortune's Weave](04007EF01F8AE000/README.md) | `04007EF01F8AE000` | v131072 (Switch 2; in bring-up) | 22.2.0 (Ounce) | Intelligent Systems' engine, NintendoWare | NVN2 |
@@ -99,16 +118,27 @@ One row per profile; the notes are each profile's `README.md`.
 | [Ghost Trick: Phantom Detective](010029B018432000/README.md) | `010029B018432000` | 1.0.0 (base) | 13.3.0 | Capcom's RE Engine, Wwise | NVN |
 | [Hades](0100535012974000/README.md) | `0100535012974000` | 1.0.38233 | 9.3.0 | Supergiant Games' engine (The Forge) | Vulkan |
 | [Hades II](0100A00019DE0000/README.md) | `0100A00019DE0000` | base game | 19.3.9 | Supergiant Games' engine | NVN |
+| [Hades II – Nintendo Switch 2 Edition](0400A00019DE0000/README.md) | `0400A00019DE0000` | 1.0.132876 (provisional) (Switch 2; from Banana Native, untested here) | 20.5.15 (Ounce) | Supergiant Games' engine, FMOD | NVN2 |
+| [Harvest Moon: Echoes of Teradea – Nintendo Switch 2 Edition](0400839022642001/README.md) | `0400839022642001` | 1.1.0 (Switch 2) (Switch 2; from upstream nxnative, untested here) | 20.5.24 (Ounce) | Unity 6000.3.7f1 IL2CPP, FMOD | NVN2 | — |
+| [High On Life 2](0400410024C4E000/README.md) | `0400410024C4E000` | 1.0.9 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 20.5.17 (Ounce) | Unreal Engine 5, Wwise, Bink 2, Oodle, DLSS | NVN2 | [60 fps target](0400410024C4E000/README.md#frame-rate) |
+| [HITMAN World of Assassination – Signature Edition](04006CC0223D2000/README.md) | `04006CC0223D2000` | 1.0.12 (Switch 2, Mac offline prologue verified) (Switch 2; from upstream nxnative, untested here) | 20.5.1 (Ounce) | IO Interactive's Glacier, Wwise | NVN2 | [60 fps target](04006CC0223D2000/README.md#frame-rate) |
+| [Hogwarts Legacy (Nintendo Switch 2)](04009570209F8000/README.md) | `04009570209F8000` | v0 (Switch 2, Mac opening verified) (Switch 2; from Banana Native, untested here) | 20.5.7 (Ounce) | Unreal Engine 4.27.2, Wwise, Bink 2 | NVN2 |
 | [Hollow Knight](0100633007D48000/README.md) | `0100633007D48000` | 1.5.12620 | 20.5.21 | Unity 6000.0.61f1 IL2CPP, FMOD | NVN |
 | [Hollow Knight: Silksong](010013C00E930000/README.md) | `010013C00E930000` | 1.0.30000 | 20.5.8 | Unity 6000.0.50f1 IL2CPP | NVN |
+| [Hollow Knight: Silksong – Nintendo Switch 2 Edition](040013C00E930000/README.md) | `040013C00E930000` | 1.0.30000 (Mac opening tested) (Switch 2; from Banana Native, untested here) | 20.5.14 (Ounce) | Unity 6000.0.50f1 IL2CPP, FMOD | NVN2 |
+| [HOT WHEELS INFINITE RUSH](0400DBB02626E000/README.md) | `0400DBB02626E000` | 1.0.9 (Switch 2, Mac opening driving verified) (Switch 2; from upstream nxnative, untested here) | 20.5.15 (Ounce) | Unreal Engine 5.7.4, Wwise, Oodle, NintendoSDK_movie, EOS | NVN2 | [60 fps target](0400DBB02626E000/README.md#frame-rate) |
 | [Hyrule Warriors: Age of Calamity](01002B00111A2000/README.md) | `01002B00111A2000` | 1.3.0 | 9.6.0 | Koei Tecmo's KTGL | NVN |
 | [Hyrule Warriors: Age of Imprisonment](04003F40232DE000/README.md) | `04003F40232DE000` | v196608 (Switch 2; in bring-up) | 20.5.15 (Ounce) | Koei Tecmo's KTGL | NVN2 |
 | [Hyrule Warriors: Definitive Edition](0100AE00096EA000/README.md) | `0100AE00096EA000` | 1.0.1 | 3.5.1 | Koei Tecmo's KTGL | NVN |
+| [Indiana Jones and the Great Circle](0400C11023B5A000/README.md) | `0400C11023B5A000` | 1.0.3 (Switch 2, Mac Peru opening verified) (Switch 2; from upstream nxnative, untested here) | 21.4.2 (Ounce) | MachineGames Motor (id Tech 7+), Havok, Wwise, DLSS | NVN2 | — |
 | [Kirby Air Riders](040077201BE50000/README.md) | `040077201BE50000` | v458752 (Switch 2; from Banana Native, untested here) | 20.5.26 (Ounce) | Its own engine (`phx`, `Aurora`) | NVN2 |
 | [Kirby and the Forgotten Land](01004D300C5AE000/README.md) | `01004D300C5AE000` | 1.1.0 | 11.4.0 | HAL Laboratory's engine (NintendoWare) | NVN |
 | [Kirby and the Forgotten Land - Nintendo Switch 2 Edition](04004D300C5AE001/README.md) | `04004D300C5AE001` | 1.1.0 (program 1, Switch 2 Edition; from Banana Native, untested here) | 19.3.7 (Ounce) | HAL Laboratory's engine (NintendoWare) | NVN2 |
+| [Kunitsu-Gami: Path of the Goddess](04000470212CE000/README.md) | `04000470212CE000` | 4.1.0 (Switch 2, Mac title + Mt. Kafuku Summit verified) (Switch 2; from upstream nxnative, untested here) | 20.5.1 (Ounce) | RE Engine, Wwise | NVN2 | — |
+| [Lies of P: Complete Edition](0400F0E024D46000/README.md) | `0400F0E024D46000` | 1.13.0 (provisional) (Switch 2; from Banana Native, untested here) | 20.5.21 (Ounce) | Unreal Engine 4.27, Bink 2, NintendoSDK_movie | NVN2 |
 | [Luigi's Mansion 3](0100DCA0064A6000/README.md) | `0100DCA0064A6000` | 1.4.0 | 7.3.2 | Next Level Games' engine | NVN |
 | [Mario Kart 8 Deluxe](0100152000022000/README.md) | `0100152000022000` | 4.0.0, 4.0.1 | 4.4.0 | Nintendo (sead / agl / gsys, NintendoWare, Pia) | NVN |
+| [Mario Kart 8 Deluxe (Switch 2)](0400152000022000/README.md) | `0400152000022000` | 4.0.1 (Mac bring-up) (Switch 2; from Banana Native, untested here) | 21.4.7 Ounce | Nintendo (sead / agl / gsys, NintendoWare, Pia) | NVN2 |
 | [Mario Kart World](0400C3F00006E000/README.md) | `0400C3F00006E000` | 1.8.0 (Switch 2; in bring-up) | 21.4.0 (Ounce) | Nintendo EPD (sead / agl / gsys) | NVN2 |
 | [Mario + Rabbids Kingdom Battle](010067300059A000/README.md) | `010067300059A000` | 1.9.589692 | 4.4.0 | Ubisoft Snowdrop | NVN |
 | [Mario + Rabbids Sparks of Hope](0100317013770000/README.md) | `0100317013770000` | 1.6.2225577 | 13.3.5 | Ubisoft Snowdrop | NVN |
@@ -116,9 +146,15 @@ One row per profile; the notes are each profile's `README.md`.
 | [Mario Tennis Fever](0400D4201C6EA000/README.md) | `0400D4201C6EA000` | v327680 (Switch 2; in bring-up) | 20.5.17 (Ounce) | Camelot's engine, NintendoWare | NVN2 |
 | [Mario vs. Donkey Kong](0100B99019412000/README.md) | `0100B99019412000` | 1.0.1 (cartridge base) | 15.3.0 | Nintendo (sead / agl / gsys) | NVN |
 | [Metroid Dread](010093801237C000/README.md) | `010093801237C000` | 2.1.0 | 11.4.3 | MercurySteam's engine | NVN |
+| [Metroid Prime 4: Beyond – Nintendo Switch 2 Edition](040019A01E2F2001/README.md) | `040019A01E2F2001` | 1.1.0 (Switch 2, Mac Tanamaar tested) (Switch 2; from upstream nxnative, untested here) | 19.3.15 (Ounce) | Retro Studios' engine | NVN2 | — |
 | [Metroid Prime Remastered](010012101468C000/README.md) | `010012101468C000` | 1.0.0 (base) | 12.3.1 | Retro Studios' engine | NVN |
+| [Mewgenics](04009B802881A000/README.md) | `04009B802881A000` | 1.1.21220 (base, Switch 2) (Switch 2; from Banana Native, untested here) | 21.4.4 (Ounce) | Glaiel's engine (SWF runtime), SDL3 GPU | Vulkan |
+| [Mina the Hollower – Nintendo Switch 2 Edition](0400DCD01F306000/README.md) | `0400DCD01F306000` | 1.0.5 (Switch 2, Mac ship deck tested) (Switch 2; from upstream nxnative, untested here) | 21.4.3 (Ounce) | Yacht Club Games' engine | NVN2 | — |
+| [Minecraft: Nintendo Switch 2 Edition](04008A90274EC000/README.md) | `04008A90274EC000` | 26.60 (provisional) (Switch 2; from Banana Native, untested here) | 20.5.14 (Ounce) | RenderDragon, FMOD | Vulkan |
 | [Monster Hunter Rise](0100B04011742000/README.md) | `0100B04011742000` | 16.0.2 | 11.4.3 | Capcom's RE Engine | NVN |
+| [MONSTER HUNTER STORIES 3: TWISTED REFLECTION](0400D1E0237CC000/README.md) | `0400D1E0237CC000` | 1.1.10 (provisional) (Switch 2; from Banana Native, untested here) | 20.5.15 (Ounce) | Capcom's RE Engine, Havok, Wwise | NVN2 |
 | [Monster Train 2](010051701FB46000/README.md) | `010051701FB46000` | 1.1.1 | 18.3.5 | Unity 2022.3.54f1 IL2CPP | NVN |
+| [MOUSE: P.I. For Hire](040094B02455C000/README.md) | `040094B02455C000` | 1.2.2 (provisional) (Switch 2; from Banana Native, untested here) | 21.4.7 (Ounce) | Unity 6000.3.13f1 IL2CPP, Wwise | NVN2 |
 | [Need for Speed: Hot Pursuit Remastered](010029B0118E8000/README.md) | `010029B0118E8000` | 1.0.3 | 10.4.1 | Criterion's engine (Stellar Entertainment port) | NVN |
 | [NieR:Automata The End of YoRHa Edition](010056B015FE8000/README.md) | `010056B015FE8000` | 1.0.3 | 12.3.9 | PlatinumGames' engine | NVN |
 | [NieR:Automata The End of YoRHa Edition, Asian release](0100B8E016F76000/README.md) | `0100B8E016F76000` | 1.0.3 | 12.3.9 | PlatinumGames' engine | NVN |
@@ -128,17 +164,22 @@ One row per profile; the notes are each profile's `README.md`.
 | [Octopath Traveler 0](01005270232F2000/README.md) | `01005270232F2000` | 1.0.5 | 19.3.13 | Unreal Engine 5 | NVN |
 | [OCTOPATH TRAVELER II](0100A3501946E000/README.md) | `0100A3501946E000` | 1.1.1 | 12.3.2 | Unreal Engine 4.27 | NVN |
 | [Orbitals](040032B023CA4000/README.md) | `040032B023CA4000` | 1.1.2.0 (Switch 2; from Banana Native, untested here) | 21.4.2 (Ounce) | Unreal Engine 5.6.1, Wwise, Bink 2 | NVN2 |
+| [Overcooked! 2 - Nintendo Switch 2 Edition](04006FD0080B2001/README.md) | `04006FD0080B2001` | 1.0.19 (Switch 2) (Switch 2; from Banana Native, untested here) | 20.5.14 (Ounce) | Unity IL2CPP, FMOD | NVN2 |
 | [Paper Mario: The Origami King](0100A3900C3E2000/README.md) | `0100A3900C3E2000` | 1.0.1 | 8.3.1 | Intelligent Systems' engine on NintendoWare | NVN |
 | [Paper Mario: The Thousand-Year Door](0100ECD018EBE000/README.md) | `0100ECD018EBE000` | 1.0.1 | 15.3.2 | Intelligent Systems' engine on NintendoWare | NVN |
 | [Patrick's Parabox](0100E44016C22000/README.md) | `0100E44016C22000` | 1.0.1 | 13.3.7 | Unity 2020.3.30f1 IL2CPP | NVN |
+| [Persona 3 Reload (Nintendo Switch 2)](040091C0232EE000/README.md) | `040091C0232EE000` | v262144 (Switch 2; from Banana Native, untested here) | 19.3.5 (Ounce) | Unreal Engine 4.27.2, CRIWARE | NVN2 |
 | [Persona 4 Golden](010062B01525C000/README.md) | `010062B01525C000` | 1.0.2 | 14.3.0 | Atlus in-house (CRI middleware) | NVN |
 | [Persona 5 Royal](01005CA01580E000/README.md) | `01005CA01580E000` | 1.0.2 | 13.3.2 | Atlus GFD / Needle (CRI middleware) | NVN |
 | [Pikmin 4](0100B7C00933A000/README.md) | `0100B7C00933A000` | 1.1.1 | 10.4.8 | Unreal Engine 4.26.2 | NVN |
+| [Pikmin 4 – Nintendo Switch 2 Edition](0400B7C00933A000/README.md) | `0400B7C00933A000` | 2.0.0 (Switch 2) (Switch 2; from upstream nxnative, untested here) | 21.4.1 (Ounce) | Unreal Engine 4.26 | NVN2 | 60 fps target, [120 fps option](0400B7C00933A000/README.md#frame-rate) |
 | [Pokémon Brilliant Diamond](0100000011D90000/README.md) | `0100000011D90000` | 1.3.0 | 11.4.3 | Unity 2019.4.27f1 IL2CPP | NVN |
 | [Pokémon Legends: Arceus](01001F5010DFA000/README.md) | `01001F5010DFA000` | 1.1.1 | 11.4.0 | Game Freak's engine (between Sword's and Trinity) | NVN |
 | [Pokémon Legends: Z-A](0100F43008C44000/README.md) | `0100F43008C44000` | 2.0.2 | 19.3.11 | Game Freak's Trinity engine | NVN |
+| [Pokémon Legends: Z-A – Nintendo Switch 2 Edition](0400F43008C44001/README.md) | `0400F43008C44001` | 2.0.2 (Switch 2) (Switch 2; from upstream nxnative, untested here) | 19.3.11 (Ounce) | Game Freak's Trinity engine | NVN2 | — |
 | [Pokémon Pokopia](0400A3A01EE4C000/README.md) | `0400A3A01EE4C000` | v655360, v720896 (Switch 2) | 20.5.25 (Ounce) | Koei Tecmo's KTGL | NVN2 |
 | [Pokémon Scarlet](0100A3D008C5C000/README.md) | `0100A3D008C5C000` | 1.0.0 | 13.3.5 | Game Freak's Trinity engine | NVN |
+| [Pokémon Scarlet – Nintendo Switch 2 Edition](0400A3D008C5C000/README.md) | `0400A3D008C5C000` | 4.0.0 (Switch 2) (Switch 2; from upstream nxnative, untested here) | 19.3.9 (Ounce) | Game Freak's Trinity engine | NVN2 | — |
 | [Pokémon Shield](01008DB008C2C000/README.md) | `01008DB008C2C000` | 1.3.2 | 7.3.2 | Game Freak's engine (before Trinity) | NVN |
 | [Pokémon Sword](0100ABF008968000/README.md) | `0100ABF008968000` | 1.3.2 | 7.3.2 | Game Freak's engine (before Trinity) | NVN |
 | [Pokémon Violet](01008F6008C5E000/README.md) | `01008F6008C5E000` | 1.0.0 | 13.3.5 | Game Freak's Trinity engine | NVN |
@@ -146,22 +187,32 @@ One row per profile; the notes are each profile's `README.md`.
 | [Portal 2](0100ABD01785C000/README.md) | `0100ABD01785C000` | 1.0.3 | 13.3.0 | Valve's Source engine (21 NROs) | NVN |
 | [PRAGMATA](0400C76024710000/README.md) | `0400C76024710000` | v196608 (Switch 2; from Banana Native, untested here) | 20.5.15 (Ounce) | RE Engine, Havok, Wwise | NVN2 |
 | [Raging Loop](010020400E1C2000/README.md) | `010020400E1C2000` | 1.0.0 (base) | 7.3.2 | Unity 2018.3.10f1 IL2CPP | NVN |
+| [RAIDOU Remastered: The Mystery of the Soulless Army](04003FB022F4E000/README.md) | `04003FB022F4E000` | 1.11 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 19.3.7 (Ounce) | Unity 6000.0.28f1 IL2CPP, CRIWARE, FMOD | NVN2 | — |
+| [Red Dead Redemption: Nintendo Switch 2 Edition](040000B0196AA000/README.md) | `040000B0196AA000` | v458752 (Mac; Android on Turnip: Qualcomm 819.2 flickers to black) (Switch 2; from Banana Native, untested here) | 20.5.17 (Ounce) | Rockstar's RAGE | NVN2 |
 | [Resident Evil 4](0400569027BF4000/README.md) | `0400569027BF4000` | v131072 (Switch 2; from Banana Native, untested here) | 21.4.3 (Ounce) | RE Engine, Havok, Wwise | NVN2 |
+| [Resident Evil 7 Biohazard Gold Edition](0400101024F7A000/README.md) | `0400101024F7A000` | v0 (NUP, Mac opening tested) (Switch 2; from upstream nxnative, untested here) | 20.5.15 (Ounce) | RE Engine, Havok, Wwise | NVN2 | — |
+| [Resident Evil Village Gold Edition](0400B78024F7E000/README.md) | `0400B78024F7E000` | 1.1.0 (provisional) (Switch 2; from Banana Native, untested here) | 20.5.15 (Ounce) | RE Engine, Havok, Wwise | NVN2 |
 | [Return of the Obra Dinn](010032E00E6E2000/README.md) | `010032E00E6E2000` | 1.0.1 | 8.2.0 | Unity 2017.4.28f1 IL2CPP | NVN |
 | [Rhythm Heaven Groove](0100D9F01D474000/README.md) | `0100D9F01D474000` | 1.0.0 (base) | 21.4.0 | Nintendo's own 2D engine | NVN |
 | [ROMANCE OF THE THREE KINGDOMS 8 REMAKE](0100C2A01A730000/README.md) | `0100C2A01A730000` | 1.1.3 | 17.5.3 | Koei Tecmo's KTGL | NVN |
 | [Sea of Stars](01008C0016544000/README.md) | `01008C0016544000` | 2.0.59001 | 16.2.0 | Unity 2021.3.25f1 IL2CPP | NVN |
 | [SHIN MEGAMI TENSEI V: Vengeance](010069C01AB82000/README.md) | `010069C01AB82000` | 1.0.3 | 15.3.2 | Unreal Engine 4.27 | NVN |
 | [Silver Pines](0100D5B026844000/README.md) | `0100D5B026844000` | 1.0.0 (base) | 21.4.7 | Unity 6000.3.15f1 IL2CPP | NVN |
+| [SnowRunner](0400B3E026C64000/README.md) | `0400B3E026C64000` | 1.45.1 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 20.5.15 (Ounce) | Saber Interactive's engine, Havok | NVN2 | [60 fps target](0400B3E026C64000/README.md#frame-rate) |
 | [Sonic Frontiers Definitive Edition](0400921025B32000/README.md) | `0400921025B32000` | v65536 (Switch 2; from Banana Native, untested here) | 21.4.1 (Ounce) | Hedgehog Engine 2, CRIWARE | NVN2 |
+| [Sonic Racing: CrossWorlds Nintendo Switch 2 Edition](04006E001823C001/README.md) | `04006E001823C001` | 2.01 (Switch 2, Mac opening and E-Stadium verified) (Switch 2; from upstream nxnative, untested here) | 19.3.14 (Ounce) | Unreal Engine 5, CRIWARE | NVN2 | — |
 | [Splatoon Raiders](0400380020056000/README.md) | `0400380020056000` | v65536 (Switch 2; in bring-up) | 21.4.4 (Ounce) | Nintendo EPD (sead / agl / gsys) | NVN2 |
 | [Star Fox](0400E88025B1A000/README.md) | `0400E88025B1A000` | v131072 (Switch 2; in bring-up) | 21.4.4 (Ounce) | custom (eclipse) | NVN2 |
+| [Star Wars Outlaws](0400FED0215A4000/README.md) | `0400FED0215A4000` | 1.0.6 (provisional) (Switch 2; from Banana Native, untested here) | 20.5.15 (Ounce) | Ubisoft Massive Snowdrop, Havok, Wwise, Oodle | NVN2 |
+| [Starsand Island](0400C3F0272EE000/README.md) | `0400C3F0272EE000` | 1.0.0.15234.219951 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 20.5.15 (Ounce) | Unity 6000.0.46f1 IL2CPP, Wwise, DLSS | NVN2 | [60 fps target](0400C3F0272EE000/README.md#frame-rate) |
 | [STEINS;GATE RE:BOOT](01008BC024FDE000/README.md) | `01008BC024FDE000` | 1.0.3 | 20.5.17 | M2's ADV engine | NVN |
 | [Stardew Valley](0100E65002BB8000/README.md) | `0100E65002BB8000` | 1.6.15.13 | 20.5.27 | MonoGame (C# → C++ by BRUTE) | NVN |
 | [SteamWorld Dig](01009320084A4000/README.md) | `01009320084A4000` | 1.12.0 | 3.4.0 | Image & Form's own engine (SteamWorld) | NVN |
 | [SteamWorld Dig 2](0100CA9002322000/README.md) | `0100CA9002322000` | 4.1.1 | 3.4.0 | Image & Form's own engine (SteamWorld) | NVN |
 | [SteamWorld Heist II](010089C01E9CA000/README.md) | `010089C01E9CA000` | 1.5.1 | 17.5.6 | Thunderful's own engine (SteamWorld) | NVN |
 | [SteamWorld Heist: Ultimate Edition](010016100A186000/README.md) | `010016100A186000` | 2.2.1 | 4.5.0 | Image & Form's own engine (SteamWorld) | NVN |
+| [Stellar Blade Complete Edition](0400341027E14000/README.md) | `0400341027E14000` | 1.0.0 (Switch 2, Mac development opening) (Switch 2; from Banana Native, untested here) | 21.4.0 (Ounce) | Unreal Engine 4.26.2, Bink 2 | NVN2 |
+| [STREET FIGHTER 6](040078001CCF6000/README.md) | `040078001CCF6000` | 1.0.17 (Switch 2, Mac Fighting Ground / Character Select verified) (Switch 2; from upstream nxnative, untested here) | 20.5.15 (Ounce) | Capcom's RE Engine, Havok, Wwise | NVN2 | — |
 | [Streets of Rage 4](0100EC9010258000/README.md) | `0100EC9010258000` | 1.0.9 | 9.3.1 | MonoGame (C# → C++ by BRUTE) | NVN |
 | [Subnautica](0100429011144000/README.md) | `0100429011144000` | 1.23.83358 | 13.3.5 | Unity 2019.4.36f1 IL2CPP, FMOD | NVN |
 | [Subnautica: Below Zero](010014C011146000/README.md) | `010014C011146000` | 1.23.55063 | 13.3.5 | Unity 2019.4.36f1 IL2CPP, FMOD | NVN |
@@ -170,27 +221,44 @@ One row per profile; the notes are each profile's `README.md`.
 | [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](040015100B514001/README.md) | `040015100B514001` | 1.2.1 (program 1, Switch 2 Edition; from Banana Native, untested here) | 21.4.1 (Ounce) | Nintendo EPD (sead / agl) | NVN2 |
 | [Super Mario Galaxy](010099C022B96000/README.md) | `010099C022B96000` | 1.3.1 | 18.3.5 | NERD's Hagi Wii layer (recompiled PowerPC) | Vulkan |
 | [Super Mario Galaxy 2](0100FD8022DAA000/README.md) | `0100FD8022DAA000` | 1.4.0 | 18.3.5 | NERD's Hagi Wii layer (recompiled PowerPC) | Vulkan |
+| [Super Mario Galaxy 2 – Nintendo Switch 2 Edition](0400FD8022DAA000/README.md) | `0400FD8022DAA000` | 1.4.0 (provisional) (Switch 2; from Banana Native, untested here) | 20.5.16 (Ounce) | NERD's Hagi Wii layer (recompiled PowerPC) | Vulkan |
 | [Super Mario Odyssey](0100000000010000/README.md) | `0100000000010000` | 1.4.1 | 7.3.2 | Nintendo EPD (sead / agl, NintendoWare) | NVN |
+| [Super Mario Odyssey - Nintendo Switch 2 Edition](0400000000010000/README.md) | `0400000000010000` | 1.4.1 (base, Android experimental) (Switch 2; from Banana Native, untested here) | 20.5.4 (Ounce) | Nintendo EPD (sead / agl, NintendoWare) | NVN2 |
 | [Super Mario Party Jamboree](0100965017338000/README.md) | `0100965017338000` | 2.3.0 | 17.5.9 | NintendoWare Bezel Engine 2.9 | NVN |
+| [Super Mario Party Jamboree - Nintendo Switch 2 Edition + Jamboree TV](0400965017338001/README.md) | `0400965017338001` | 2.3.0 (Switch 2) (Switch 2; from Banana Native, untested here) | 20.5.8 (Ounce) | NintendoWare Bezel Engine | NVN2 |
+| [Super Meat Boy 3D](040062C02722A000/README.md) | `040062C02722A000` | 1.5.3 (Switch 2, Mac Level 1 verified) (Switch 2; from upstream nxnative, untested here) | 20.5.21 (Ounce) | Unreal Engine 5.6.1, FMOD 2.03.09, Bink 2, NintendoSDK_movie | NVN2 | — |
 | [Super Monkey Ball Banana Rumble](010031F019294000/README.md) | `010031F019294000` | 2.20 | 17.5.8 | Unity 2022.3.30f1 IL2CPP, CRIWARE, FMOD | NVN |
 | [SUPER ROBOT WARS Y](010063301BD50000/README.md) | `010063301BD50000` | 1.4.1 | 18.3.5 | Unity 2022.3.44f1 IL2CPP, CRIWARE | NVN |
 | [Super Smash Bros. Ultimate](01006A800016E000/README.md) | `01006A800016E000` | 13.0.5 | 8.2.1 | Bandai Namco / Sora's engine | NVN |
 | [Taiko Risshiden V DX](0100346017304000/README.md) | `0100346017304000` | 1.1.1 | 12.3.3 | Koei Tecmo's KTGL | NVN |
 | [Team Sonic Racing](010092B0091D0000/README.md) | `010092B0091D0000` | 1.0.3 | 5.6.0 | Sumo Digital's engine, Wwise | NVN |
+| [The Adventures of Elliot: The Millennium Tales](0400B6302227E000/README.md) | `0400B6302227E000` | v196608 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 20.5.17 (Ounce) | Unreal Engine 5.6, CRIWARE, NintendoSDK_movie | NVN2 | — |
 | [The Duskbloods Network Test](0400D1D02399A000/README.md) | `0400D1D02399A000` | v0 (Switch 2, provisional; from Banana Native, untested here) | 20.5.19 (Ounce) | FromSoftware's engine | NVN |
+| [The Elder Scrolls IV: Oblivion Remastered](0400A71024D16000/README.md) | `0400A71024D16000` | 0.1 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 21.4.2 (Ounce) | Unreal Engine 5, Havok, Wwise, Bink 2, NintendoSDK_movie | NVN2 | [60 fps target](0400A71024D16000/README.md#frame-rate) |
+| [The Elder Scrolls V: Skyrim Anniversary Edition](04008C6024BB4000/README.md) | `04008C6024BB4000` | 1.7.86.0 (Switch 2, Mac opening tested) (Switch 2; from upstream nxnative, untested here) | 20.5.17 (Ounce) | Bethesda's Creation Engine, Havok, Bink | NVN2 | <!-- frame-rate-note --> [Native 60 fps Performance mode](04008C6024BB4000/README.md#frame-rate) |
 | [The Great Ace Attorney Chronicles](010036E00FB20000/README.md) | `010036E00FB20000` | 1.0.0 (base) | 10.4.1 | Capcom's MT Framework | NVN |
 | [The Legend of Zelda: Breath of the Wild](01007EF00011E000/README.md) | `01007EF00011E000` | 1.9.0 | 20.5.22 | Nintendo EPD (sead / agl / gsys / ksys, Havok) | NVN |
+| [The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition](04007EF00011E001/README.md) | `04007EF00011E001` | 1.9.0 (Switch 2, Mac opening tested) (Switch 2; from upstream nxnative, untested here) | 20.5.22 (Ounce) | Nintendo EPD (sead / agl / gsys / ksys, Havok) | NVN2 | — |
 | [The Legend of Zelda: Echoes of Wisdom](01008CF01BAAC000/README.md) | `01008CF01BAAC000` | 1.1.0 | 20.5.1 | NintendoWare (G3d / Ui2d / Vfx) | NVN |
 | [The Legend of Zelda: Link's Awakening](01006BB00C6F0000/README.md) | `01006BB00C6F0000` | 1.1.0 | 8.2.0 | Grezzo's engine on NintendoWare | NVN |
 | [The Legend of Zelda: Ocarina of Time](0400486024DEC000/README.md) | `0400486024DEC000` | v131072 (Switch 2; in bring-up) | 22.2.8 (Ounce) | Nintendo EPD (sead / agl / gsys, Havok) | NVN2 |
 | [The Legend of Zelda: Tears of the Kingdom](0100F2C0115B6000/README.md) | `0100F2C0115B6000` | 1.4.3 | 20.5.22 | Nintendo EPD (sead / agl / gsys) | NVN |
+| [The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition](0400F2C0115B6001/README.md) | `0400F2C0115B6001` | 1.4.3 (Android bring-up) (Switch 2; from Banana Native, untested here) | 20.5.22 (Ounce) | Nintendo EPD (sead / agl / gsys) | NVN2 |
+| [The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition](040012F028BC2000/README.md) | `040012F028BC2000` | 5.01 (Mac) (Switch 2; from upstream nxnative, untested here) | 22.2.0 | CD PROJEKT RED's REDengine 3, Wwise | NVN2 | — |
 | [TRIANGLE STRATEGY](0100CC80140F8000/README.md) | `0100CC80140F8000` | 1.1.1 | 12.3.2 | Unreal Engine 4.27 | NVN |
 | [Unicorn Overlord](010069401ADB8000/README.md) | `010069401ADB8000` | 1.05 | 16.2.4 | Vanillaware's engine | NVN |
 | [Unicorn Overlord, Asian release](010054B01AD92000/README.md) | `010054B01AD92000` | 1.05 | 16.2.4 | Vanillaware's engine | NVN |
 | [Well Dweller](0100217023F6C000/README.md) | `0100217023F6C000` | 1.0.0 | 22.2.0 | GameMaker Studio 2 (its runner) | OpenGL |
+| [Wo Long Fallen Dynasty Complete Edition](04009360204A8000/README.md) | `04009360204A8000` | 1.0.1 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 21.4.2 (Ounce) | Koei Tecmo / Team Ninja's Katana Engine / KTGL, NintendoSDK_movie | NVN2 | — |
+| [Xenoblade Chronicles 2 - Nintendo Switch 2 Edition](0400E95004038001/README.md) | `0400E95004038001` | v1114112 (program 1) (Switch 2; from Banana Native, untested here) | 21.4.4 (Ounce) | Monolith's engine | NVN2 |
+| [Xenoblade Chronicles 3 - Nintendo Switch 2 Edition](040074F013262001/README.md) | `040074F013262001` | v786432 3.0.0 (program 1) (Switch 2; from Banana Native, untested here) | 21.4.4 (Ounce) | Monolith's engine | NVN2 |
+| [Xenoblade Chronicles X: Definitive Edition, Switch 2 Edition](0400453019AA8001/README.md) | `0400453019AA8001` | 2.0.0 (Switch 2; plays on Android) (Switch 2; from Banana Native, untested here) | 20.5.14 (Ounce) | Monolith's engine | NVN2 |
 | [Xenoblade Chronicles: Definitive Edition](0100FF500E34A000/README.md) | `0100FF500E34A000` | 1.1.2 | 9.3.1 | Monolith's engine | NVN |
 | [Xenoblade Chronicles 2](0100E95004038000/README.md) | `0100E95004038000` | 2.1.0 | 3.5.0 | Monolith's engine | NVN |
 | [Xenoblade Chronicles 3](010074F013262000/README.md) | `010074F013262000` | 2.2.1 | 12.3.9 | Monolith's engine | NVN |
+| [Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition](0400FF500E34A001/README.md) | `0400FF500E34A001` | 2.0.0 (Switch 2) (Switch 2; from upstream nxnative, untested here) | 21.4.4 (Ounce) | Monolith's engine | NVN2 | — |
+| [Yakuza 0 Director's Cut](0400BBB020FF0000/README.md) | `0400BBB020FF0000` | 1.15 (Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 20.5.14 (Ounce) | Ryu Ga Gotoku Studio's engine, CRIWARE | NVN2 | — |
+| [Yakuza Kiwami (Switch 2)](0400F65024266000/README.md) | `0400F65024266000` | 2.12 (Switch 2, Mac opening verified) (Switch 2; from upstream nxnative, untested here) | 20.5.14 (Ounce) | Ryu Ga Gotoku Studio's engine, CRIWARE | NVN2 | — |
 | [Yoshi and the Mysterious Book](0400245021D2C000/README.md) | `0400245021D2C000` | v131072 (Switch 2; in bring-up) | 20.5.15 (Ounce) | Unreal Engine 5.4.4 | NVN2 |
 | [Yoshi's Crafted World](01006000040C2000/README.md) | `01006000040C2000` | 1.0.1 | 4.4.1 | Unreal Engine 4.18 era (Good-Feel) | NVN |
 
