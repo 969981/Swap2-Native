@@ -3471,6 +3471,7 @@ static void bindless_init_once(void) {
 }
 // Two threads may come here first (the replay's first pool slot, a prewarm thread's first module asking for the tables' sizes): one makes the tables, the other waits
 static void bindless_init(void) { static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&mu); bindless_init_once(); pthread_mutex_unlock(&mu); }
+void vka_bindless_init(void) { bindless_init(); }   // in device init: the tables are there before any pipeline layout, so a prewarm that starts at the first memory pool never caches a layout without them (Banana 45b44df2)
 // The tables' sizes (0s without tables), for the modules' pool arrays (vka_shader.c csm_fit)
 void vka_bindless_counts(uint32_t *tex, uint32_t *samp, uint32_t *img) { bindless_init(); *tex = g_ntex_slots; *samp = g_nsamp_slots; *img = g_nimg_slots; }
 VkDescriptorSet vka_bindless_set(void) { return g_set; }
