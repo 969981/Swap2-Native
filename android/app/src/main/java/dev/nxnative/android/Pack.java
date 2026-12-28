@@ -107,6 +107,9 @@ final class Pack {
         }
     }
 
+    /** The pack plays with no library of its own: a quick preparation made the starter shaders, the rest are made while the game runs (ShaderLayer) */
+    static boolean onLayer(File dir) { return libraryOf(dir) == null && ShaderLayer.playable(dir, BuildConfig.NX_DMSH_VK_CHAIN); }
+
     /** libraryProblem's case and its values, for a sentence in the interface's language (PackCheck.libraryProblem): null when none, else {LIB_UNREADABLE, library, error},
      *  {LIB_INPUTS, the library's inputs, this app's}, {LIB_NONE, folder, version needed} or {LIB_VERSION, folder, versions there, version needed} */
     static final String LIB_UNREADABLE = "unreadable", LIB_INPUTS = "inputs", LIB_NONE = "none", LIB_VERSION = "version";
@@ -138,6 +141,7 @@ final class Pack {
             if (inputs.equals(st.get("inputs"))) return null;
             return new String[] {LIB_INPUTS, String.valueOf(st.get("inputs")), inputs};
         }
+        if (onLayer(dir)) return null;   // a quick preparation: the shaders are made while the game runs
         List<String> have = libraryVersions(dir);
         String need = BuildConfig.NX_DMSH_VK_CHAIN;
         if (have.isEmpty()) return new String[] {LIB_NONE, String.valueOf(dir), need};

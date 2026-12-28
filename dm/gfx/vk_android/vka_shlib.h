@@ -9,7 +9,7 @@ typedef struct {
     const uint8_t *base; size_t size;          // the whole file (mapped, or a caller's buffer)
     const dmsh_vk_header *h;
     const dmsh_vk_entry *ent; const dmsh_vk_bind *bind; const dmsh_vk_module *mod; const uint8_t *blob;
-    int mapped;
+    int mapped;   // 1: base is a mapping of the file (vka_shlib_open); 2: a malloc'd image of one entry (vka_shlib_extract); vka_shlib_close undoes either
     int by_abi;   // taken by its abi only: its chain or vk_chain is not the host's (an older library played while its update runs)
 } vka_shlib;
 
@@ -20,6 +20,13 @@ int vka_shlib_check(vka_shlib *L, const void *base, size_t size, const char *cha
 // Maps path read-only and checks it as above
 int vka_shlib_open(vka_shlib *L, const char *path, const char *chain, const char *vk_chain, const char *game, const char *abi, char *err, size_t errn);
 void vka_shlib_close(vka_shlib *L);
+// Entry e of L as a library of its own: one malloc'd image of L's header with e (rebased), its bindings, its module records and its blob bytes, checked like a file. The
+// shaders of the run-time layer keep such a copy (vka_shader.c), so none points into a layer file that a newer one replaces, and the old mapping can go. Its entry hash
+// (vka_shlib_entry_hash) is e's in L. 1 = *out usable (vka_shlib_close frees it); 0 = out of memory or a bad entry (err)
+int vka_shlib_extract(vka_shlib *out, const vka_shlib *L, const dmsh_vk_entry *e, char *err, size_t errn);
+// An empty library: no entries, its header (h, the caller's storage, which must outlive L) the host's own with the translator answers sg (subgroup_size) and sa (ssbo_align)
+// the tools build with. Played when a pack has no library but the run-time layer may make every shader: every key is a miss. 1 = L usable
+int vka_shlib_empty(vka_shlib *L, dmsh_vk_header *h, const char *chain, const char *vk_chain, const char *game, const char *abi, uint16_t sg, uint16_t sa, char *err, size_t errn);
 
 uint64_t vka_shlib_key(const uint8_t md[8]);   // the host's 8-byte program key (prog_key) as the library's sort key: its 16 hex digits read as one big-endian number
 const dmsh_vk_entry *vka_shlib_find(const vka_shlib *L, uint64_t key);   // NULL = not in the library
@@ -31,5 +38,8 @@ static inline uint64_t vka_shlib_mod_off(const dmsh_vk_module *m) { return (uint
 static inline const uint8_t *vka_shlib_c1(const vka_shlib *L, const dmsh_vk_entry *e) { return e->c1_len ? L->blob + vka_shlib_c1_off(e) : NULL; }
 // The module's SPIR-V words, decompressed when stored with zstd: malloc'd (the caller frees), *nbytes its size. NULL with err on a bad module
 uint32_t *vka_shlib_spirv(const vka_shlib *L, const dmsh_vk_module *m, size_t *nbytes, char *err, size_t errn);
+// An entry as one number: its record with the positions in the file zeroed, its bindings, its c1 bytes and its modules as stored. Two libraries give the same number for an
+// entry whose shader is byte for byte the same, wherever it lies in each file and whatever their headers say; never 0
+uint64_t vka_shlib_entry_hash(const vka_shlib *L, const dmsh_vk_entry *e);
 // A header string (chain, vk_chain, game, inputs: 16 bytes NUL padded) as a C string
 void vka_shlib_str(const char field[16], char out[17]);

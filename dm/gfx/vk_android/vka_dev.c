@@ -243,6 +243,24 @@ static void desc_lock_install(const char *driver_name) {
              set ? (vka_desc_lock_on ? "DM_VK_DESC_LOCK=1" : "DM_VK_DESC_LOCK=0") : "Qualcomm's driver before 512.800", driver_name && *driver_name ? driver_name : "?", V.driver_id,
              V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY ? ver : "n/a", old ? ", before 512.800" : "");
 }
+// DM_VK_FILL_UPDATE: buffer fills below 64 KiB as inline updates on Qualcomm's own driver before 512.891 (vka_auto.h vka_qcom_fill_lost; docs/reference/rendering.md
+// "Small buffer fills lost on Qualcomm's driver before 512.891"). That driver writes nothing for such a fill whose offset in its buffer is a multiple of 64 KiB other
+// than 0, a defect no barrier changes (a program of a few Vulkan calls shows it), so this is a workaround. vkCmdUpdateBuffer has the same rules (outside a render pass,
+// a transfer write, offsets and sizes in multiples of 4) and is written whole. Every fill of the host goes through the vk table's entry: the game's ClearBuffer
+// (vka_exec.c buf_fill), the breadcrumbs, the emulated mesh draws' count, the guest windows' test, the texture pool feedback's clear (128 KiB, so still the driver's
+// fill). Unset: on with those drivers, off elsewhere; DM_VK_FILL_UPDATE=0 / 1 (restart) turns it off or on with any driver
+static PFN_vkCmdFillBuffer g_fill; static PFN_vkCmdUpdateBuffer g_fill_upd;
+static void VKAPI_CALL fill_by_update(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkDeviceSize n, uint32_t v) {
+    if (n >= 65536) { g_fill(cb, b, o, n, v); return; }   // (VK_WHOLE_SIZE too, which the host never passes)
+    uint32_t w[1024]; VkDeviceSize m = n < sizeof w ? n : sizeof w;
+    for (size_t i = 0; i < m / 4; i++) w[i] = v;
+    for (VkDeviceSize d = 0; d < n; d += m) g_fill_upd(cb, b, o + d, n - d < m ? n - d : m, w);
+}
+static void fill_install(void) {   // before vka_enc_install, as desc_lock_install: the encoder's thread makes the updates
+    int lost = vka_qcom_fill_lost(V.driver_id, V.props.driverVersion), on = VKA_ENV("DM_VK_FILL_UPDATE", lost) != 0;
+    if (on && !g_fill) { g_fill = vk.vkCmdFillBuffer; g_fill_upd = vk.vkCmdUpdateBuffer; vk.vkCmdFillBuffer = fill_by_update; }
+    if (on || lost) VLOG("buffer fills below 64 KiB: %s (%s; DM_VK_FILL_UPDATE)", on ? "written as inline updates" : "the driver's own", lost ? "Qualcomm's driver before 512.891 loses some of them" : "this driver writes them all");
+}
 static int init_once(void) {
     void *lib = vka_driver_open();   // DM_VK_DRIVER: a custom driver through libadrenotools (vka_driver.c); NULL = the system's
     if (!lib) lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
@@ -398,7 +416,19 @@ static int init_once(void) {
     // DM_VK_PIPE_STATS=1 (diagnostic, restart only): VK_KHR_pipeline_executable_properties, so each compute pipeline logs what the driver says of its code (registers,
     // instructions, waves: vka_pso.c pipe_stats). Off by default: a pipeline asked for its statistics may be compiled again rather than taken from the cache
     const char *ps_env = getenv("DM_VK_PIPE_STATS");
-    int x_pexec = ps_env && strcmp(ps_env, "0") && has_ext(de, nde, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+    int ps_log = ps_env && strcmp(ps_env, "0");
+    // On for PanVK too where a workgroup may have fewer than NVN's 1,024 invocations: what it says of a program with barriers over that limit decides whether it is made
+    // (vka_cssplit.h vkcs_holds; vka_pso.c cs_obtain). Only those pipelines are then asked for their statistics
+    uint32_t core_threads = 0;
+    if (V.props.limits.maxComputeWorkGroupInvocations < 1024 && has_ext(de, nde, VK_ARM_SHADER_CORE_BUILTINS_EXTENSION_NAME)) {
+        VkPhysicalDeviceShaderCoreBuiltinsPropertiesARM pcb = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_BUILTINS_PROPERTIES_ARM};
+        VkPhysicalDeviceSubgroupProperties psg = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, .pNext = &pcb};
+        VkPhysicalDeviceDriverProperties dp2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, .pNext = &psg};
+        VkPhysicalDeviceProperties2 pp2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dp2};
+        vk.vkGetPhysicalDeviceProperties2(V.pd, &pp2);
+        if (dp2.driverID == VK_DRIVER_ID_MESA_PANVK) core_threads = pcb.shaderWarpsPerCore * psg.subgroupSize;
+    }
+    int x_pexec = (ps_log || core_threads) && has_ext(de, nde, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
     if (x_pexec) dext[ndext++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
     const char *fault_env = getenv("DM_VK_DEVICE_FAULT");
     int x_fault = has_ext(de, nde, VK_EXT_DEVICE_FAULT_EXTENSION_NAME) && !(fault_env && !strcmp(fault_env, "0"));
@@ -463,7 +493,7 @@ static int init_once(void) {
     V.divisor = x_div && fdiv.vertexAttributeInstanceRateDivisor; V.logic_op = f2.features.logicOp; V.dual_src = f2.features.dualSrcBlend; V.geom = f2.features.geometryShader;
     V.tess = f2.features.tessellationShader; V.depth_clamp = f2.features.depthClamp; V.fill_lines = f2.features.fillModeNonSolid; V.depth_bias_clamp = f2.features.depthBiasClamp;
     V.depth_bounds = f2.features.depthBounds && VKA_ENV("DM_VK_DEPTH_BOUNDS", 1);   // (enabled with the rest of f2; DM_VK_DEPTH_BOUNDS=0: the bounds ignored, as before; Banana Native v0.3.51, 94009e1d)
-    V.pexec = x_pexec && fpexec.pipelineExecutableInfo;
+    V.pexec = ps_log && x_pexec && fpexec.pipelineExecutableInfo; V.core_threads = x_pexec && fpexec.pipelineExecutableInfo ? core_threads : 0;
     VkBool32 att_rate = ffsr.attachmentFragmentShadingRate;
     ffsr.primitiveFragmentShadingRate = VK_FALSE;
     {   // the attachment's texel: 16x16, the game's, where the device takes it, else 8x8 (a square texel the limits allow)
@@ -643,6 +673,7 @@ static int init_once(void) {
          : x_eds3 ? "in the pipeline (EDS3 without the three features or their entry points)" : eds3_env && !strcmp(eds3_env, "0") ? "in the pipeline (DM_VK_EDS3=0)"
          : "in the pipeline (EDS3 not on this device, or off on this driver: DM_VK_EDS3=1 tries it)");
     desc_lock_install(pdr.driverName);   // DM_VK_DESC_LOCK, before the encoder takes the push entry
+    fill_install();   // DM_VK_FILL_UPDATE, before the encoder takes the fill entry
     vka_enc_install();
     vka_gbar_install();   // on top of the encoder: sees every work command the replay records (vka_gbar.c)
     const VkPhysicalDeviceLimits *lim = &V.props.limits;

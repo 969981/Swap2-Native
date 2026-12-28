@@ -867,4 +867,11 @@
     <string name="s2_gfx_effect_note_start">Uit: lichtere versie van de eigen instelling van het spel, voor meer frames per seconde. Bij de volgende start toegepast.</string>
     <string name="s2_gfx_effect_shadows">Schaduwen</string>
     <string name="s2_gfx_effect_far_detail">Detail op afstand</string>
+    <string name="s2_prepare_quick_body">%1$s, %2$d DLC.\n\nDe app bouwt het pakket van de game en de eerste %3$,d shaders uit je dump: %4$s. De rest wordt gemaakt terwijl je speelt, dus een object kan de eerste keer iets later verschijnen.\n\nHeeft ongeveer %5$.1f GB vrije ruimte nodig (nu %6$.1f GB vrij).</string>
+    <string name="s2_prepare_quick_redo">De eerste %1$,d shaders worden opnieuw gemaakt: %2$s. De rest wordt gemaakt terwijl je speelt.</string>
+    <string name="s2_prepare_all">Alle shaders voorbereiden</string>
+    <string name="s2_prepare_all_note">Zodat er geen worden gemaakt terwijl je speelt</string>
+    <string name="s2_prepare_all_link">Nu alle shaders voorbereiden (duurt veel langer)</string>
+    <string name="s2_shaders_live">Gemaakt terwijl je speelt (tot nu toe %1$,d)</string>
+    <string name="s2g_making_shaders">Shaders maken: %1$d</string>
 </resources>

@@ -4,6 +4,7 @@
 // until the shader side lands. Every transfer op is followed by a full memory barrier: correct, not fast
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_rb.h"
 #include "../nvn/nvn_mtl.h"
 #include "../nvn/nvn_timestamp.h"
 #include "vka_present_rot.h"
@@ -1090,6 +1091,7 @@ void vka_rp_sub_begin(void) {
     if (!vka_init()) return;
     vka_gpu_floor();
     if (vka_hung()) { VRED_ONCE("GPU hang: submissions from now on run their effects without the GPU"); return; }   // no command buffer: mtl_sub_commit takes the CPU path
+    vka_mem_window_sub();
     vka_mem_join_due();   // parts of a pool placed by parts that a range given to the GPU lies across, joined into one (vka_mem.c "Joining parts"): before anything is recorded
     g_sub_draws0 = g_stat_draws; g_sub_ops0 = g_stat_ops; g_sub_skip0 = g_stat_skipped; g_sub_t0 = now_ns(); g_n_sub++;
     // The slot (vka_subslot.h, from Banana Native e3286c27, MIT): the lowest free one in use, else the oldest one's submission is waited for; the slots in use grow by
@@ -1487,6 +1489,7 @@ static VkClearColorValue color_value(const vka_fmt *f, const float rgba[4]) {
         else if (f->kind == 2) v.int32[i] = rgba[i] != rgba[i] ? 0 : rgba[i] <= -2147483648.0f ? INT32_MIN : rgba[i] >= 2147483647.0f ? INT32_MAX : (int32_t)rgba[i];
         else v.float32[i] = f->srgb && i < 3 ? srgb_enc(rgba[i]) : rgba[i];
     }
+    if (f->rb) { float r = v.float32[0]; v.float32[0] = v.float32[2]; v.float32[2] = r; }
     return v;
 }
 static void level_size(const vka_img *im, uint32_t lv, uint32_t *w, uint32_t *h) { *w = im->w >> lv ? im->w >> lv : 1; *h = im->h >> lv ? im->h >> lv : 1; }
@@ -1568,7 +1571,7 @@ static void clear_color(const p_clear_color *c) {
     vka_pclear pc = {c->index, im, f.vk, VK_IMAGE_ASPECT_COLOR_BIT, lv, l0, nl, rc, !part, {.color = color_value(&f, c->rgba)}, {.color = color_value(&fl, c->rgba)}};
     vka_img_written(im); g_stat_ops++;
     uint32_t has = fmt_chan_mask(f.vk);   // a mask that covers every channel the format has is a whole clear
-    if ((c->mask & has) != has) { vka_rp_end(); color_masked(im, f.vk, f.kind, lv, l0, nl, rc, c->mask, &pc.out.color); vka_barrier(g_cb); return; }   // drawn outside the pass
+    if ((c->mask & has) != has) { vka_rp_end(); color_masked(im, f.vk, f.kind, lv, l0, nl, rc, f.rb ? vka_rb_mask(c->mask) : c->mask, &pc.out.color); vka_barrier(g_cb); return; }   // drawn outside the pass
     if (!clear_in_pass(&pc)) vka_clear_outside(&pc);
 }
 // A stencil clear with a write mask (agl clears single stencil bits it uses as masks): Vulkan's clears write every bit, so it is a draw. A full-viewport triangle (the present's
@@ -1738,7 +1741,7 @@ static void clear_tex(const p_clear_tex *c) {
         int32_t x0 = c->r.xoffset > 0 ? c->r.xoffset : 0, y0 = c->r.yoffset > 0 ? c->r.yoffset : 0;
         int64_t x1 = (int64_t)c->r.xoffset + c->r.width, y1 = (int64_t)c->r.yoffset + c->r.height; if (x1 > w) x1 = w; if (y1 > h) y1 = h;
         if (x1 <= x0 || y1 <= y0) return;
-        color_masked(im, f.vk, f.kind, lv, l0, nl, (VkRect2D){{x0, y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}}, c->mask, &val.color);
+        color_masked(im, f.vk, f.kind, lv, l0, nl, (VkRect2D){{x0, y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}}, f.rb ? vka_rb_mask(c->mask) : c->mask, &val.color);
         vka_img_written(im); g_stat_ops++;
         vka_barrier(g_cb);
         return;
@@ -1897,6 +1900,7 @@ static void copy_t2t(const p_copy_t2t *c) {
             if (!vka_t2t_depth_draw(g_cb, s, d, ss, ds, x0, y0, x1, y1, (VkRect2D){{c->dr.xoffset, c->dr.yoffset}, {(uint32_t)c->dr.width, (uint32_t)c->dr.height}})) return;
             vka_img_written(d); g_stat_ops++; vka_barrier(g_cb); return;
         }
+        if (s->f.rb != d->f.rb) VRED_ONCE("texture copy %#x -> %#x between an RGB5A1 texture stored as A1R5G5B5 and another format: red and blue exchanged", c->src->d.format, c->dst->d.format);
         if (copy_reorders(s, d)) { static _Atomic int n; if (!atomic_exchange(&n, 1)) VLOG("texture copy %#x -> %#x (serials %llu -> %llu, %dx%d): the channels reordered by a blit", c->src->d.format, c->dst->d.format, (unsigned long long)c->src->serial, (unsigned long long)c->dst->serial, c->sr.width, c->sr.height); }
         VkImageBlit r = {ss, {{x0, y0, 0}, {x1, y1, 1}}, ds, {{c->dr.xoffset, c->dr.yoffset, 0}, {c->dr.xoffset + c->dr.width, c->dr.yoffset + c->dr.height, 1}}};
         VkFormatProperties fp; vk.vkGetPhysicalDeviceFormatProperties(V.pd, s->f.vk, &fp);
@@ -2078,6 +2082,7 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
         // The list's own flow (BEGIN, JUMP, CALL, and END back into a calling list) records nothing either, so updates in lists one after another share a copy; only the
         // outermost list's END flushes (its caller may record the submission's end)
         if (g_inline_ub.n && h.op != OP_UPDATE_UB && !ub_state_only(h.op) && !ub_list_flow(h.op, depth)) ub_flush(g_cb);
+        if (h.op != OP_DRAW && h.op != OP_DRAW_IDX && !ub_state_only(h.op) && !ub_list_flow(h.op, depth)) vka_join_break();   // (vka_draw.c "Joined draws")
         if (g_ub_np && h.op == OP_SIGNAL_EVENT) { g_ub_bound_ends++; vka_rp_end(); }
         switch (h.op) {   // GPU work other than a dispatch: after the barrier the dispatches before it left pending (vka_draw.c "Dispatch order"), and before a part ends at a draw
         case OP_DRAW: case OP_DRAW_IDX: case OP_DRAW_TEX: case OP_CLEAR_COLOR: case OP_CLEAR_DS: case OP_CLEAR_TEX: case OP_CLEAR_BUF: case OP_COPY_B2B: case OP_COPY_B2T:
@@ -2137,7 +2142,9 @@ static int exec(const uint8_t *p, int depth) {   // 1: parked at a wait (g_pk ho
             if (atomic_load_explicit(&g_synclog, memory_order_relaxed) > 0) VLOG("sync report: frame %llu type %llu at draw %llu of the submission, part %d, recording at %.2f ms", (unsigned long long)g_frame,
                                                                            (unsigned long long)t, (unsigned long long)(g_stat_draws - g_sub_draws0), g_nx + 1, ms_now());
             break; }
-        case OP_FENCE_SYNC: { sync_t *s; memcpy(&s, a, 8); s->fence = g_cur_fence ? g_cur_fence : vka_fence_last() + 1; s->fenced = 1; break; }   // the fence this submission commits with
+        // The fence this submission commits with; only for a replay inline in the game's submit. The worker's submissions (g_cur_fence) were given theirs when the game submitted
+        // (vka_worker.c fence_syncs): writing it here again, frames later, took back a fence of a later submission or a sync recorded again since (NVN_SYNC_RECORDED)
+        case OP_FENCE_SYNC: if (!g_cur_fence) { sync_t *s; memcpy(&s, a, 8); s->fence = vka_fence_last() + 1; s->fenced = 1; } break;
         case OP_RENDER_COND: S.rc_skip = rc_eval(a); break;
         case OP_RESET_COUNTER: { uint64_t t; memcpy(&t, a, 8); if (t == NVN_COUNTER_TYPE_SAMPLES_PASSED) { oq_reset(); g_oq_dead = g_oq == 1 && oq_dead_scan(p + h.size); } break; }
         case OP_CLEAR_BUF: mdx_write(); if (g_cb) { const p_clear_buf *cb = a; buf_fill(cb->addr, cb->size, cb->value); vka_barrier(g_cb); } break;

@@ -333,3 +333,19 @@ A decoder hands out as many outputs as it has slots, and while every slot is tak
 - **Cause:** with implicit SBR (HE-AAC whose AudioSpecificConfig says AAC-LC, object type 2, the SBR data only in the packets), AMediaCodec gives 2048 samples a packet at twice the core's rate. The output size and `md_aac`'s limit allowed 1024, so half of each packet stayed in `maac`'s FIFO, which only grew.
 - **Fix:** `md_aac_samples` (`hle_movie.c`) answers 2048 when the configuration names SBR or the track's sample rate is twice the core's (`aac_asc.h`, tested by `t_aac_asc`), for both `GetOutputBufferSize` and the decode limit. The Mac keeps the object-type rule, since AudioToolbox is not told about implicit SBR. Open: a track at the core's own rate whose packets still carry SBR data, where AMediaCodec may decode the SBR anyway. Ported from [Banana Native eb08d240](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/commit/eb08d240), where it was found with FFmpeg on Linux.
 - **Found on:** not yet on a game here.
+
+### `Configure` while a late packet is decoded
+
+- **Symptom:** the second movie played on one `movie::Decoder` stays black for its whole length, or an HE-AAC track plays at its core rate.
+- **Cause:** a decoder's codec is used under `dmu` (`hle_movie.c`), but `Configure` made the H.264 decoder and replaced the audio headers without it. The pump thread outlives `Stop` and `Reset`, so a packet sent late could be decoded at the same time.
+- **Fix:** `Configure` holds `dmu` as `Flush`, `Stop` and `Reset` do, taken before `mu` (nxnative 289df28a, MIT). It can wait for a packet that is being decoded, once a movie.
+- **Check:** `t_movie_avc` still passes; upstream's test that forces the two orders is not brought over.
+- **Found on:** reading the code upstream. No game is known to do this.
+
+### An end of stream without a picture came at time 0
+
+- **Symptom:** a game stops for good on the last picture of its logo movie, in some starts; frames keep presenting, nothing red in the log, and the decoder is never finalized.
+- **Cause:** an end of stream with no picture to carry it went out with time 0 (`fill` in `hle_codec_video.c`). A Unity player that queues that buffer as a frame then finds it long overdue, asks for a seek and never releases it.
+- **Fix:** the buffer carries its packet's time, but never an earlier one than the last picture's (`last_ts`, cleared by `cv_dec_reset`), as `md_eos_pts` does for `movie::Decoder` (nxnative f88bdde3, MIT).
+- **Check:** `t_codec_video`: an empty end of stream earlier and later than the last picture, and the reset by `Flush`.
+- **Found on:** DAVE THE DIVER – Nintendo Switch 2 Edition upstream (`040097F018538001`; no profile here): 11 of 32 starts stopped before, none of 32 after.

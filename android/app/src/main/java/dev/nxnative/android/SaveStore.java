@@ -531,10 +531,10 @@ final class SaveStore {
             stage1(a, b);
             writeSynced(marker(b, 2), a.getAbsolutePath().getBytes(StandardCharsets.UTF_8));
         }
-        if (!marker(b, 1).delete() && marker(b, 1).exists()) throw new IOException("cannot remove " + marker(b, 1));
+        Files.deleteIfExists(marker(b, 1).toPath());
         dirSync(b);
         stage2(a, b);
-        if (!marker(b, 2).delete() && marker(b, 2).exists()) throw new IOException("cannot remove " + marker(b, 2));
+        Files.deleteIfExists(marker(b, 2).toPath());
     }
 
     /** Whether a marker of b may name a: one of b's own siblings b.new / b.re / b.restore (plat_android.c swap_marker_ok) */
@@ -583,11 +583,11 @@ final class SaveStore {
     }
 
     /** The copies a stopped restore left beside the save's parts (&lt;part&gt;.restore that no marker names), the caller holding the save's lock */
-    private static long clearCopiesLocked(File save) {
+    private static long clearCopiesLocked(File save) throws IOException {
         long freed = 0;
         for (File b : new File[] {save, device(save)}) {
             File left = new File(b.getAbsoluteFile().getParentFile(), b.getName() + RESTORE_SUFFIX);
-            if (!left.exists() || marker(b, 1).exists() || marker(b, 2).exists()) continue;
+            if (!left.exists() || journalFile(marker(b, 1)) || journalFile(marker(b, 2))) continue;
             freed += sizeUpTo(left, Long.MAX_VALUE);
             deleteTree(left);
         }
@@ -598,7 +598,7 @@ final class SaveStore {
     static boolean recoverLocked(File save) throws IOException {
         boolean did = false;
         File set = setFile(save);
-        if (set.isFile()) {   // a restore stopped after its set file: every pair it names gets its marker (a copy without one is complete, or the set file would not be there)
+        if (journalFile(set)) {   // a restore stopped after its set file: every pair it names gets its marker (a copy without one is complete, or the set file would not be there)
             for (String line : Files.readAllLines(set.toPath(), StandardCharsets.UTF_8)) {
                 String[] c = line.split("\t");
                 if (c.length != 2) continue;
@@ -606,7 +606,8 @@ final class SaveStore {
                 if (!(same(b, save) || same(b, device(save))) || !a.getName().equals(b.getName() + RESTORE_SUFFIX) || !markerOk(a, b))
                     throw new IOException(set + " names " + line.replace('\t', ' ') + ", not this save's parts: the save is left as it is; move that file away to use the save");
                 // no swap has started while the set file is there: a part whose .pend1 is missing, empty or names anything but this pair's copy gets it written again
-                if (a.isDirectory() && !marker(b, 2).exists() && !names(marker(b, 1), a, b)) writeSynced(marker(b, 1), a.getAbsolutePath().getBytes(StandardCharsets.UTF_8));
+                if (!Files.isDirectory(a.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new IOException("cannot read the restore's copy " + a + ": the save is left as it is");
+                if (!journalFile(marker(b, 2)) && !names(marker(b, 1), a, b)) writeSynced(marker(b, 1), a.getAbsolutePath().getBytes(StandardCharsets.UTF_8));
             }
             if (!set.delete()) throw new IOException("cannot remove " + set);
             did = true;
@@ -616,14 +617,32 @@ final class SaveStore {
     }
 
     /** Whether marker m names a, a valid marker of b */
-    private static boolean names(File m, File a, File b) {
-        try {
-            if (!m.isFile()) return false;
-            File x = new File(new String(Files.readAllBytes(m.toPath()), StandardCharsets.UTF_8).trim());
-            return markerOk(x, b) && same(x, a);
-        } catch (IOException e) {
-            return false;
+    private static boolean names(File m, File a, File b) throws IOException {
+        if (!journalFile(m)) return false;
+        File x = new File(new String(Files.readAllBytes(m.toPath()), StandardCharsets.UTF_8).trim());
+        return markerOk(x, b) && same(x, a);
+    }
+
+    /** Whether a journal file (a marker, the set file) is there. One that cannot be looked at is not "gone": it stops the recovery (Banana Native 3a206b80, MIT) */
+    private static boolean journalFile(File f) throws IOException {
+        if (Files.notExists(f.toPath(), LinkOption.NOFOLLOW_LINKS)) return false;
+        if (!Files.isRegularFile(f.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new IOException("cannot read the save's journal file " + f + ": the save is left as it is");
+        return true;
+    }
+
+    /** hasFiles of a swap's copy, which is there: a folder that cannot be read is an error, not an empty copy whose swap is done */
+    static boolean stagedFiles(File d) throws IOException {
+        for (String n : listed(d)) {
+            File f = new File(d, n);
+            if (!Files.readAttributes(f.toPath(), java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isDirectory() || stagedFiles(f)) return true;
         }
+        return false;
+    }
+
+    private static String[] listed(File d) throws IOException {
+        String[] l = d.list();
+        if (l == null) throw new IOException("cannot list " + d);
+        return l;
     }
 
     /** Whether a folder holds a file anywhere below it (folders alone do not count: stage 2 leaves a as empty folders) */
@@ -654,14 +673,14 @@ final class SaveStore {
         }
         for (int k = 2; k >= 1; k--) {
             File m = marker(b, k);
-            if (!m.isFile()) continue;
+            if (!journalFile(m)) continue;
             String a = new String(Files.readAllBytes(m.toPath()), StandardCharsets.UTF_8).trim();
-            if (a.isEmpty()) { m.delete(); did = true; continue; }   // written but empty: that stage had not started; the other marker may hold the swap
+            if (a.isEmpty()) { Files.delete(m.toPath()); did = true; continue; }   // written but empty: that stage had not started; the other marker may hold the swap
             File af = new File(a);
             if (!markerOk(af, b)) throw new IOException(m + " names " + a + ", not " + b.getName() + ".new / .re / .restore: the save is left as it is; move that marker away to use the save");
             // stage 1 deletes from b whatever a lacks: with a gone it would empty b, so it is never run then
             if (k == 1 && !af.isDirectory()) throw new IOException(m + " names " + a + ", which is gone: the save is left as it is; move that marker away to use the save");
-            if (k == 1 && !hasFiles(af) && hasFiles(b)) {   // a .pend1 left by an older recovery after its stage 2 emptied a: the swap was done, b is the new version
+            if (k == 1 && !stagedFiles(af) && b.isDirectory() && stagedFiles(b)) {   // a .pend1 left by an older recovery after its stage 2 emptied a: the swap was done, b is the new version
                 if (!m.delete()) throw new IOException("cannot remove " + m);
                 dirSync(b);
                 deleteTree(af);
@@ -676,10 +695,9 @@ final class SaveStore {
     }
 
     private static void stage1(File a, File b) throws IOException {   // remove from b what a does not have
-        String[] names = b.list();
-        if (names == null) return;
-        for (String n : names) {
+        for (String n : listed(b)) {
             File pa = new File(a, n), pb = new File(b, n);
+            if (!Files.exists(pa.toPath(), LinkOption.NOFOLLOW_LINKS) && !Files.notExists(pa.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new IOException("cannot look at " + pa);
             boolean da = Files.isDirectory(pa.toPath(), LinkOption.NOFOLLOW_LINKS), db = Files.isDirectory(pb.toPath(), LinkOption.NOFOLLOW_LINKS);
             if (!Files.exists(pa.toPath(), LinkOption.NOFOLLOW_LINKS) || da != db) deleteTree(pb);
             else if (db) stage1(pa, pb);
@@ -687,9 +705,8 @@ final class SaveStore {
     }
 
     private static void stage2(File a, File b) throws IOException {   // move a's files over b's
-        String[] names = a.list();
-        if (names == null) return;
-        for (String n : names) {
+        if (Files.notExists(a.toPath(), LinkOption.NOFOLLOW_LINKS)) return;   // (stopped after stage 2's last step but one: a gone, .pend2 left)
+        for (String n : listed(a)) {
             File pa = new File(a, n), pb = new File(b, n);
             if (Files.isDirectory(pa.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                 if (!pb.isDirectory() && !pb.mkdir()) throw new IOException("cannot create " + pb);

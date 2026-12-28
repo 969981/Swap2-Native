@@ -876,4 +876,11 @@
     <string name="s2_gfx_effect_shadows">Sombras</string>
     <string name="s2_gfx_effect_near_shadows_hd">Sombras próximas em alta resolução</string>
     <string name="s2_gfx_effect_far_detail">Detalhe à distância</string>
+    <string name="s2_prepare_quick_body">%1$s, %2$d DLC.\n\nO app cria o pacote do jogo e os primeiros %3$,d shaders a partir do seu dump: %4$s. O resto é criado enquanto você joga, então um objeto pode aparecer com um pequeno atraso na primeira vez.\n\nPrecisa de cerca de %5$.1f GB livres (%6$.1f GB livres agora).</string>
+    <string name="s2_prepare_quick_redo">Os primeiros %1$,d shaders são refeitos: %2$s. O resto é criado enquanto você joga.</string>
+    <string name="s2_prepare_all">Preparar todos os shaders</string>
+    <string name="s2_prepare_all_note">Para nenhum ser criado durante o jogo</string>
+    <string name="s2_prepare_all_link">Preparar todos os shaders agora (demora bem mais)</string>
+    <string name="s2_shaders_live">Criados enquanto você joga (%1$,d até agora)</string>
+    <string name="s2g_making_shaders">Criando shaders: %1$d</string>
 </resources>

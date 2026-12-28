@@ -75,7 +75,16 @@ static int qnth(const qjob *j, int n, int pct) {   // the tick by which pct % of
     return d[(n * pct + 99) / 100 - 1];
 }
 
+// Which draws wait for a pipeline in the making (vkpg_draw_waits: memory, discard, depth / stencil, opaque, depth tested, colour targets, size)
+static void test_waits(void) {
+    CHECK(vkpg_draw_waits(1, 0, 0, 0, 1, 1, 1920, 1080) && vkpg_draw_waits(0, 1, 0, 0, 1, 0, 1920, 1080) && vkpg_draw_waits(0, 0, 1, 0, 1, 1, 1920, 1080), "memory, discard and depth writes wait");
+    CHECK(vkpg_draw_waits(0, 0, 0, 1, 1, 1, 1920, 1080) && vkpg_draw_waits(0, 0, 0, 0, 1, 2, 1920, 1080) && vkpg_draw_waits(0, 0, 0, 0, 1, 1, 960, 540), "opaque, several targets and a small target wait");
+    CHECK(!vkpg_draw_waits(0, 0, 0, 0, 1, 1, 1920, 1080), "a blended depth-tested draw (a particle, a decal) is skipped");
+    CHECK(vkpg_draw_waits(0, 0, 0, 0, 0, 1, 1280, 720), "a blended full-size layer without a depth test (Mario Kart World's route map background) waits");
+    CHECK(!vkpg_draw_waits(0, 0, 0, 0, 0, 0, 1280, 720), "a draw that writes no colour is no layer");
+}
 int main(void) {
+    test_waits();
     // The default cap by driver
     CHECK(vkpg_cap_default(1) == 1 && vkpg_cap_default(0) == VKPG_CAP, "one compile at a time on Turnip, the cap elsewhere");
     CHECK(vkpg_slots(6430, 10616, 65530, vkpg_cap_default(1)) == 1, "Turnip with memory and maps to spare: still one");

@@ -48,6 +48,7 @@ typedef struct {
     uint32_t pend[CV_BUFS], phead, pcount;    // released, waiting for a picture
     cv_pic held[CV_HOLD]; int nheld;
     int ev_low;              // the submission-ready event was cleared for a full queue: it rises again when room comes back (drain)
+    int64_t eos_ts, last_ts;      // the time of the end-of-stream packet, and of the last picture given to a buffer
     int eos_pending, eos_drain;   // eos_drain: the platform decoder still holds pictures of a stream that has ended (the host's queue was full)
     struct { int on; uint32_t run; uint64_t wall0, last_acq; int64_t pts0; } clk;   // the movie clock: picture time pts0 + (now - wall0) is due now
     struct { uint64_t t0, dec, acq, shown, drop; int64_t pts0, pts; int any; } st;   // the rate line's counts since t0, the times of the first and last picture shown
@@ -140,13 +141,16 @@ static void drain(cv_dec *d, int took) {   // took: called right after a packet 
             cv_pic p = held_pop(d);
             vpx_image_t *im = p.im ? p.im : nv12_to_i420(p.nv12, d->w, d->h); free(p.nv12);
             if (!im) { static int n; if (n++ < 4) LOG("[RED] nn::codec %s: out of memory for a picture: its buffer keeps the last one", k_cv_name[d->codec]); }
-            b->w = im ? (uint16_t)im->d_w : d->w; b->h = im ? (uint16_t)im->d_h : d->h; b->ts = p.ts; b->eos = p.eos;
+            b->w = im ? (uint16_t)im->d_w : d->w; b->h = im ? (uint16_t)im->d_h : d->h; b->ts = d->last_ts = p.ts; b->eos = p.eos;
             if (!im) {} else if (b->pool && b->pidx < b->pool->count) { if (b->pool->img[b->pidx]) vpx_img_free(b->pool->img[b->pidx]); b->pool->img[b->pidx] = im; } else vpx_img_free(im);
             cv_clk_shown(d, p.ts, now);
             if (d->eos_drain) cv_take_mc(d, true);
             if (!d->pictures++) LOG("[codec] %s decoder %u: first picture %ux%u into buffer %u", k_cv_name[d->codec], d->id, b->w, b->h, i);
             dm_movie_picture(d, "nn::codec", p.ts, 0, took ? d->dec_ns : 0);   // the frame step follows its rate (hle_movie.c dm_movie_hz; Banana Native #612); its times are in ns
-        } else { b->w = b->h = 0; b->ts = 0; b->eos = 1; d->eos_pending = 0; }
+        } else {   // never earlier than the last picture (as hle_movie.c): at time 0, or at the -1000 its packet carries, the end looked long overdue to DAVE THE DIVER's Unity player,
+                   // which in some starts kept that buffer and never ended its logo movie (nxnative f88bdde3)
+            b->w = b->h = 0; b->ts = d->eos_ts > d->last_ts ? d->eos_ts : d->last_ts; b->eos = 1; d->eos_pending = 0;
+        }
         if (b->eos) LOG("[codec] %s decoder %u: end of stream after %llu pictures", k_cv_name[d->codec], d->id, (unsigned long long)d->pictures);
         b->filled = 1; b->filled_gen = b->gen;
         spt_fire(d, i);
@@ -285,7 +289,7 @@ static Result cv_dec_reset(void *t, int stop) {   // Stop / Flush: pictures not 
     pthread_mutex_lock(&d->mu);
     if (stop) dm_movie_stopped(d);   // its movie ends now (under the lock drain holds, so no picture of it renews it); a Flush (a seek, a loop) keeps the movie playing
     for (int i = 0; i < d->nheld; i++) pic_free(&d->held[i]);
-    d->nheld = 0; d->eos_pending = 0; d->eos_drain = 0; cv_clk_reset(d);
+    d->nheld = 0; d->eos_pending = 0; d->eos_drain = 0; d->eos_ts = d->last_ts = 0; cv_clk_reset(d);
     cv_open(d);
     if (d->event) hle_signal_system_event(d->event);
     pthread_mutex_unlock(&d->mu);
@@ -334,6 +338,7 @@ static Result cv_dec_submit(uint64_t *out, void *t, const void *data, uint64_t s
     if (d->nheld >= CV_HOLD) cv_clk_skip(d, now_ns());   // pictures the clock has overtaken make room: the decoder catches up while the game draws slower than the movie
     if (d->nheld >= CV_HOLD) { if (d->event) { hle_clear_system_event(d->event); d->ev_low = 1; } pthread_mutex_unlock(&d->mu); return CV_BUSY; }
     int got = 0; uint64_t t0 = now_ns();
+    if (eos) d->eos_ts = ts;
     if (CV_MC(d) && d->avc) {   // the platform decoder reorders: pictures leave in presentation order, all of them at the end of the stream
         if (size && mavc_decode(d->avc, data, (int)size, ts / 1000) < 0) { static int n; if (n++ < 4) LOG("[RED] nn::codec %s: the host decoder could not decode a packet", k_cv_name[d->codec]); }
         got = cv_take_mc(d, eos);

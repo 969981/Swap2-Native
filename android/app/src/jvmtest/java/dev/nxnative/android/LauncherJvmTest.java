@@ -373,6 +373,11 @@ public final class LauncherJvmTest {
         SaveStore.copyTree(new File(b.dir, "device"), ad);
         write(SaveStore.setFile(s), s.getAbsolutePath() + "\t" + am.getAbsolutePath() + "\n" + d.getAbsolutePath() + "\t" + ad.getAbsolutePath() + "\n");
         write(SaveStore.marker(s, 1), am.getAbsolutePath());
+        File blocked = SaveStore.marker(d, 2);   // a marker that is no file: unknown, not gone
+        check(blocked.mkdir(), "obstruct the device part's second marker");
+        try { SaveStore.recover(s); check(false, "an unreadable marker stops both parts"); } catch (IOException e) { n++; }
+        check(SaveStore.setFile(s).isFile() && am.isDirectory() && ad.isDirectory(), "the restore stays staged");
+        check(blocked.delete(), "remove the obstruction");
         check(SaveStore.recover(s), "recover finds the set file");
         check(SaveStore.scan(s).diff(wantMain) == null && SaveStore.scan(d).diff(wantDev) == null && !SaveStore.pending(s) && !am.exists() && !ad.exists(), "both parts finished");
         // a set file naming another folder is refused
@@ -401,6 +406,11 @@ public final class LauncherJvmTest {
         write(new File(a, "x/x.bin"), "x");
         SaveStore.Manifest want = SaveStore.scan(a);
         write(SaveStore.marker(s, 1), a.getAbsolutePath());
+        File unreadable = new File(a.getPath()) {
+            private static final long serialVersionUID = 1L;
+            @Override public String[] list() { return null; }
+        };
+        try { SaveStore.stagedFiles(unreadable); check(false, "a copy that cannot be read is not empty"); } catch (IOException e) { n++; }
         check(SaveStore.recover(s), "recover finds the marker");
         check(SaveStore.scan(s).diff(want) == null && !SaveStore.pending(s) && !a.exists(), "the swap was finished");
         check(!SaveStore.recover(s), "nothing left to recover");

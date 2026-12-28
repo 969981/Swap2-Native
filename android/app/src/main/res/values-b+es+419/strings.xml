@@ -872,4 +872,11 @@
     <string name="s2_gfx_effect_note_start">Desactivado: versión más ligera del ajuste del propio juego, para más fotogramas por segundo. Se aplica en el próximo inicio.</string>
     <string name="s2_gfx_effect_shadows">Sombras</string>
     <string name="s2_gfx_effect_far_detail">Detalle a distancia</string>
+    <string name="s2_prepare_quick_body">%1$s, %2$d DLC.\n\nLa app crea el paquete del juego y los primeros %3$,d shaders a partir de tu volcado: %4$s. El resto se crea mientras juegas, así que un objeto puede aparecer con un poco de retraso la primera vez.\n\nNecesita unos %5$.1f GB libres (ahora hay %6$.1f GB libres).</string>
+    <string name="s2_prepare_quick_redo">Se rehacen los primeros %1$,d shaders: %2$s. El resto se crea mientras juegas.</string>
+    <string name="s2_prepare_all">Preparar todos los shaders</string>
+    <string name="s2_prepare_all_note">Para que no se cree ninguno mientras juegas</string>
+    <string name="s2_prepare_all_link">Preparar todos los shaders ahora (tarda mucho más)</string>
+    <string name="s2_shaders_live">Creados mientras juegas (%1$,d hasta ahora)</string>
+    <string name="s2g_making_shaders">Creando shaders: %1$d</string>
 </resources>

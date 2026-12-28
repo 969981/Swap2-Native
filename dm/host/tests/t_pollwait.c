@@ -109,6 +109,26 @@ int main(void) {
     assert(backoffs() == b0 + 1);
     poll_step(500, 0, 0); assert(backoffs() == b0 + 1);
     puts("PASS: a lengthened wait returns at the signal and the next poll starts a new run");
+    // Loops that visit several yield sites: up to four distinct signatures are one wait, a fifth or a moving counter is work
+    for (int sites = 1; sites <= 6; sites++) {
+        atomic_fetch_add(&poll_clock, 30000); { uint64_t q[32] = {0, me_handle}; svc_thread(0x0C, q); }
+        b0 = backoffs();
+        for (int i = 0; i < 400; i++) { uint64_t y[32] = {(uint64_t)-1}; y[19] = 0x1111; y[22] = (uint64_t)(sites == 6 ? i : i % sites); svc_thread(0x0B, y); atomic_fetch_add(&poll_clock, 10000); }
+        assert((backoffs() > b0) == (sites <= 4));
+    }
+    {   // S1, S1, S2: the repeated site does not push the other out
+        uint64_t q[32] = {0, me_handle}; svc_thread(0x0C, q); b0 = backoffs();
+        for (int i = 0; i < 400; i++) { uint64_t y[32] = {(uint64_t)-1}; y[19] = i % 3 == 2 ? 2 : 1; svc_thread(0x0B, y); atomic_fetch_add(&poll_clock, 10000); }
+        assert(backoffs() > b0);
+    }
+    {   // Zero-timeout polls: two targets are a wait, three are a loop at work
+        for (unsigned n = 2; n <= 3; n++) {
+            thr_t *self = pthread_getspecific(g_keythr); self->yrun_svc = 0; b0 = backoffs();
+            for (unsigned i = 0; i < 400; i++) { self->nsvc++; uint64_t z[32] = {0}; poll_wait_end(0, R_TIMEOUT, z, i % n); atomic_fetch_add(&poll_clock, 10000); }
+            assert((backoffs() > b0) == (n == 2));
+        }
+    }
+    puts("PASS: up to four recurring yield signatures back off, moving loops and three poll targets do not");
     r[0] = ev_w; svc_thread(0x16, r); r[0] = ev_r; svc_thread(0x16, r);
     return 0;
 }

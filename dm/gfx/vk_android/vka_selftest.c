@@ -63,6 +63,26 @@ static uint8_t *lib_make(size_t *size) {
 
 #include "vka_mesh_selftest.inc"
 #include "vka_mip_selftest.inc"
+// Buffer fills (OP_CLEAR_BUF): 140 of 1 KiB in one submission, each with its own value, then one of each size alone in its submission. mem is a multiple of
+// 64 KiB into the pool's buffer, where Qualcomm's driver before 512.891 loses a smaller fill (numbers 0, 64 and 128 here; vka_dev.c DM_VK_FILL_UPDATE)
+static int fill_selftest(uint8_t *mem) {
+    enum { N = 140, W = 256 };
+    static const uint32_t sizes[] = {4, 60, 4096, 16388, 65532, 65536, 131072};
+    uint8_t *cmd = malloc(8192), *p = cmd; const uint32_t *m = (const uint32_t *)mem; int bad = 0, first = -1; if (!cmd) return 1;
+    memset(mem, 0x77, N * W * 4);
+    for (uint32_t i = 0; i < N; i++) { p_clear_buf c = {(uintptr_t)mem + i * W * 4, W * 4, 0xf1110000u + i, 0}; p = rec(p, OP_CLEAR_BUF, &c, sizeof c); }
+    p = rec(p, OP_END, NULL, 0); mtl_sub_begin(); mtl_exec(cmd); int ok = mtl_wait(mtl_sub_commit(), 2000000000ull);
+    for (int i = 0; i < N; i++) for (int k = 0; k < W; k++) if (m[i * W + k] != 0xf1110000u + (uint32_t)i) { bad++; if (first < 0) first = i; break; }
+    if (!ok || bad) VRED("fill_selftest: %d of %d fills of 1 KiB not written (the first: number %d, submission %s)", bad, N, first, ok ? "done" : "NOT done in 2 s");
+    for (size_t s = 0; s < sizeof sizes / sizeof *sizes; s++) {
+        uint32_t n = sizes[s], good = 0; memset(mem, 0x77, n + 4);
+        p_clear_buf c = {(uintptr_t)mem, n, 0x12345678u, 0}; p = rec(cmd, OP_CLEAR_BUF, &c, sizeof c); p = rec(p, OP_END, NULL, 0);
+        mtl_sub_begin(); mtl_exec(cmd); ok = mtl_wait(mtl_sub_commit(), 2000000000ull);
+        while (good < n / 4 && m[good] == 0x12345678u) good++;
+        if (!ok || good != n / 4 || m[n / 4] != 0x77777777u) { bad++; VRED("fill_selftest: a fill of %u bytes: word %u of %u is %08x, the word after it %08x", n, good, n / 4, m[good], m[n / 4]); }
+    }
+    free(cmd); VLOG("fill_selftest: %s", bad ? "FAILED" : "passed"); return bad;
+}
 int nxhost_vk_selftest(ANativeWindow *w, int frames) {
     if (w) nxhost_set_window(w);
     if (!vka_init()) { VRED("selftest: no Vulkan device"); return 1; }
@@ -242,6 +262,7 @@ int nxhost_vk_selftest(ANativeWindow *w, int frames) {
     mtl_present_flush(); mtl_finish();
     if (getenv("DM_VK_MESH_SELFTEST")) bad += mesh_selftest(&t, base + (50u << 20));
     { const char *ms = getenv("DM_VK_MIP_COPY_SELFTEST"); if (!ms || atoi(ms) != 0) bad += mip_selftest(base + (52u << 20)); }
+    bad += fill_selftest(base + (56u << 20));
     // DM_VK_SHLIB=<a game's dmsh_vk.lib>: every shader of it through this device's compiler (any game's library: the chain must match, the game is not checked)
     const char *gl = getenv("DM_VK_SHLIB");
     if (gl && *gl) {

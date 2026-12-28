@@ -210,6 +210,10 @@ HLE_FORCE("_ZN2nn3web11ShowWebPageEPNS0_18WebPageReturnValueERKNS0_14ShowWebPage
 HLE_FORCE("_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE", "offline HTML page applet (cut)", Result, h_web_Offline, void *rv, const void *arg) {
     (void)rv; (void)arg; LOG("web::ShowOfflineHtmlPage (cut)"); return RES_FAIL;
 }
+// The same call for a Switch 1 page, exported by the Switch 2 SDK (20.5.4; another applet ID): Super Mario Odyssey Switch 2 Edition's Action Guide (upstream nxnative 78b114e6)
+HLE_FORCE("_ZN2nn3web23ShowOfflineHtmlPageGen0EPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE", "offline HTML page applet, Switch 1 pages (cut)", Result, h_web_OfflineGen0, void *rv, const void *arg) {
+    (void)rv; (void)arg; LOG("web::ShowOfflineHtmlPageGen0 (cut)"); return RES_FAIL;
+}
 
 // ---------- C interface (nnsocket* / nnssl*): offline as well. The arguments are all in registers and the host does not look at them ----------
 HLE_FORCE("nnsocketAccept", "offline (cut)", int, h_c_sk_Accept, void) { return -1; }

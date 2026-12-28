@@ -482,7 +482,10 @@ static int up(void) {
     VLOG("command encoder: the replay thread's Vulkan commands are recorded on a thread of their own (DM_VK_ENC=0: on the replay thread)");
     return 1;
 }
+static uint64_t g_n_sync;
+uint64_t vka_enc_pos(void) { return atomic_load_explicit(&g_ecb, memory_order_relaxed) ? g_ph + ((g_n_direct + g_n_sync) << 40) + 1 : 0; }   // (a direct call may record: both counts move with one)
 void vka_enc_sync(void) {
+    g_n_sync++;
     flush_pub();
     if (g_ph != atomic_load_explicit(&g_tail, memory_order_acquire)) wait_tail(g_ph);
 }

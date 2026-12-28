@@ -36,6 +36,14 @@ enum { QS_NRET = 17, QS_NQ = 16, QS_NMARK = 256, QS_NDEF = 64, QS_NEV0 = 256, QS
 enum { QS_WHY_PRESENT, QS_WHY_FORGET, QS_WHY_CPU_WAIT, QS_WHY_SLOTS, QS_WHY_BACKLOG, QS_WHY_TIMEOUT, QS_WHY_PROG, QS_NWHY };
 static const char *const qs_why_name[QS_NWHY] = {"present", "queue finalized", "CPU wait", "command buffers", "backlog", "park time", "program finalized"};
 
+// The scheduler's time: now without the one boot hold [start, end) (vka_pso.c g_prep; end 0: it still runs). The hold stops the guest clock and the replay while the
+// prewarm list is made, so the CPU cannot set the event a park waits for: counted, the hold used up the park's time and the dependent queues went on before their
+// producer (Banana Native 51e1efeb, MIT: Super Mario Bros. Wonder's queues 5 and 7 behind queue 1)
+static inline uint64_t qs_active_ns(uint64_t now, uint64_t start, uint64_t end) {
+    if (!start || now <= start) return now;
+    return !end || now <= end ? start : now - (end - start);
+}
+
 // Where a submission cut at a wait goes on: the record after the wait, and the return points of the command lists that called it (innermost last)
 typedef struct qs_cont { const uint8_t *p; int nret; const uint8_t *ret[QS_NRET]; } qs_cont;
 typedef struct { const uint8_t *rec; uint64_t fence; } qs_wsnap;   // a WAIT_SYNC record and the fence its sync held when submitted (0: not fenced, the wait passes)

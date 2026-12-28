@@ -145,7 +145,7 @@ final class PackNative {
                 if (stopJob) return PackEngine.INTERRUPTED;
                 jobRuns = true;
             }
-            return runLocked(tool, argv, logPath);
+            return runLocked(tool, argv, logPath, null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return PackEngine.INTERRUPTED;
@@ -156,12 +156,15 @@ final class PackNative {
     }
 
     /** Runs the tool when no other runs in this process (the job's step: hours), else BUSY at once */
-    static int packTryRun(String tool, String[] argv, String logPath) {
+    static int packTryRun(String tool, String[] argv, String logPath) { return packTryRun(tool, argv, logPath, null); }
+
+    /** As above with the run's own environment instead of PackEngine.ENV, which a preparation may be setting for its next step (null: ENV) */
+    static int packTryRun(String tool, String[] argv, String logPath, Map<String, String> env) {
         if (!RUN.tryLock()) return BUSY;
-        try { return runLocked(tool, argv, logPath); } finally { RUN.unlock(); }
+        try { return runLocked(tool, argv, logPath, env); } finally { RUN.unlock(); }
     }
 
-    private static int runLocked(String tool, String[] argv, String logPath) {
+    private static int runLocked(String tool, String[] argv, String logPath, Map<String, String> own) {
         File r;
         try {
             r = start();
@@ -172,7 +175,7 @@ final class PackNative {
         }
         String[] env;
         synchronized (PackEngine.ENV) {
-            env = PackEngine.ENV.entrySet().stream().map(x -> x.getKey() + "=" + x.getValue()).toArray(String[]::new);
+            env = (own != null ? own : PackEngine.ENV).entrySet().stream().map(x -> x.getKey() + "=" + x.getValue()).toArray(String[]::new);
         }
         return run0(new File(new File(r, "repo"), tool).getPath(), argv, env, logPath);
     }

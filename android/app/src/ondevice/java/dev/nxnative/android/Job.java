@@ -92,6 +92,25 @@ final class Job {
         return j;
     }
 
+    /**
+     * A quick preparation (docs/reference/shaders.md "Shaders made while the game runs"): the split and the shaders steps make only the profile's starter shaders
+     * (shader_first.tsv), into the pack's shaders/layer, the pack step packs with no library, and the rest is made while the game runs. Only for a profile with the list and a
+     * pack with no library of any version: an older whole library is updated whole (its shaders stay ready from the start)
+     */
+    static boolean quickFits(String titleId, File pack) {
+        Profile p = Profile.of(titleId);
+        return p != null && p.shaderFirst > 0 && !"fake".equals(BuildConfig.NX_PACK_ENGINE) && Pack.libraryVersions(pack).isEmpty();
+    }
+    synchronized boolean quick() { return o.optBoolean("quick", false); }
+    synchronized void quick(boolean on) {
+        try {
+            if (!on) { o.remove("quick"); return; }
+            o.put("quick", true).put("expected_shaders", Profile.of(titleId()).shaderFirst);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     static Job read(File f) throws IOException {
         try {
             JSONObject o = new JSONObject(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
@@ -157,6 +176,7 @@ final class Job {
             for (String s : new String[] {"split", "shaders"}) step0(s).put("state", "done").put("done", n).put("total", n).put("stage", "imported");
             o.put("shader_cache", new File(pack(), "shaders").getPath());
             o.put("shaders_imported", true);
+            o.remove("quick");
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
@@ -392,7 +412,7 @@ final class Job {
         String stage = st.optString("stage");
         boolean finishing = cur == SHADERS && (stage.equals("library") || stage.equals("done") || stage.equals("check"));
         Profile p = Profile.of(titleId());
-        int map = p != null ? p.shaderTotal : 0;
+        int map = p == null ? 0 : quick() ? p.shaderFirst : p.shaderTotal;
         long toTranslate = shadersImported() || done[SHADERS] ? 0 : shadersTotal();
         return PrepareTime.remaining(r, done, cur, stepDone(cur), stepTotal(cur), st.optDouble("rate", -1), elapsed, toTranslate, map, finishing);
     }

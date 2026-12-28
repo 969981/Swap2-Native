@@ -1815,6 +1815,8 @@ public final class MainActivity extends Activity {
         f.profile = prof != null;
         f.mapShaders = prof != null ? prof.shaderTotal : 0;
         File pd = new File(g.packDir), gd = new File(g.gameDir);
+        int quick = Ondevice.quickShaders(pd, g.titleId);
+        if (quick > 0) f.mapShaders = quick;   // the quick preparation: the expected time is of the shaders it makes, not of the whole set
         f.dump = Ondevice.isDump(gd);
         Pack p;
         try { p = Pack.read(pd); } catch (IOException e) {
