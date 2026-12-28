@@ -281,6 +281,7 @@ static int mip_selftest(uint8_t *area) {
         uint32_t w0 = 0, wlast = 0;
         memcpy(&w0, dst_mem, 4); memcpy(&wlast, dst_mem + src.L.size - 4, 4);
         int fail_b = !ok2 || w0 != 0x12345678u || wlast != 0x12345678u;
+        if (fail_b) VRED("mip_selftest T5 newer-clear: submission %s, the copy's first word %08x and last %08x (want 12345678)", ok2 ? "done" : "NOT done in 2 s", w0, wlast);
         // 5c: Ambiguous competing GPU-written overlap (two live GPU-written images at src_mem) -> fallback to raw buffer copy
         tex_t rival;
         mip_st_init(&rival, src_mem, 16, 16, 4, 0x0d, NVN_TEXTURE_FLAGS_MINIMAL_LAYOUT);
