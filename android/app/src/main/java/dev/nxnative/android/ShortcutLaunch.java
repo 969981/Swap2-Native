@@ -95,7 +95,7 @@ public final class ShortcutLaunch extends Activity {
         Intent i;
         if (Warm.wanted(this, g.titleId, new File(g.packDir)))   // as Play: the pipeline warm first, the game at its end
             i = new Intent(this, WarmActivity.class).putExtra("title_id", g.titleId).putExtra("name", g.name).putExtra("game", g.gameDir).putExtra("pack", g.packDir)
-                    .putExtra("play", true);
+                    .putExtra("play", true).putExtra("frontend", true);
         else
             i = new Intent(this, GameActivity.class).putExtra("title_id", g.titleId).putExtra("name", g.name).putExtra("game", g.gameDir).putExtra("pack", g.packDir)
                     .putExtra("frontend", true);

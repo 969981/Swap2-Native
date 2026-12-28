@@ -11,6 +11,8 @@ import java.util.List;
  * header &lt;dmsh_vk.lib&gt;                                → "header chain vk_chain game inputs abi" (fields tab-separated; "null" when not a library)
  * playable &lt;pack&gt; &lt;title ID&gt; &lt;current&gt; &lt;abi&gt;            → "playable &lt;the v-V folder's name&gt;" or "playable none"
  * legacy &lt;pack&gt; &lt;title ID&gt; &lt;current&gt;                   → "legacy &lt;the v-V folder's name&gt;" or "legacy none"
+ * loaded &lt;pack&gt; &lt;title ID&gt; &lt;current&gt; &lt;abi&gt;              → "loaded &lt;the v-V folder's name&gt;" or "loaded none"
+ * list &lt;pack&gt; &lt;temp&gt;                                 → "list true" or "list false"
  * older &lt;pack&gt; &lt;title ID&gt; &lt;current&gt;                    → "older &lt;versions, sorted, comma-separated&gt;"
  * translate &lt;delta rows&gt; &lt;versions, comma-separated&gt;   → "translate &lt;n&gt;"
  * minutes &lt;n&gt;                                           → "minutes &lt;lo&gt; &lt;hi&gt; &lt;text&gt;"; job &lt;n&gt; → "job &lt;a whole Prepare's text&gt;"
@@ -35,6 +37,14 @@ public final class ShaderLibsJvmTest {
                 System.out.println("legacy " + (f == null ? "none" : f.getParentFile().getName()));
                 break;
             }
+            case "loaded": {
+                File f = ShaderLibs.loaded(new File(a[1]), a[2], a[3], a[4]);
+                System.out.println("loaded " + (f == null ? "none" : f.getParentFile().getName()));
+                break;
+            }
+            case "list":
+                System.out.println("list " + ShaderLibs.prewarmList(new File(a[1]), new File(a[2])));
+                break;
             case "older": {
                 List<String> v = ShaderLibs.older(new File(a[1]), a[2], a[3]);
                 Collections.sort(v);

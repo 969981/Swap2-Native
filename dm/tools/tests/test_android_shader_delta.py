@@ -250,6 +250,32 @@ class Launcher(unittest.TestCase):
         self.assertEqual(self.java('legacy', pack, GAME, '444444444444'), 'none', 'never the current version')
         self.assertEqual(self.java('legacy', pack, '0100000000001000', cur), 'none', 'never another game\'s')
 
+    def test_loaded_is_this_versions_first(self):
+        """The closed-game warm asks for the library the host will load (vka_shader.c lib_load): this version's own before any other"""
+        pack, cur, abi = self.tmp / 'loaded', '333333333333', '0123456789ab'
+        loaded = lambda c=cur, game=GAME, a=abi: self.java('loaded', pack, game, c, a)
+        self.assertEqual(loaded(), 'none')
+        write_lib(pack / 'shaders/v-444444444444/dmsh_vk.lib', '444444444444')
+        self.assertEqual(loaded(), 'v-444444444444', 'one without an ABI is the last resort')
+        write_lib(pack / 'shaders/v-111111111111/dmsh_vk.lib', '111111111111', abi=abi)
+        self.assertEqual(loaded(), 'v-111111111111', 'an older one of this ABI before it')
+        write_lib(pack / f'shaders/v-{cur}/dmsh_vk.lib', cur, abi=abi)
+        self.assertEqual(loaded(), f'v-{cur}', 'this version\'s own first')
+        self.assertEqual(loaded(a='unknown'), f'v-{cur}', 'its own version needs no ABI')
+        self.assertEqual(loaded(game='0100000000001000'), 'none', 'never another game\'s')
+        write_lib(pack / f'shaders/v-{cur}/dmsh_vk.lib', cur, game='0100000000001000', abi=abi)
+        self.assertEqual(loaded(), 'v-111111111111', 'this version\'s of another game is passed over')
+
+    def test_prewarm_list(self):
+        """The three lists the host's prewarm reads (vka_pso.c pw_load); without one there is nothing to warm"""
+        pack, temp = self.tmp / 'list/pack', self.tmp / 'list/temp'
+        pack.mkdir(parents=True); temp.mkdir()
+        self.assertEqual(self.java('list', pack, temp), 'false')
+        for f in (pack / 'vk_prewarm.bin', temp / 'vk_pipelines.keys', temp / 'vk_pipelines.import.keys'):
+            f.write_bytes(b''); self.assertEqual(self.java('list', pack, temp), 'false', f.name)
+            f.write_bytes(b'x'); self.assertEqual(self.java('list', pack, temp), 'true', f.name)
+            f.unlink()
+
     def test_playable_audited_mesh_base_abi(self):
         pack = self.tmp / 'mesh-base-pack'
         write_lib(pack / 'shaders/v-111111111111/dmsh_vk.lib', '111111111111', abi='674db0a4ff79')
