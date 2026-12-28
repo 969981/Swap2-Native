@@ -840,6 +840,7 @@
     <string name="s2_gfx_mesh_note">Attivata: il gioco disegna tutto. Disattivata: gran parte della vegetazione, le foglie che cadono e alcuni oggetti non vengono disegnati, per più frame al secondo nelle scene pesanti.</string>
     <string name="s2_warm_title">Preparazione della grafica di %1$s</string>
     <string name="s2_warm_explain">Compilazione delle pipeline grafiche del gioco per il driver GPU di questo telefono, a gioco chiuso, così i primi minuti di gioco non si fermano per compilarle. Si fa una volta per ogni aggiornamento di driver e shader; tieni il telefono in carica.</string>
+    <string name="s2_warm_limit">Questa schermata si chiude da sola dopo al massimo %1$d min; il resto viene compilato mentre giochi o la prossima volta.</string>
     <string name="s2_warm_starting">Avvio…</string>
     <string name="s2_warm_progress">%1$d di %2$d pipeline</string>
     <string name="s2_warm_stopping">Arresto: completamento delle compilazioni in corso (%1$d di %2$d)</string>

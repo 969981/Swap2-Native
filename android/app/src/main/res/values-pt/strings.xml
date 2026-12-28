@@ -843,6 +843,7 @@
     <string name="s2_gfx_mesh_note">Ligada: o jogo desenha tudo. Desligada: boa parte da folhagem, as folhas caindo e alguns objetos não são desenhados, em troca de mais quadros por segundo nas cenas pesadas.</string>
     <string name="s2_warm_title">Preparando os gráficos de %1$s</string>
     <string name="s2_warm_explain">Compilando os pipelines gráficos do jogo para o driver da GPU deste celular, com o jogo fechado, para os primeiros minutos não travarem por eles. Feito uma vez por driver e por atualização de shaders; deixe o celular carregando.</string>
+    <string name="s2_warm_limit">Esta tela se fecha sozinha em no máximo %1$d min; o resto é compilado enquanto você joga ou na próxima vez.</string>
     <string name="s2_warm_starting">Começando…</string>
     <string name="s2_warm_progress">%1$d de %2$d pipelines</string>
     <string name="s2_warm_stopping">Parando: terminando as compilações em curso (%1$d de %2$d)</string>

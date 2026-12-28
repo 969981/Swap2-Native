@@ -22,7 +22,9 @@ enum { VKPG_CAP = 4,                // DM_VK_PSO_SLOTS default: compiles at once
        VKPG_MEM_FREE_MB = 2048,     // MemAvailable under which only one compile runs (DM_VK_PREWARM_MEM_MB's default: the share the game and the system keep) ...
        VKPG_MEM_PER_MB = 512,       // ... and above it one more for each of these (a compile's share of the driver's memory, hundreds of MB)
        VKPG_MAPS_BUDGET_PCT = 75,   // the memory maps' budget (vka_mapbudget.h VKMB_BUDGET_PCT, where compaction starts) ...
-       VKPG_MAPS_PER = 10000 };     // ... and the maps one more compile may take below it (three long Turnip compiles took ~14,000 each outside the guest block)
+       VKPG_MAPS_PER = 10000,       // ... and the maps one more compile may take below it (three long Turnip compiles took ~14,000 each outside the guest block)
+       VKPG_LONG_MEM_PER_MB = 1024, // local, the closed-game warm (vkpg_long_slots): a known long compile's share of the memory above VKPG_MEM_FREE_MB ...
+       VKPG_LONG_MAPS_PER = 15000 }; // ... and of the memory maps' room
 
 // Compiles that may run at once: at least 1 (the frame's pipelines must go on), at most cap; avail_mb 0 = MemAvailable not known, maps_max <= 0 or maps < 0 = the maps
 // not known: that bound is not applied
@@ -85,6 +87,28 @@ static inline int vkpg_may_enter_apart(const vkpg_state *s, int slots, int frame
     if (heavy) return s->frame_busy == 0;
     if (s->frame_heavy_wait > 0) return 0;   // draining the frame's compiles for its long one
     return s->frame_busy < slots;
+}
+
+// Local: the closed-game warm (nxhost_vk_warm), a process of its own with no game, no guest memory and no draw waiting. A known long compile runs alone in the game's
+// process because three of them took 58,619 of its 65,530 memory maps, of which the game itself held a good part; a warm holds about 4,300. There each long key stopped
+// the other three threads until it was done, and a list names its long shaders many times over: Ocarina of Time's 3,666 keys, 565 of a long shader on Qualcomm's 891.17.
+// So the warm runs as many long ones at once as memory and the maps have room for, by a larger share each than vkpg_slots gives an ordinary compile
+static inline int vkpg_long_slots(uint64_t avail_mb, long maps, long maps_max, int slots) {
+    int n = slots;
+    if (avail_mb) {
+        int m = avail_mb <= VKPG_MEM_FREE_MB ? 1 : 1 + (int)((avail_mb - VKPG_MEM_FREE_MB) / VKPG_LONG_MEM_PER_MB);
+        if (m < n) n = m;
+    }
+    if (maps_max > 0 && maps >= 0) {
+        long room = maps_max * VKPG_MAPS_BUDGET_PCT / 100 - maps;
+        long m = room <= 0 ? 1 : 1 + room / VKPG_LONG_MAPS_PER;
+        if (m < n) n = (int)m;
+    }
+    return n < 1 ? 1 : n;
+}
+static inline int vkpg_may_enter_closed(const vkpg_state *s, int slots, int long_slots, int heavy) {
+    if (slots < 1) slots = 1;
+    return s->busy < slots && (!heavy || s->heavy_busy < (long_slots < 1 ? 1 : long_slots));
 }
 
 // Which graphics draws wait (DM_VK_PSO_WAIT_MS) for a pipeline still being made in the background and which are skipped (Banana Native #660, MIT): a draw whose outputs later

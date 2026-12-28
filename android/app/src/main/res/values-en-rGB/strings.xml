@@ -835,6 +835,7 @@
     <string name="s2_gfx_mesh_note">On: the game draws everything. Off: much of the foliage, the falling leaves and some objects are not drawn, for more frames per second in heavy scenes.</string>
     <string name="s2_warm_title">Preparing %1$s\'s graphics</string>
     <string name="s2_warm_explain">Compiling the game\'s graphics pipelines for this phone\'s GPU driver, with the game closed, so the first minutes of play do not stop for them. Done once per driver and shader update; keep the phone charging.</string>
+    <string name="s2_warm_limit">This screen closes by itself after at most %1$d min; the rest is compiled while you play or the next time.</string>
     <string name="s2_warm_starting">Starting…</string>
     <string name="s2_warm_progress">%1$d of %2$d pipelines</string>
     <string name="s2_warm_stopping">Stopping: finishing the compiles under way (%1$d of %2$d)</string>

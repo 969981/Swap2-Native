@@ -835,6 +835,7 @@
     <string name="s2_gfx_mesh_note">Aan: de game tekent alles. Uit: veel van de begroeiing, de vallende bladeren en sommige objecten worden niet getekend, voor meer frames per seconde in zware scènes.</string>
     <string name="s2_warm_title">Graphics van %1$s voorbereiden</string>
     <string name="s2_warm_explain">De grafische pipelines van de game compileren voor de GPU-driver van deze telefoon, met de game gesloten, zodat de eerste minuten spelen er niet voor stilvallen. Eenmalig per driver- en shaderupdate; houd de telefoon aan de oplader.</string>
+    <string name="s2_warm_limit">Dit scherm sluit vanzelf na hoogstens %1$d min; de rest wordt gecompileerd terwijl je speelt of de volgende keer.</string>
     <string name="s2_warm_starting">Starten…</string>
     <string name="s2_warm_progress">%1$d van %2$d pipelines</string>
     <string name="s2_warm_stopping">Stoppen: lopende compilaties afronden (%1$d van %2$d)</string>
