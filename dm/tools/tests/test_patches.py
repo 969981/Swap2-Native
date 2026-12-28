@@ -7,6 +7,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import sys
 import tempfile
@@ -31,7 +32,7 @@ HEX = re.compile(r'[0-9a-f]+$')
 
 # Execute the driver's actual file discovery and registry without loading a game image.
 source = REPO / 'dm/tools/patch_nso.py'; tree = ast.parse(source.read_text())
-start = next(i for i, n in enumerate(tree.body) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == 'PATCH_FILES')
+start = next(i for i, n in enumerate(tree.body) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == 'SHARED')   # the shared files, then PATCH_FILES
 end = next(i for i, n in enumerate(tree.body[start:], start) if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == 'BUILD_ID')
 REGISTRY_CODE = compile(ast.Module(body=tree.body[start:end], type_ignores=[]), str(source), 'exec')
 
@@ -48,6 +49,11 @@ class Registry(unittest.TestCase):
                 for bid in getattr(m, kind, {}):
                     self.assertNotIn(bid, seen, f'{kind} of {bid} in {seen.get(bid)} and {p}'); seen[bid] = p
 
+    def test_host_gate_count_agrees(self):   # patch_nso.py leaves out OBS rows past HOST_OBS_MAX; hle.c gate_register stops the game past OBS_MAX
+        host = int(re.search(r'OBS_MAX = (\d+)', (REPO / 'dm/host/dm.h').read_text()).group(1))
+        tool = int(re.search(r'^HOST_OBS_MAX = (\d+)', source.read_text(), re.M).group(1))
+        self.assertEqual(tool, host, 'patch_nso.py HOST_OBS_MAX and dm/host/dm.h OBS_MAX differ')
+
     def test_entry_forms(self):
         for p, m in MODS.items():
             for bid, cuts in getattr(m, 'CUTS', {}).items():
@@ -63,7 +69,7 @@ class Registry(unittest.TestCase):
                 self.assertRegex(bid, r'^[0-9a-f]{32}$')
                 self.assertEqual(len(names), len(set(names)))
                 for name in names: self.assertRegex(name, r'^[A-Z][A-Z0-9_]*$')
-            self.assertFalse({k for k in vars(m) if k.isupper() and k not in ('CUTS', 'OBS', 'FRAME_STEP', 'CAPABILITIES', 'MATCH_CUTS', 'BINDING')} - set(dir(__import__('nso_asm'))),
+            self.assertFalse({k for k in vars(m) if k.isupper() and not k.startswith('_') and k not in ('CUTS', 'OBS', 'FRAME_STEP', 'STUBS', 'CAPABILITIES', 'MATCH_CUTS', 'MATCH_STUBS', 'NATIVE_UE_MALLOC', 'BINDING')} - set(dir(__import__('nso_asm'))),
                              f'{p}: a table patch_nso.py does not read')
             # every patch file states each patch's binding (docs_patches.py "Binding"), and no goal is tighter than the binding now
             self.assertTrue(getattr(m, 'BINDING', None), f'{p}: no BINDING (docs/agents/game-patches.md, "Binding")')
@@ -92,17 +98,211 @@ class Registry(unittest.TestCase):
                 self.assertTrue(rules)
                 for rule in rules: validate(rule)
 
+    def test_engine_rules(self):
+        # engine-wide rules (engine_patches.py): function-matched cuts of a game's own modules, never of Nintendo's sdk, whatever the profile
+        from nso_match import validate
+        m = runpy.run_path(str(REPO / 'dm/tools/engine_patches.py'))
+        self.assertTrue(m['MATCH_CUTS'])
+        self.assertFalse({k for k in m if k.isupper()} - {'MATCH_CUTS'}, 'engine_patches.py holds only MATCH_CUTS: no build-keyed tables')
+        for module, rules in m['MATCH_CUTS'].items():
+            self.assertNotEqual(module, 'sdk', "Nintendo's SDK fixes belong in sdk_patches.py")
+            for rule in rules: validate(rule)
+
+    def _make_fde_image(self, fns):
+        import struct
+        out = bytearray(0x4000)
+        struct.pack_into('<I', out, 4, 0x20)
+        out[0x20:0x24] = b'MOD0'
+        struct.pack_into('<ii', out, 0x30, 0x3000 - 0x20, 0x300c + len(fns) * 8 - 0x20)
+        out[0x3000:0x3004] = bytes((1, 0x1b, 3, 0x3b))
+        struct.pack_into('<iI', out, 0x3004, 0x3200 - 0x3004, len(fns))
+        struct.pack_into('<II', out, 0x3200, 16, 0)
+        out[0x3208:0x3211] = b'\x01zR\0\x04\x78\x1e\x01\x1b'
+        for i, (s, ws) in enumerate(sorted(fns.items())):
+            struct.pack_into('<' + 'I' * len(ws), out, s, *ws)
+            fde = 0x3240 + i * 24
+            struct.pack_into('<ii', out, 0x300c + i * 8, s - 0x3000, fde - 0x3000)
+            struct.pack_into('<IIiI', out, fde, 16, fde + 4 - 0x3200, s - (fde + 8), len(ws) * 4)
+        return out
+
     def test_sdk_wide_rules_change_what_their_names_say(self):
-        # the rules were taken from registered SDK cuts, and the builds they reproduce exactly have no row any more: each cut replaces the constant its rule names (0x3fe00000, the node
-        # area; 0x400000, 0x2000000 and 0x40000000, the alignments of the 4 MB, 32 MB and 1 GB classes; as movz or orr from wzr) with the reviewed one (62 MB; SDK 20's 2 MB) in the same register
+        # Every SDK-wide rule locates its target structurally (or by reviewed loop bytes for placement), preserving destination registers.
+        # Verify positive matches, non-overlap between old_vamm and align, and fail-closed rejection on broken invariants.
+        import nso_asm, nso_match
         m = MODS[REPO / 'dm/tools/sdk_patches.py']
-        words = {m.node_area: ({'08fca752', '09fca752', 'e8230b32', 'e9230b32'}, {'087ca052', '097ca052'}),
-                 m.alignment: ({'0808a052', 'e8030a32', '0b40a052', 'eb030732', '0a00a852', 'ea030232'}, {'0804a052', '0b04a052', '0a04a052'})}
+        rules = {r['name']: r for r in m.MATCH_CUTS['sdk']}
         for rule in m.MATCH_CUTS['sdk']:
-            old_words, new_words = words[rule['name']]
-            for delta, old, new, why in rule['cuts']:
-                self.assertIn(old, old_words, why); self.assertIn(new, new_words, why)
-                self.assertEqual(int(old[:2], 16) & 31, int(new[:2], 16) & 31, why)
+            with self.subTest(rule=rule['name']):
+                self.assertTrue(callable(rule.get('locate')))
+
+        NOP = 0xd503201f
+
+        make_sdk_image = self._make_fde_image
+
+        def make_node_fn(start, *, rd0=8, rd1=9, orr=False, stp_limit=False, with_stp12=True, with_limit_store=True):
+            ws = [NOP] * 50
+            c0 = (0x320b23e0 if orr else 0x52a7fc00) | rd0
+            c1 = (0x320b23e0 if orr else 0x52a7fc00) | rd1
+            ws[4] = c0
+            ws[6] = 0x8b000020 | (rd0 << 16) | rd0   # add x<rd0>, x1, x<rd0>
+            if with_stp12:
+                ws[8] = 0xa9000801                    # stp x1, x2, [x0]
+            if with_limit_store:
+                ws[10] = (0xa9028000 | rd0) if stp_limit else (0xf9001400 | rd0)
+            ws[12] = nso_asm.BL(start + 48, 0x100)
+            ws[30] = c1
+            ws[32] = 0xa9020000 | (rd1 << 10)         # stp x0, x<rd1>, [x0, #0x20]
+            ws[49] = 0xd65f03c0
+            return ws
+
+        def make_old_vamm_node_fn(
+            start,
+            *,
+            rd0=9,
+            rd1=10,
+            orr=True,
+            direct_limit_store=False,
+            pad=0,
+            with_stp_base_size=True,
+            with_limit_store=True,
+            with_unit_heap=True,
+            with_occ_store=True,
+            with_sentinel=True,
+            alloc_helper=0x100,
+        ):
+            ws = [NOP] * (56 + pad)
+            p = pad
+            c0 = (0x320203e0 if orr else 0x52a80000) | rd0
+            c1 = (0x320203e0 if orr else 0x52a80000) | rd1
+            ws[p + 1] = 0xaa0003f4                                # mov x20, x0
+            ws[p + 2] = 0xaa0103e8                                # mov x8, x1
+            ws[p + 3] = 0x321403e1 if orr else 0x52820001         # mov w1, #0x1000
+            ws[p + 4] = 0xaa1403f5                                # mov x21, x20
+            ws[p + 5] = c0
+            if with_stp_base_size:
+                ws[p + 6] = 0xa9000a88                            # stp x8, x2, [x20]
+            ws[p + 7] = 0x8b000100 | (rd0 << 16) | rd0            # add x<rd0>, x8, x<rd0>
+            if with_limit_store:
+                if direct_limit_store:
+                    ws[p + 9] = 0xf9001680 | rd0                  # str x<rd0>, [x20, #0x28]
+                else:
+                    ws[p + 8] = 0xf8018ea8                        # str x8, [x21, #0x18]!
+                    ws[p + 9] = 0xf9000aa0 | rd0                  # str x<rd0>, [x21, #0x10]
+            ws[p + 11] = nso_asm.BL(start + (p + 11) * 4, 0x140)  # bl AllocateMemoryPages
+            if with_unit_heap:
+                ws[p + 16] = 0x321403e1 if orr else 0x52820001    # mov w1, #0x1000
+                ws[p + 17] = 0x321c07e2 if orr else 0x52800602    # mov w2, #0x30
+            ws[p + 20] = nso_asm.BL(start + (p + 20) * 4, 0x180)  # bl UnitHeap::Initialize
+            ws[p + 24] = nso_asm.BL(start + (p + 24) * 4, alloc_helper)  # bl alloc_node
+            ws[p + 28] = c1
+            if with_occ_store:
+                ws[p + 30] = 0xa9020109 | (rd1 << 10)             # stp x9, x<rd1>, [x8, #0x20]
+            if with_sentinel:
+                ws[p + 36] = 0xa9027d09                           # stp x9, xzr, [x8, #0x20]
+            ws[p + 55] = 0xd65f03c0
+            return ws, (p + 5) * 4, (p + 28) * 4
+
+        def make_align_fn(start=0x400, *, r32m=11, r1g=10, r4m=8, mid=10, out=10, sz_hi=20, sz_mid=20, orr=False, with_csel=True, with_guard=True, alloc_helper=0x100):
+            ws = [NOP] * 60
+            ws[4] = nso_asm.BL(start + 16, alloc_helper)
+            ws[10] = 0xd35efc00 | (sz_hi << 5) | 10   # lsr x10, x<sz_hi>, #0x1e
+            ws[11] = 0xd359fc00 | (sz_mid << 5) | 9   # lsr x9, x<sz_mid>, #0x19
+            ws[12] = (0x320703e0 if orr else 0x52a04000) | r32m
+            ws[14] = (0x320203e0 if orr else 0x52a80000) | r1g
+            ws[16] = (0x320a03e0 if orr else 0x52a00800) | r4m
+            if with_csel:
+                ws[17] = 0x9a800000 | (r1g << 16) | (r32m << 5) | mid
+                ws[19] = 0x9a800000 | (mid << 16) | (r4m << 5) | out
+            if with_guard:
+                ws[24] = 0xb2402c00 | (out << 5) | 9   # orr x9, x<out>, #0xfff
+                ws[25] = 0xcb0003e0 | (out << 16) | out
+            ws[59] = 0xd65f03c0
+            return ws
+
+        vamm_rule, node_rule, align_rule = rules[m.old_vamm], rules[m.node_area], rules[m.alignment]
+        # The old allocator also matches the structural size-class test. Only
+        # a complete old constructor + allocator pair owns its 1 GB instruction.
+        old_ctor, c0_off, c1_off = make_old_vamm_node_fn(0x200)
+        img_old = make_sdk_image({
+            0x100: [0xd65f03c0], 0x140: [0xd65f03c0], 0x180: [0xd65f03c0],
+            0x200: old_ctor, 0x400: make_align_fn(0x400, orr=True),
+        })
+        def resolve_sdk(data):
+            return nso_match.resolve(data, 0x2000, m.MATCH_CUTS['sdk'], lambda _: None, red=False)
+        self.assertEqual(
+            [(c[0], c[2]) for c in resolve_sdk(img_old)],
+            [(0x200 + c0_off, '0980a052'), (0x200 + c1_off, '0a80a052'), (0x438, '0a40a052')],
+        )
+        # SDK 5 copies x0 and x1 like the older constructor but reserves 0x3fe00000.
+        # It gets the 62 MiB node area and all three 2 MiB alignment cuts together.
+        saved, limit, occupied = make_old_vamm_node_fn(0x200, direct_limit_store=True)
+        saved[limit // 4], saved[occupied // 4] = 0x320b23e9, 0x320b23ea
+        self.assertEqual(
+            [(c[0], c[2]) for c in resolve_sdk(make_sdk_image({
+                0x100: [0xd65f03c0], 0x140: [0xd65f03c0], 0x180: [0xd65f03c0],
+                0x200: saved, 0x400: make_align_fn(0x400, orr=True),
+            }))],
+            [(0x200 + limit, '097ca052'), (0x200 + occupied, '0a7ca052'),
+             (0x430, '0b04a052'), (0x438, '0a04a052'), (0x440, '0804a052')],
+        )
+        # Without the 0x40000000 constructor, align() owns all three size classes.
+        self.assertEqual(
+            [c[2] for c in resolve_sdk(make_sdk_image({0x100: [0xd65f03c0], 0x400: make_align_fn(0x400, orr=True)}))],
+            ['0b04a052', '0a04a052', '0804a052'],
+        )
+        # Reallocated registers, shifted prologue, movz encoding, and direct [x20, #0x28] limit store.
+        old_ctor2, c0_off2, c1_off2 = make_old_vamm_node_fn(0x200, rd0=12, rd1=13, orr=False, direct_limit_store=True, pad=4)
+        img_old2 = make_sdk_image({
+            0x100: [0xd65f03c0], 0x140: [0xd65f03c0], 0x180: [0xd65f03c0],
+            0x200: old_ctor2, 0x400: make_align_fn(0x400, r32m=15, r1g=14, r4m=13, mid=12, out=11, orr=False),
+        })
+        self.assertEqual(
+            [(c[0], c[2]) for c in resolve_sdk(img_old2)],
+            [(0x200 + c0_off2, '0c80a052'), (0x200 + c1_off2, '0d80a052'), (0x438, '0e40a052')],
+        )
+
+        for label, fns, exp_offs, exp_news in [
+            ('node_mov_reallocated_regs', {0x100: [0xd65f03c0], 0x400: make_node_fn(0x400, rd0=12, rd1=14)},
+             [0x400 + 16, 0x400 + 120], ['0c7ca052', '0e7ca052']),
+            ('node_orr_stp_limit', {0x100: [0xd65f03c0], 0x400: make_node_fn(0x400, orr=True, stp_limit=True)},
+             [0x400 + 16, 0x400 + 120], ['087ca052', '097ca052']),
+        ]:
+            with self.subTest(pos=label):
+                cuts = nso_match.resolve(make_sdk_image(fns), 0x2000, [node_rule], lambda _: None, red=False)
+                self.assertEqual([c[0] for c in cuts], exp_offs)
+                self.assertEqual([c[2] for c in cuts], exp_news)
+
+        for label, fns, exp_news in [
+            ('align_mov_reallocated', {0x100: [0xd65f03c0], 0x400: make_align_fn(0x400, r32m=15, r1g=14, r4m=13, mid=12, out=11)},
+             ['0f04a052', '0e04a052', '0d04a052']),
+            ('align_orr', {0x100: [0xd65f03c0], 0x400: make_align_fn(0x400, orr=True)},
+             ['0b04a052', '0a04a052', '0804a052']),
+        ]:
+            with self.subTest(pos=label):
+                cuts = nso_match.resolve(make_sdk_image(fns), 0x2000, [align_rule], lambda _: None, red=False)
+                self.assertEqual([c[2] for c in cuts], exp_news)
+
+        helpers = {0x100: [0xd65f03c0], 0x140: [0xd65f03c0], 0x180: [0xd65f03c0], 0x1c0: [0xd65f03c0]}
+        for label, rule, fns in [
+            ('old_vamm_missing_stp_base_size', vamm_rule, {**helpers, 0x200: make_old_vamm_node_fn(0x200, with_stp_base_size=False)[0], 0x400: make_align_fn(0x400, orr=True)}),
+            ('old_vamm_missing_limit_store', vamm_rule, {**helpers, 0x200: make_old_vamm_node_fn(0x200, with_limit_store=False)[0], 0x400: make_align_fn(0x400, orr=True)}),
+            ('old_vamm_missing_unit_heap', vamm_rule, {**helpers, 0x200: make_old_vamm_node_fn(0x200, with_unit_heap=False)[0], 0x400: make_align_fn(0x400, orr=True)}),
+            ('old_vamm_missing_occ_store', vamm_rule, {**helpers, 0x200: make_old_vamm_node_fn(0x200, with_occ_store=False)[0], 0x400: make_align_fn(0x400, orr=True)}),
+            ('old_vamm_missing_sentinel', vamm_rule, {**helpers, 0x200: make_old_vamm_node_fn(0x200, with_sentinel=False)[0], 0x400: make_align_fn(0x400, orr=True)}),
+            ('old_vamm_no_shared_callee', vamm_rule, {**helpers, 0x200: make_old_vamm_node_fn(0x200, alloc_helper=0x100)[0], 0x400: make_align_fn(0x400, orr=True, alloc_helper=0x1c0)}),
+            ('old_vamm_no_align', vamm_rule, {**helpers, 0x200: make_old_vamm_node_fn(0x200)[0]}),
+            ('old_vamm_ambiguous', vamm_rule, {**helpers, 0x200: make_old_vamm_node_fn(0x200)[0], 0x600: make_old_vamm_node_fn(0x600)[0], 0x400: make_align_fn(0x400, orr=True)}),
+            ('node_mixed_ambiguous', node_rule, {**helpers, 0x200: saved, 0x400: make_node_fn(0x400)}),
+            ('node_missing_stp12', node_rule, {0x100: [0xd65f03c0], 0x400: make_node_fn(0x400, with_stp12=False)}),
+            ('node_missing_limit_store', node_rule, {0x100: [0xd65f03c0], 0x400: make_node_fn(0x400, with_limit_store=False)}),
+            ('node_ambiguous', node_rule, {0x100: [0xd65f03c0], 0x400: make_node_fn(0x400), 0x600: make_node_fn(0x600)}),
+            ('align_mismatched_sz_reg', align_rule, {0x100: [0xd65f03c0], 0x400: make_align_fn(0x400, sz_hi=20, sz_mid=19)}),
+            ('align_no_csel', align_rule, {0x100: [0xd65f03c0], 0x400: make_align_fn(0x400, with_csel=False)}),
+            ('align_no_guard', align_rule, {0x100: [0xd65f03c0], 0x400: make_align_fn(0x400, with_guard=False)}),
+            ('align_ambiguous', align_rule, {0x100: [0xd65f03c0], 0x400: make_align_fn(0x400), 0x600: make_align_fn(0x600)}),
+        ]:
+            with self.subTest(neg=label):
+                self.assertEqual(nso_match.resolve(make_sdk_image(fns), 0x2000, [rule], lambda _: None, red=False), [])
 
     def test_game_files_name_their_own_builds(self):
         for p, m in MODS.items():
@@ -124,7 +324,7 @@ class ExternalRegistry(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()); self.addCleanup(shutil.rmtree, self.tmp)
         self.tools = self.tmp / 'repo/tools'; self.tools.mkdir(parents=True)
-        (self.tools / 'sdk_patches.py').write_text('')
+        (self.tools / 'sdk_patches.py').write_text(''); (self.tools / 'engine_patches.py').write_text('')
         self.gid = '0100000000000000'
         self.external = self.tmp / 'profiles'
 
@@ -195,11 +395,11 @@ class RewriteKey(unittest.TestCase):
         for bid, m in builds_of(gid).items():
             if m in ('main', 'sdk'): (tmp / m).write_bytes(b'NSO0' + bytes(0x3c) + bytes.fromhex(bid))
         got = nsp.patch_files(REPO, tmp, ['main', 'sdk'])
-        self.assertEqual(got, [REPO / 'dm/tools/sdk_patches.py', REPO / 'dm/games' / gid / 'patches.py'])
+        self.assertEqual(got, [REPO / 'dm/tools/sdk_patches.py', REPO / 'dm/tools/engine_patches.py', REPO / 'dm/games' / gid / 'patches.py'])
         (tmp / 'main').write_bytes(b'NSO0' + bytes(0x3c) + bytes(16)); (tmp / 'sdk').write_bytes(b'NSO0' + bytes(0x3c) + bytes(16))
-        sdk_wide = REPO / 'dm/tools/sdk_patches.py'   # its SDK-wide MATCH_CUTS apply to any build, so it always counts
-        self.assertEqual(nsp.patch_files(REPO, tmp, ['main', 'sdk']), [sdk_wide])   # an unregistered build: no game's patch file counts
-        self.assertEqual(nsp.patch_files(REPO, tmp, ['main', 'sdk'], gid), [sdk_wide, REPO / 'dm/games' / gid / 'patches.py'])
+        sdk_wide = [REPO / 'dm/tools/sdk_patches.py', REPO / 'dm/tools/engine_patches.py']   # their SDK-wide and engine-wide MATCH_CUTS apply to any build, so they always count
+        self.assertEqual(nsp.patch_files(REPO, tmp, ['main', 'sdk']), sdk_wide)   # an unregistered build: no game's patch file counts
+        self.assertEqual(nsp.patch_files(REPO, tmp, ['main', 'sdk'], gid), sdk_wide + [REPO / 'dm/games' / gid / 'patches.py'])
         g = game.load(gid)
         self.assertNotIn(REPO / 'dm/games' / gid / 'patches.py', nsp.profile_files(g))   # only the rewrite step reads it
 
@@ -212,14 +412,213 @@ class RewriteKey(unittest.TestCase):
         mine, other = tmp / 'profiles/0100000000000000/patches.py', tmp / 'profiles/0100000000000001/patches.py'
         for f, text in ((mine, f"CUTS = {{'{bid}': []}}\n"), (other, "CUTS = {'" + '6f' * 16 + "': []}\n")):
             f.parent.mkdir(parents=True); f.write_text(text)
-        sdk_wide = REPO / 'dm/tools/sdk_patches.py'
+        sdk_wide = [REPO / 'dm/tools/sdk_patches.py', REPO / 'dm/tools/engine_patches.py']
         with mock.patch.dict(os.environ, {'DM_GAMES_DIR': str(tmp / 'profiles')}):
-            self.assertEqual(nsp.patch_files(REPO, tmp / 'exe', ['main']), [sdk_wide, mine])   # of the games' files, only the one that names the module's build
-            self.assertEqual(nsp.patch_files(REPO, tmp / 'exe', ['main'], '0100000000000001'), [sdk_wide, mine, other])   # the selected game's file counts for any build
+            self.assertEqual(nsp.patch_files(REPO, tmp / 'exe', ['main']), sdk_wide + [mine])   # of the games' files, only the one that names the module's build
+            self.assertEqual(nsp.patch_files(REPO, tmp / 'exe', ['main'], '0100000000000001'), sdk_wide + [mine, other])   # the selected game's file counts for any build
         with mock.patch.dict(os.environ, {'DM_GAMES_DIR': ''}):
-            self.assertEqual(nsp.patch_files(REPO, tmp / 'exe', ['main']), [sdk_wide])
+            self.assertEqual(nsp.patch_files(REPO, tmp / 'exe', ['main']), sdk_wide)
         with mock.patch.dict(os.environ, {'DM_GAMES_DIR': os.pathsep.join([str(tmp / 'profiles')] * 2)}):
-            self.assertEqual(nsp.patch_files(REPO, tmp / 'exe', ['main']), [sdk_wide, mine])
+            self.assertEqual(nsp.patch_files(REPO, tmp / 'exe', ['main']), sdk_wide + [mine])
+
+
+def _synth_module(*, funcs, code_writes=(), ro_writes=(), imports=(), relas=(), text_end=0x2000, img_size=0x6000):
+    """Build a minimal synthetic Module with MOD0, DT_JMPREL PLT imports, DT_RELA, code, and rodata."""
+    import struct
+    img = bytearray(img_size)
+    # MOD0 at 0x10 pointing to DT_DYNAMIC at text_end + 0x100
+    dyn = text_end + 0x100
+    struct.pack_into('<I', img, 4, 0x10)
+    img[0x10:0x14] = b'MOD0'
+    struct.pack_into('<i', img, 0x14, dyn - 0x10)
+    strtab, symtab, jmprel, rela_base, got_base = (
+        text_end + 0x200, text_end + 0x600, text_end + 0xa00, text_end + 0xd00, text_end + 0x1000
+    )
+    for off, words in code_writes:
+        struct.pack_into(f'<{len(words)}I', img, off, *words)
+    for off, data in ro_writes:
+        img[off:off + len(data)] = data
+    dyn_entries = []
+    if imports:
+        dyn_entries.extend([(5, strtab), (6, symtab), (23, jmprel), (2, 24 * len(imports)), (20, 7)])
+        s_pos = strtab + 1
+        for idx, (plt_pc, sym_name) in enumerate(imports, 1):
+            raw = sym_name.encode('ascii') + b'\0'
+            img[s_pos:s_pos + len(raw)] = raw
+            struct.pack_into('<I', img, symtab + idx * 24, s_pos - strtab)
+            s_pos += len(raw)
+            got = got_base + idx * 8
+            struct.pack_into('<QQq', img, jmprel + (idx - 1) * 24, got, (idx << 32) | 1026, 0)
+            imm = ((got & ~0xfff) - (plt_pc & ~0xfff)) >> 12
+            lo = (got & 0xfff) // 8
+            struct.pack_into('<4I', img, plt_pc,
+                             0x90000010 | ((imm & 3) << 29) | (((imm >> 2) & 0x7ffff) << 5),
+                             0xf9400211 | (lo << 10),
+                             0x91000210 | ((lo * 8) << 10),
+                             0xd61f0220)
+    if relas:
+        dyn_entries.extend([(7, rela_base), (8, 24 * len(relas))])
+        for idx, (slot, target) in enumerate(relas):
+            struct.pack_into('<QQq', img, rela_base + idx * 24, slot, 1027, target)
+    if dyn_entries:
+        dyn_entries.append((0, 0))
+        for i, (t, v) in enumerate(dyn_entries):
+            struct.pack_into('<qQ', img, dyn + i * 16, t, v)
+    from nso_match import Image
+    mod = Image.__new__(Image)
+    mod.image, mod.text_end, mod.functions = bytes(img), text_end, dict(funcs)
+    mod.imports, mod.bodies, mod.fingerprints = None, {}, {}
+    return mod
+
+
+def _add_imm_enc(rd, rn, imm):
+    return 0x91000000 | ((imm & 0xfff) << 10) | (rn << 5) | rd
+
+
+class UnityFmodDoubleStart(unittest.TestCase):
+    def test_unity_fmod_output_stream_double_start_locator(self):
+        import engine_patches
+        import nso_asm
+        from nso_match import MatchError
+
+        rules = [
+            r for r in engine_patches.MATCH_CUTS['main']
+            if r.get('locate') is engine_patches._locate_unity_fmod_output_stream_double_start
+        ]
+        self.assertEqual(len(rules), 1)
+        rule = rules[0]
+        locate = rule['locate']
+
+        open_sym = '_ZN2nn5audio16OpenOutputStreamEPNS0_16OutputStreamTypeEPvmRKNS0_15AudioDeviceNameERKNS0_12StreamFormatEi'
+        state_sym = '_ZN2nn5audio20GetOutputStreamStateEPKNS0_16OutputStreamTypeE'
+        start_sym = '_ZN2nn5audio17StartOutputStreamEPNS0_16OutputStreamTypeE'
+
+        open_plt, state_plt, start_plt = 0x100, 0x120, 0x140
+        poll_fn, other_fn = 0x300, 0x340
+        cb_fn, init_fn, init2_fn = 0x400, 0x500, 0x600
+        mov_w0_wzr = 0x2a1f03e0
+        cmp_w0_1 = 0x7100041f
+        bne_12 = 0x54000061
+        ret = 0xd65f03c0
+
+        def build(*, init_ws=None, cb_ws=None, extra_init_ws=None, drop_import=None,
+                  init_poll=poll_fn, cb_poll=poll_fn, cb_tail=True, reg_setup_stream=None,
+                  reg_setup_poll=None, init_ret_zero=True, ext_branch_to_interior=False):
+            if reg_setup_stream is None:
+                reg_setup_stream = nso_asm.MOVX(0, 21)
+            if reg_setup_poll is None:
+                reg_setup_poll = nso_asm.MOVX(0, 19)
+            if init_ws is None:
+                # 0x00: optional external branch into interior (+0x18) or nop
+                # 0x04: bl OpenOutputStream
+                # 0x08: bl GetOutputStreamState  (cut start, +0x08)
+                # 0x0c: cmp w0, #1
+                # 0x10: b.ne +0xc
+                # 0x14: mov x0, x21
+                # 0x18: bl StartOutputStream
+                # 0x1c: mov x0, x19
+                # 0x20: bl poll_fn
+                # 0x24: mov w0, wzr
+                # 0x28: ret
+                head = nso_asm.BEQ(init_fn, init_fn + 0x18) if ext_branch_to_interior else nso_asm.NOP
+                init_ws = [
+                    head,
+                    nso_asm.BL(init_fn + 0x04, open_plt),
+                    nso_asm.BL(init_fn + 0x08, state_plt),
+                    cmp_w0_1,
+                    bne_12,
+                    reg_setup_stream,
+                    nso_asm.BL(init_fn + 0x18, start_plt),
+                    reg_setup_poll,
+                    nso_asm.BL(init_fn + 0x20, init_poll),
+                    mov_w0_wzr if init_ret_zero else nso_asm.NOP,
+                    ret,
+                ]
+            if cb_ws is None:
+                cb_branch = (nso_asm.B if cb_tail else nso_asm.BL)(cb_fn + 0x20, cb_poll)
+                cb_ws = [
+                    nso_asm.BL(cb_fn + 0x00, state_plt),
+                    cmp_w0_1,
+                    bne_12,
+                    nso_asm.MOVX(0, 20),
+                    nso_asm.BL(cb_fn + 0x10, start_plt),
+                    nso_asm.MOVX(0, 19),
+                    nso_asm.NOP,
+                    nso_asm.NOP,
+                    cb_branch,
+                    ret,
+                ]
+            funcs = {
+                poll_fn: poll_fn + 8,
+                other_fn: other_fn + 8,
+                cb_fn: cb_fn + 4 * len(cb_ws),
+                init_fn: init_fn + 4 * len(init_ws),
+            }
+            code_writes = [
+                (poll_fn, [nso_asm.NOP, ret]),
+                (other_fn, [nso_asm.NOP, ret]),
+                (cb_fn, cb_ws),
+                (init_fn, init_ws),
+            ]
+            if extra_init_ws is not None:
+                funcs[init2_fn] = init2_fn + 4 * len(extra_init_ws)
+                code_writes.append((init2_fn, extra_init_ws))
+            imps = [(open_plt, open_sym), (state_plt, state_sym), (start_plt, start_sym)]
+            if drop_import is not None:
+                imps = [p for p in imps if p[1] != drop_import]
+            return _synth_module(funcs=funcs, code_writes=code_writes, imports=imps)
+
+        # Canonical Unity 6000.0 layout matches and cuts the 7 premature start instructions (5 + 2).
+        mod = build()
+        start, cuts = locate(mod)
+        self.assertEqual(start, init_fn)
+        self.assertEqual(len(cuts), 2)
+        self.assertEqual((cuts[0][0], len(bytes.fromhex(cuts[0][1])), cuts[0][2]), (0x08, 20, '1f2003d5' * 5))
+        self.assertEqual((cuts[1][0], len(bytes.fromhex(cuts[1][1])), cuts[1][2]), (0x1c, 8, '1f2003d5' * 2))
+        matched = mod.match_patch(rule)   # (what patch_nso.py's resolve calls)
+        self.assertEqual([(o, n) for o, _, n, _ in matched], [
+            (init_fn + 0x08, '1f2003d5' * 5),
+            (init_fn + 0x1c, '1f2003d5' * 2),
+        ])
+
+        # Register / addressing variation (`add x0, x19, #0x38`, non-tail `bl` in startCallback).
+        mod_var = build(
+            reg_setup_stream=_add_imm_enc(0, 22, 0x3b8),
+            reg_setup_poll=nso_asm.MOVX(0, 20),
+            cb_tail=False,
+        )
+        start_v, cuts_v = locate(mod_var)
+        self.assertEqual(start_v, init_fn)
+        self.assertEqual([(c[0], c[2]) for c in cuts_v], [(0x08, '1f2003d5' * 5), (0x1c, '1f2003d5' * 2)])
+
+        # Fail-closed cases: Unity 6000.3 fixed build (no StartOutputStream in init), mismatched target,
+        # missing mov w0, wzr, external branch into cut interior, missing import, or duplicate init match.
+        fixed_init = [nso_asm.NOP, nso_asm.BL(init_fn + 0x04, open_plt), mov_w0_wzr, ret]
+        dup_init = [
+            nso_asm.NOP,
+            nso_asm.BL(init2_fn + 0x04, open_plt),
+            nso_asm.BL(init2_fn + 0x08, state_plt),
+            cmp_w0_1,
+            bne_12,
+            nso_asm.MOVX(0, 21),
+            nso_asm.BL(init2_fn + 0x18, start_plt),
+            nso_asm.MOVX(0, 19),
+            nso_asm.BL(init2_fn + 0x20, poll_fn),
+            mov_w0_wzr,
+            ret,
+        ]
+        bad_cases = {
+            'unity_6000_3_fixed': build(init_ws=fixed_init),
+            'different_poll_target': build(cb_poll=other_fn),
+            'missing_mov_w0_wzr': build(init_ret_zero=False),
+            'external_branch_into_interior': build(ext_branch_to_interior=True),
+            'missing_open_import': build(drop_import=open_sym),
+            'duplicate_init_match': build(extra_init_ws=dup_init),
+        }
+        for label, bad_mod in bad_cases.items():
+            with self.subTest(bad=label):
+                with self.assertRaises(MatchError):
+                    locate(bad_mod)
 
 
 if __name__ == '__main__':

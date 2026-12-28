@@ -1,0 +1,16 @@
+# The Legend of Zelda: Ocarina of Time (Switch 2), update v131072, module main (NSO build ID e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348).
+# Opt-in memory saver (mod.tsv android_default off): the game's texture heap is 1024 MiB instead of the RomFS HeapDef's 2400 MiB (pool 129, 2432 MiB with 32 MiB of
+# compaction work), sized in agl::TextureDataMgr::InitializeHeap (main+0xf4c580, called from main+0x31bd9f8). The game note lists "the game's own 2.4 GiB" as a lead
+# for the Kokiri Forest RAM kill on 8 GB phones. The first word drops the store of HeapDef's size, so the code's own default is used; the second sets that default
+# (256 MiB in the game) to 1024 MiB.
+#   main+0x31bd96c  f90023e0 str x0,[sp,#0x40]               becomes  d503201f nop
+#   main+0x31bd908  52a20008 movz w8,#0x1000,lsl #16 (256 MiB) becomes 52a80008 movz w8,#0x4000,lsl #16 (1024 MiB)
+# On Switch 1 consoles the game rarely filled more than 650-800 MiB of the heap, and 512 MiB gave GPU errors (the fork's issue #11), so 1024 MiB is the smallest
+# offered. Offsets and original words from sthifen/Oot-GonDog (MIT; games/oot-test/patches/95-texture-memory.ini) for this same build, whose loader checks the
+# original words; not yet checked by disassembly here (no dump of main on the Mac on 2026-12-28).
+@nsobid-e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348
+@flag offset_shift 0x100
+@enabled
+031bd96c 1f2003d5
+031bd908 0800a852
+@stop

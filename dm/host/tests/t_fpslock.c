@@ -232,6 +232,12 @@ static void sead_rate_check(void) {
     nxhost_fps_decouple_set(0); atomic_fetch_add(&g_presents, 1); sead_locked_at(lr, L, at(3 + 4.0 / 30)); assert(ctl[0x14] == 60 && !g_lk.addr);   // off: the game's own back
     nxhost_fps_decouple_set(1); atomic_fetch_add(&g_presents, 1); sead_locked_at(lr, L, at(3.5)); assert(ctl[0x14] == 60);   // on again: a fresh measurement
     atomic_fetch_add(&g_presents, 1); sead_locked_at(lr, L, at(3.55)); assert(ctl[0x14] == 20);
+    // The floating-point step (sead_step, fps_decouple step): 60 / the measured rate written into s0, the low word of q0 (r[32]); off, or a value that is no step, left alone
+    uint64_t sr[64] = {0}; float f; memset(&g_sr, 0, sizeof g_sr); nxhost_fps_decouple_set(1);
+    f = 1.0f; memcpy(&sr[32], &f, 4); atomic_fetch_add(&g_presents, 1); sead_step_at(sr, at(4)); memcpy(&f, &sr[32], 4); assert(f == 1.0f);   // the first frame: its own
+    f = 1.0f; memcpy(&sr[32], &f, 4); atomic_fetch_add(&g_presents, 1); sead_step_at(sr, at(4 + 1.0 / 30)); memcpy(&f, &sr[32], 4); assert(fabsf(f - 2.0f) < 1e-6f);   // 30 fps: two sixtieths
+    f = 0.0f; memcpy(&sr[32], &f, 4); atomic_fetch_add(&g_presents, 1); sead_step_at(sr, at(4 + 2.0 / 30)); memcpy(&f, &sr[32], 4); assert(f == 0.0f && !g_sr.last.tv_sec);   // not a step
+    nxhost_fps_decouple_set(0); f = 1.0f; memcpy(&sr[32], &f, 4); atomic_fetch_add(&g_presents, 1); sead_step_at(sr, at(5)); memcpy(&f, &sr[32], 4); assert(f == 1.0f);   // off: the game's own
 }
 
 // The search for Frostbite's class name stays inside a front-patch module's file image: its .bss is not read (here it cannot be; nxnative cd73c64c)

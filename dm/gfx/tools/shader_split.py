@@ -362,6 +362,37 @@ def ndsr_shaders(d, label):
     return out
 
 
+def roulibr_networks(d, label, tag, version=None):
+    """Compute shaders of a Rouleau pack (roulibr_nvn.dat: Tears of the Kingdom's Switch 2 Edition movie upscaler): control sections that point at their code right after
+    them (+0x30 its length, +0x44 the code's); version: the control's +8 word when the caller knows it (Banana Native 6d6cfc24, MIT)"""
+    out = []
+    for m in re.finditer(re.escape(CTL_MAGIC), d):
+        c = m.start()
+        if c + NVN2_KEY_CTL > len(d) or not nvn2_ctl(d[c:c + NVN2_KEY_CTL]): continue
+        if version is not None and struct.unpack_from('<I', d, c + 8)[0] != version: continue
+        rel, n = struct.unpack_from('<Q', d, c + 0x30)[0], struct.unpack_from('<I', d, c + 0x44)[0]
+        if not rel or not n or c + rel + n > len(d) or rel < 0x68: continue   # (the section must reach its thread group and shared memory)
+        ctl, code = d[c:c + rel], d[c + rel:c + rel + n]
+        st = nvn2_stage(ctl, code)
+        if st is None or check(label, st, ctl, code): continue
+        out.append((f'{label}#{tag}@{c:#x}', st, ctl, code))
+    return out
+
+
+def roulibr_table(d):
+    """A bare Rouleau pack: a {count, 1, table size, 0} header and count {offset, control size, code size, 0} entries, each naming a control section whose own +0x30 / +0x44
+    lengths agree with the entry"""
+    if len(d) < 0x20: return False
+    count, one, table_size, _ = struct.unpack_from('<4I', d)
+    if one != 1 or not 0 < count <= 64 or table_size != 16 + 16 * count or table_size > len(d): return False
+    for offset, ctl_size, code_size, reserved in struct.iter_unpack('<4I', d[16:table_size]):
+        if (reserved or offset & 3 or offset < table_size or ctl_size < 0x68 or not code_size or offset + ctl_size + code_size > len(d)
+                or not nvn2_ctl(d[offset:offset + NVN2_KEY_CTL]) or struct.unpack_from('<Q', d, offset + 0x30)[0] != ctl_size
+                or struct.unpack_from('<I', d, offset + 0x44)[0] != code_size):
+            return False
+    return True
+
+
 def ndve_shaders(d, label):
     """NDVE v5 video enhancement: 0x28-byte header, embedded NDSR, then an RLA1 archive of compute program groups.
     Header +0xc/+0x10 give the two section lengths. A group starts with shader/constant counts; each constant is
@@ -2165,7 +2196,11 @@ def ue_legacy_jobs(files, parts=64):
     for p, r in sorted(paks, key=lambda x: (x[1].endswith('_P.pak'), x[1])):   # patch paks last, so they replace; one view per pak folder (one per version given)
         try:   # all of a pak's names or none: a patch pak read halfway would still replace the base pak's files
             pk = uepak.Pak(p)
-            view.update({(os.path.dirname(p), pak_path(pk.mount, name)): (p, r, name, pk.entry(name)['raw']) for name in pk.files})
+            with pk.f:
+                folder = os.path.dirname(p)
+                entries = {(folder, pak_path(pk.mount, name)): (p, r, name, pk.entry(name)['raw']) for name in pk.files}
+                for name in pk.deleted: view.pop((folder, pak_path(pk.mount, name)), None)   # (a patch pak's delete records, version 6 on)
+                view.update(entries)
         except (OSError, ValueError) as e: print(f'[RED] /{r}: the pak cannot be read ({e}); its shaders are left out', flush=True)
     jobs, cur, size, step = [], collections.defaultdict(list), 0, sum(v[3] for v in view.values()) / parts
     for p, r, name, raw in sorted(view.values(), key=lambda x: (x[1], x[2])):
@@ -2749,6 +2784,7 @@ def scan_blob(d, label, out, depth=0, left=None):
     if d[:4] == b'BAHS': out.extend(bahs_shaders(d, label)); return
     if d[:4] == b'NDSR': out.extend(ndsr_shaders(d, label)); return
     if d[:4] == b'NDVE': out.extend(ndve_shaders(d, label)); return
+    if roulibr_table(d): out.extend(roulibr_networks(d, label, 'ROULIBR')); return
     if shaders := sead_prim_shaders(d, label): out.extend(shaders); return
     if d[:len(TFXO)] == TFXO: out.extend(tfxo_shaders(d, label)); return
     if d[:4] == b'MSHD': out.extend(mshd_shaders(d, label)); return

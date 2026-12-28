@@ -24,16 +24,19 @@
 // the GMalloc setup, which the cut skips (the game's patches.py). It has no Binned3 name to find, so it keeps a row of fixed addresses, which runs only on the main build it was found in (AGENTS.md)
 #include "hle.h"
 #include <sys/mman.h>
+#include <pthread.h>
 #include <stdatomic.h>
 
-// Slot layouts: which slots the host fills and which do nothing (up to 6; 0 ends the list); the others keep the guest's own functions
-enum { UE5, UE4_27, UE5_6, UE3 };
+// Slot layouts: which slots the host fills, which drain the thread's freed ring, and which do nothing (0 ends either list); the others keep the guest's own functions
+enum { UE5, UE4_27, UE5_6, UE3, UE4_24, UE4_27_ASYNC_TRIM };
 // name: the slot of the name getter, which the rewriter reports (UE_MALLOC_SLOT); size32: the size arguments and results are 32-bit (UE3); try_malloc / try_realloc 0: no such slot
-static const struct { int name, nslot, malloc_, try_malloc, realloc_, try_realloc, free_, quantize, get_size, nothing[6]; bool size32; } k_lay[] = {
-    [UE5] = { 22, 26, 6, 7, 8, 9, 10, 11, 12, { 13, 14, 15, 19 } },      // Trim, the TLS cache setup and teardown, DumpAllocatorStats
-    [UE4_27] = { 19, 21, 3, 4, 5, 6, 7, 8, 9, { 10, 11, 12, 16 } },
-    [UE5_6] = { 26, 32, 6, 7, 8, 9, 10, 13, 14, { 15, 16, 17, 18, 19, 23 } },   // Trim, the four TLS cache calls, DumpAllocatorStats
-    [UE3] = { -1, 25, 4, 0, 5, 0, 6, 3, 20, { 13, 21, 22 }, true },   // the TLS cache flush and setup, Trim
+static const struct { int name, nslot, malloc_, try_malloc, realloc_, try_realloc, free_, quantize, get_size, trim[3], nothing[5]; bool size32; } k_lay[] = {
+    [UE5] = { 22, 26, 6, 7, 8, 9, 10, 11, 12, { 13, 15 }, { 14, 19 } },             // trim: Trim, ClearAndDisableTLSCaches; nothing: SetupTLSCaches, DumpAllocatorStats
+    [UE4_27] = { 19, 21, 3, 4, 5, 6, 7, 8, 9, { 10, 12 }, { 11, 16 } },
+    [UE5_6] = { 26, 32, 6, 7, 8, 9, 10, 13, 14, { 15, 19 }, { 16, 17, 18, 23 } },   // trim: Trim, ClearAndDisableTLSCaches; nothing: Setup/Mark TLS caches, DumpAllocatorStats
+    [UE3] = { -1, 25, 4, 0, 5, 0, 6, 3, 20, { 13, 22 }, { 21 }, true },             // trim: TLS cache flush, Trim; nothing: TLS cache setup
+    [UE4_24] = { 17, 19, 3, 0, 4, 0, 5, 6, 7, { 8, 10 }, { 9, 14 } },
+    [UE4_27_ASYNC_TRIM] = { 23, 25, 3, 4, 5, 6, 7, 8, 9, { 12, 13, 16 }, { 14, 15 } },
 };
 static const struct { const char *build, *what; int layout; uint64_t obj, vtable, cut; uint32_t cut_insn; } k_ue[] = {   // cut_insn: the instruction the cut leaves
     // Batman: Arkham Knight 1.0.5: the allocator object (main+0x51818c0, bss), its vtable (main+0x329a408, 25 slots), the cut (main+0x192ec14: a branch past the inlined constructor)
@@ -42,27 +45,167 @@ static const struct { const char *build, *what; int layout; uint64_t obj, vtable
 enum { NSLOT = 32 };
 
 static plat_zone_t *g_zone;
+static inline size_t zone_size(const void *p) { return plat_malloc_size(p); }
 static _Atomic int64_t g_used, g_peak;   // bytes in use (usable sizes) and their high-water mark, for the [mem] line (one per 256 MB of new peak)
 static void used(int64_t d) {
-    int64_t after = atomic_fetch_add(&g_used, d) + d, peak = atomic_load(&g_peak);
-    while (after > peak && !atomic_compare_exchange_weak(&g_peak, &peak, after)) {}
+    int64_t after = atomic_fetch_add_explicit(&g_used, d, memory_order_relaxed) + d;
+    if (d <= 0) return;
+    int64_t peak = atomic_load_explicit(&g_peak, memory_order_relaxed);
+    while (after > peak && !atomic_compare_exchange_weak_explicit(&g_peak, &peak, after, memory_order_relaxed, memory_order_relaxed)) {}
     if (after > peak && after >> 28 != peak >> 28) LOG("[mem] Unreal heap (host malloc zone) up to %.2f GB in use", after / 1073741824.0);
 }
-static size_t align_of(uint32_t a) { return a > 16 ? a : 16; }   // 0 = DEFAULT_ALIGNMENT, 16 bytes as Binned3 gives
+// Unreal's virtual allocator provides a 64 KiB-aligned base for span-sized blocks. Wwise masks an
+// interior pointer to that boundary to find its header, even though it requests only 4 KiB alignment.
+static size_t align_of(size_t n, uint32_t a) {
+    size_t minimum = n >= 0x10000 ? 0x10000 : 16;
+    return a > minimum ? a : minimum;
+}
+// FMallocBinned3 leaves a freed small block untouched in a per-thread, per-size-class cache until it is reused, and games depend on it: TMap::Add(Key, *Found) grows the map, freeing the
+// block Found points into, and only then copies from it (SHIN MEGAMI TENSEI V: Vengeance's battle tasks), and XSAPI/Xal in Grounded reads a 16-byte XTaskQueue handle after closing it across
+// intervening allocations. A malloc zone clears a freed block at once, so each thread keeps power-of-two size-class FIFO rings up to FREED_MAX intact (8 KiB per class for 16..512 B, 16 slots
+// for 1..4 KiB, 8 slots for 8..32 KiB: at most 608 KiB of blocks per allocating thread). Once a class ring is more than half full, alloc() reuses one of the oldest blocks that has already
+// cleared the half-ring quarantine instead of round-tripping through the host malloc zone, while eviction on a full ring frees the oldest block. Neither other threads nor other size classes
+// can evict a thread's just-freed block, and thread exit, Trim and TLS-cache teardown drain every ring. Larger blocks go back at once, as Binned3's OS-backed allocations do
+enum { FREED_MAX = 32 << 10, FREED_CLASSES = 12, FREED_SLOTS = 1080, USED_FLUSH = 1 << 20 };
+static const struct { uint16_t off, mask; } k_freed_ring[FREED_CLASSES] = {
+    {    0, 511 },   // <= 16 B   (8 KiB)
+    {  512, 255 },   // <= 32 B   (8 KiB)
+    {  768, 127 },   // <= 64 B   (8 KiB)
+    {  896,  63 },   // <= 128 B  (8 KiB)
+    {  960,  31 },   // <= 256 B  (8 KiB)
+    {  992,  15 },   // <= 512 B  (8 KiB)
+    { 1008,  15 },   // <= 1 KiB  (16 KiB)
+    { 1024,  15 },   // <= 2 KiB  (32 KiB)
+    { 1040,  15 },   // <= 4 KiB  (64 KiB)
+    { 1056,   7 },   // <= 8 KiB  (64 KiB)
+    { 1064,   7 },   // <= 16 KiB (128 KiB)
+    { 1072,   7 },   // <= 32 KiB (256 KiB)
+};
+typedef struct {
+    void *slots[FREED_SLOTS];
+    uint16_t slot_sz[FREED_SLOTS];
+    uint32_t head[FREED_CLASSES], count[FREED_CLASSES];
+    int64_t used_delta;
+} ue_freed_ring_t;
+static _Thread_local ue_freed_ring_t *t_freed_ring;
+static inline void used_add(ue_freed_ring_t *r, int64_t d) {
+    if (!r) { used(d); return; }
+    int64_t delta = r->used_delta + d;
+    if (delta >= USED_FLUSH || delta <= -USED_FLUSH) { r->used_delta = 0; used(delta); }
+    else r->used_delta = delta;
+}
+static unsigned freed_class(size_t n) {
+    if (n <= 16) return 0;
+    return (unsigned)(sizeof(unsigned) * 8 - 4 - (size_t)__builtin_clz((unsigned)(n - 1)));
+}
+static pthread_key_t g_freed_key;
+static pthread_once_t g_freed_once = PTHREAD_ONCE_INIT;
+static int g_freed_key_ready;
+static void freed_ring_destroy(void *arg) {
+    ue_freed_ring_t *r = arg;
+    if (r->used_delta) used(r->used_delta);
+    if (g_zone) {
+        for (unsigned i = 0; i < FREED_SLOTS; i++) if (r->slots[i]) plat_zone_free(g_zone, r->slots[i]);
+    }
+    free(r);
+}
+static void freed_key_init(void) { g_freed_key_ready = pthread_key_create(&g_freed_key, freed_ring_destroy) == 0; }
+static ue_freed_ring_t *freed_ring_create(void) {
+    pthread_once(&g_freed_once, freed_key_init);
+    if (!g_freed_key_ready) return NULL;
+    ue_freed_ring_t *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    if (pthread_setspecific(g_freed_key, r) != 0) { free(r); return NULL; }
+    t_freed_ring = r;
+    return r;
+}
+static inline ue_freed_ring_t *freed_ring_get(bool create) {
+    ue_freed_ring_t *r = t_freed_ring;
+    if (r || !create) return r;
+    return freed_ring_create();
+}
+static void ue_freed_drain_thread(void) {
+    ue_freed_ring_t *r = t_freed_ring;
+    if (!r) return;
+    t_freed_ring = NULL;
+    pthread_setspecific(g_freed_key, NULL);
+    freed_ring_destroy(r);
+}
 static void *alloc(size_t n, uint32_t a) {
-    void *p = align_of(a) == 16 ? plat_zone_malloc(g_zone, n ? n : 1) : plat_zone_memalign(g_zone, align_of(a), n ? n : 1);
-    if (p) used((int64_t)plat_malloc_size(p));
+    size_t alignment = align_of(n, a), need = n ? n : 1;
+    ue_freed_ring_t *r = t_freed_ring;
+    if (r && need <= FREED_MAX) {
+        unsigned c = freed_class(need);
+        unsigned mask = k_freed_ring[c].mask, half = (mask + 1) >> 1;
+        if (r->count[c] > half) {
+            unsigned off = k_freed_ring[c].off, avail = r->count[c] - half;
+            if (avail > 4) avail = 4;
+            for (unsigned k = 0; k < avail; k++) {
+                unsigned idx = off + ((r->head[c] + k) & mask);
+                if (r->slot_sz[idx] < need) continue;
+                void *p = r->slots[idx];
+                if (alignment > 16 && ((uintptr_t)p & (alignment - 1))) continue;
+                size_t sz = r->slot_sz[idx];
+                unsigned hidx = off + (r->head[c] & mask);
+                if (k) { r->slots[idx] = r->slots[hidx]; r->slot_sz[idx] = r->slot_sz[hidx]; }
+                r->slots[hidx] = NULL;
+                r->slot_sz[hidx] = 0;
+                r->head[c]++;
+                r->count[c]--;
+                used_add(r, (int64_t)sz);
+                return p;
+            }
+        }
+    }
+    void *p = alignment == 16 ? plat_zone_malloc(g_zone, need) : plat_zone_memalign(g_zone, alignment, need);
+    if (p) used_add(r, (int64_t)zone_size(p));
     return p;
 }
-static void release(void *p) { if (p) { used(-(int64_t)plat_malloc_size(p)); plat_zone_free(g_zone, p); } }
+static void release_sized(void *p, size_t n) {
+    ue_freed_ring_t *r = n <= FREED_MAX ? freed_ring_get(true) : t_freed_ring;
+    used_add(r, -(int64_t)n);
+    if (n <= FREED_MAX && r) {
+        unsigned c = freed_class(n);
+        unsigned off = k_freed_ring[c].off, mask = k_freed_ring[c].mask, cap = mask + 1;
+        if (r->count[c] == cap) {
+            unsigned idx = off + (r->head[c]++ & mask);
+            void *old = r->slots[idx];
+            r->slots[idx] = p;
+            r->slot_sz[idx] = (uint16_t)n;
+            p = old;
+        } else {
+            unsigned idx = off + ((r->head[c] + r->count[c]++) & mask);
+            r->slots[idx] = p;
+            r->slot_sz[idx] = (uint16_t)n;
+            p = NULL;
+        }
+    }
+    if (p) plat_zone_free(g_zone, p);
+}
+static void release(void *p) {
+    if (!p) return;
+    release_sized(p, zone_size(p));
+}
 static void *realloc_aligned(void *p, size_t n, uint32_t a) {
     if (!p) return alloc(n, a);
     if (!n) { release(p); return NULL; }
-    size_t old = plat_malloc_size(p);
-    if (align_of(a) == 16) { void *q = plat_zone_realloc(g_zone, p, n); if (q) used((int64_t)plat_malloc_size(q) - (int64_t)old); return q; }
-    if (!((uintptr_t)p & (align_of(a) - 1)) && old >= n) return p;
-    void *q = alloc(n, a); if (!q) return NULL;
-    memcpy(q, p, old < n ? old : n); release(p); return q;
+    size_t old = zone_size(p), alignment = align_of(n, a);
+    if (old <= FREED_MAX) {   // the zone's realloc would free the old block before the caller's last read of it: move by hand, unless the block still fits (a shrink past half gives it back when it can actually shrink)
+        if (n <= old && (n > old / 2 || plat_malloc_good_size(n) >= old) && !((uintptr_t)p & (alignment - 1))) return p;
+        void *moved = alloc(n, a); if (!moved) return NULL;
+        memcpy(moved, p, old < n ? old : n); release_sized(p, old); return moved;
+    }
+    // A larger block: the zone's realloc first. It grows in place and gives back what a shrink leaves, and an in-place block keeps its boundary. Only a block it leaves off the boundary is copied
+    void *q = plat_zone_realloc(g_zone, p, n); if (!q) return NULL;
+    size_t qsz = zone_size(q);
+    used_add(t_freed_ring, (int64_t)qsz - (int64_t)old);
+    if (!((uintptr_t)q & (alignment - 1))) return q;
+    void *r = alloc(n, a);
+    if (!r) {
+        if (q == p) return NULL;   // resized in place: the caller's pointer still holds its contents
+        die("Unreal heap: out of memory aligning a moved block (%zu bytes, alignment %zu, %.2f GB in use)", n, alignment, atomic_load(&g_used) / 1073741824.0);   // the caller's pointer is gone, so NULL would leave it dangling
+    }
+    memcpy(r, q, old < n ? old : n); release_sized(q, qsz); return r;
 }
 
 static void *m_Malloc(void *self, size_t n, uint32_t a) {
@@ -79,18 +222,22 @@ static void *m_Realloc(void *self, void *p, size_t n, uint32_t a) {
 static void *m_TryRealloc(void *self, void *p, size_t n, uint32_t a) { (void)self; return realloc_aligned(p, n, a); }
 static void m_Free(void *self, void *p) { (void)self; release(p); }
 static size_t m_QuantizeSize(void *self, size_t n, uint32_t a) { (void)self; (void)a; return plat_malloc_good_size(n); }
-static bool m_GetAllocationSize(void *self, void *p, size_t *out) { (void)self; if (!p) return false; *out = plat_malloc_size(p); return true; }
+static bool m_GetAllocationSize(void *self, void *p, size_t *out) { (void)self; if (!p) return false; *out = zone_size(p); return true; }
 static void *m_Malloc32(void *self, uint32_t n, uint32_t a) { return m_Malloc(self, n, a); }
 static void *m_Realloc32(void *self, void *p, uint32_t n, uint32_t a) { return m_Realloc(self, p, n, a); }
 static uint32_t m_QuantizeSize32(void *self, uint32_t n, uint32_t a) { (void)self; (void)a; size_t q = plat_malloc_good_size(n); return q > UINT32_MAX ? n : (uint32_t)q; }
-static bool m_GetAllocationSize32(void *self, void *p, uint32_t *out) { (void)self; if (!p) return false; *out = (uint32_t)plat_malloc_size(p); return true; }
-static void m_Nothing(void *self) { (void)self; }   // Trim (its bool argument is ignored), the thread-local cache setup and teardown, DumpAllocatorStats
-static void *g_vt[NSLOT];
+static bool m_GetAllocationSize32(void *self, void *p, uint32_t *out) { (void)self; if (!p) return false; *out = (uint32_t)zone_size(p); return true; }
+static void m_Trim(void *self) { (void)self; ue_freed_drain_thread(); }   // Trim (its bool argument is ignored) and TLS cache teardown/flush
+static void m_Nothing(void *self) { (void)self; }   // TLS cache setup/mark calls and DumpAllocatorStats
+static struct {
+    void *header[2];   // Itanium offset to top and RTTI, immediately before the address point
+    void *slots[NSLOT];
+} g_vtable;
 static const char *g_what;
 
 // Observation gate OBS_UE_MALLOC, on the cut constructor call: the object in the register the gate number's upper bits name (x0), before anything calls it
 static void obj_made(uint64_t *regs, int param) {
-    *(void **)(uintptr_t)regs[param] = g_vt;
+    *(void **)(uintptr_t)regs[param] = g_vtable.slots;
     static int once; if (!once++) LOG("%s: Unreal's allocator (FMallocBinned3 at %#llx) runs on a host malloc zone", g_what, (unsigned long long)regs[param]);
 }
 
@@ -110,14 +257,17 @@ int dm_ue_heap_owns(uint64_t a, uint64_t n) {
 
 // The host's vtable over the guest's (the trivial slots stay the guest's), and the zone behind it
 static void fill(const uint8_t *vtable, int L, const char *what) {
-    memcpy(g_vt, vtable, sizeof g_vt[0] * k_lay[L].nslot);
+    memcpy(g_vtable.header, vtable - sizeof g_vtable.header, sizeof g_vtable.header);
+    void **slots = g_vtable.slots;
+    memcpy(slots, vtable, sizeof slots[0] * k_lay[L].nslot);
     bool s32 = k_lay[L].size32;
-    g_vt[k_lay[L].malloc_] = s32 ? (void *)m_Malloc32 : (void *)m_Malloc; g_vt[k_lay[L].realloc_] = s32 ? (void *)m_Realloc32 : (void *)m_Realloc;
-    if (k_lay[L].try_malloc) g_vt[k_lay[L].try_malloc] = (void *)m_TryMalloc;
-    if (k_lay[L].try_realloc) g_vt[k_lay[L].try_realloc] = (void *)m_TryRealloc;
-    g_vt[k_lay[L].free_] = (void *)m_Free;
-    g_vt[k_lay[L].quantize] = s32 ? (void *)m_QuantizeSize32 : (void *)m_QuantizeSize; g_vt[k_lay[L].get_size] = s32 ? (void *)m_GetAllocationSize32 : (void *)m_GetAllocationSize;
-    for (int s = 0; s < 6 && k_lay[L].nothing[s]; s++) g_vt[k_lay[L].nothing[s]] = (void *)m_Nothing;
+    slots[k_lay[L].malloc_] = s32 ? (void *)m_Malloc32 : (void *)m_Malloc; slots[k_lay[L].realloc_] = s32 ? (void *)m_Realloc32 : (void *)m_Realloc;
+    if (k_lay[L].try_malloc) slots[k_lay[L].try_malloc] = (void *)m_TryMalloc;
+    if (k_lay[L].try_realloc) slots[k_lay[L].try_realloc] = (void *)m_TryRealloc;
+    slots[k_lay[L].free_] = (void *)m_Free;
+    slots[k_lay[L].quantize] = s32 ? (void *)m_QuantizeSize32 : (void *)m_QuantizeSize; slots[k_lay[L].get_size] = s32 ? (void *)m_GetAllocationSize32 : (void *)m_GetAllocationSize;
+    for (int s = 0; s < 3 && k_lay[L].trim[s]; s++) slots[k_lay[L].trim[s]] = (void *)m_Trim;
+    for (int s = 0; s < 5 && k_lay[L].nothing[s]; s++) slots[k_lay[L].nothing[s]] = (void *)m_Nothing;
     g_zone = plat_zone_create("guest Unreal heap"); g_what = what;
 }
 
@@ -138,7 +288,7 @@ void dm_ue_malloc_install(void) {
         for (int k = 0; k < (int)(sizeof k_ue / sizeof k_ue[0]); k++) if (!strcmp(m->build_id, k_ue[k].build)) {
             if (*(uint32_t *)(b + k_ue[k].cut) != (k_ue[k].cut_insn ? k_ue[k].cut_insn : 0xd503201f)) { LOG("[RED] %s: main is rewritten without the allocator cut (its patches.py): Unreal's own allocator runs", k_ue[k].what); return; }
             fill(b + k_ue[k].vtable, k_ue[k].layout, k_ue[k].what);
-            *(void **)(b + k_ue[k].obj) = g_vt;
+            *(void **)(b + k_ue[k].obj) = g_vtable.slots;
             LOG("%s: Unreal's allocator (main+%#llx) runs on a host malloc zone", k_ue[k].what, (unsigned long long)k_ue[k].obj);
         }
     }

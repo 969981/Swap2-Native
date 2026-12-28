@@ -203,6 +203,10 @@
     <string name="s2_mods_changed">O jogo reescreve o código no próximo Jogar ou Preparar.</string>
     <string name="s2_mod_plain_movies">Vídeos sem rede neural (mais rápido)</string>
     <string name="s2_mod_plain_movies_note">Mostra o vídeo decodificado como ele é, sem o realce do NDVE: muito menos trabalho da GPU na abertura e no título. Muda o código: o próximo Jogar ou Preparar o reescreve.</string>
+    <string name="s2_mod_light_shadows">Mapas de sombra menores (economiza memória)</string>
+    <string name="s2_mod_light_shadows_note">Desenha as sombras em mapas de 3072 e 2048 pixels em vez de 12288 e 4096: cerca de 290 MB a menos de memória da GPU, sombras mais grosseiras. Para celulares com 8 GB de RAM. Muda o código: o próximo Jogar ou Preparar o reescreve.</string>
+    <string name="s2_mod_texture_heap">Memória de texturas: 1024 MB</string>
+    <string name="s2_mod_texture_heap_note">O heap de texturas do jogo fica com 1024 MB em vez de 2400. Para celulares com pouca RAM; não testado em celulares. Muda o código: o próximo Jogar ou Preparar o reescreve.</string>
     <plurals name="s2_mods_files">
         <item quantity="one">%1$d arquivo de patch</item>
         <item quantity="other">%1$d arquivos de patch</item>

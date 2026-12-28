@@ -27,7 +27,7 @@ import java.util.Locale;
  * the game then starts when it ends. "Play now" stops it early: the compiles under way finish, what was made is saved, and the game starts (its own prewarm goes on with
  * the rest, as before). Its log is logs/&lt;title ID&gt;-warm-&lt;time&gt;.log. The process ends with the screen: the Vulkan device and the driver's memory go with it
  * before the game's process starts its own.
- * Extras: title_id, name, game, pack (as GameActivity's), play (start the game at the end).
+ * Extras: title_id, name, game, pack, frontend (as GameActivity's), play (start the game at the end).
  */
 public final class WarmActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -119,7 +119,7 @@ public final class WarmActivity extends Activity {
         Intent in = getIntent();
         if (in.getBooleanExtra("play", false))
             startActivity(new Intent(this, GameActivity.class).putExtra("title_id", id).putExtra("name", in.getStringExtra("name")).putExtra("game", in.getStringExtra("game"))
-                    .putExtra("pack", pack.getPath()));
+                    .putExtra("pack", pack.getPath()).putExtra("frontend", in.getBooleanExtra("frontend", false)));
         finish();
         ui.postDelayed(() -> Process.killProcess(Process.myPid()), 500);
     }

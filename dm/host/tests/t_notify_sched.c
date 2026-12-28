@@ -12,6 +12,7 @@ static int observed_wait(pthread_cond_t *, pthread_mutex_t *);
 #define HLE_OE_SOURCE "../hle_oe.c"
 #endif
 #include HLE_OE_SOURCE
+#include "bigstack_stub.h"   // HLE_FORCE_BIG stubs jump to dm_bigstack_enter
 #undef pthread_cond_wait
 static _Atomic int waiting, resumed, finish;
 static uint32_t message;

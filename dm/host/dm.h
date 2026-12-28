@@ -115,7 +115,8 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_UE_REGION = 26,                                             // the store of Unreal's engine region size before nninitStartup reserves it: the register its upper bits name (dm/tools/ue_region.py, hle_svc.c)
        OBS_SEAD_RATE = 27,                                             // sead's frame-rate controller's sdiv of 60 by its interval: N, M, C in the upper bits (nso_code.py sead_find, hle_fpslock.c sead_rate)
        OBS_SEAD_LOCKED = 28,                                           // the same controller's locked path, its load of the stored rate: C and the rate's offset / 4 in the upper bits (nso_code.py sead_locked)
-       OBS_MAX = 29 };
+       OBS_SEAD_STEP = 29,                                             // the framework's store of its floating-point step in sixtieths of a second (str s0: nso_code.py sead_step_find, hle_fpslock.c sead_step; Banana Native dfcc464b numbers it 47)
+       OBS_MAX = 30 };
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));

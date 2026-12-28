@@ -312,6 +312,28 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Fix:** the profile key `alloc_big_align` aligned allocations of 64 KB or more to 64 KB ([dm/games/README.md](../../dm/games/README.md)); the game then plays from the title screen into its opening story scene. The host now does this for every game: [Heaps cut from a pool at alignment relative to its GPU address](nvn-objects.md#heaps-cut-from-a-pool-at-alignment-relative-to-its-gpu-address).
 - **Found on:** [Unicorn Overlord](../../dm/games/010069401ADB8000/README.md) (SDK 16.2.4, Vanillaware's engine as in [13 Sentinels: Aegis Rim](../../dm/games/01003FC01670C000/README.md); one boot).
 
+### Wwise loses the span header in a virtual block from Unreal's heap
+
+- **Symptom:** Wwise crashes in `AK::MemoryMgr::Init` while reallocating or freeing a block, after Unreal switches to the host heap. Whether a boot crashes depends on where the heap puts the block; the fault address can be a null read or garbage.
+- **Cause:** Wwise requests page-aligned virtual memory through Unreal and finds a span header by clearing the low 16 bits of an interior pointer. Unreal's virtual allocator gives span-sized blocks a 64 KiB-aligned base; a host allocation aligned to only 4 or 16 KiB can put that address before the block.
+- **Fix:** `dm/host/hle_uemalloc.c` keeps the 64 KiB boundary for allocations and reallocations of at least 64 KiB and honours larger requested alignments; a reallocation still tries the zone's own first and copies only a block that comes back off the boundary (upstream nxnative f1766444, MIT).
+- **Found on:** Princess Peach: Showtime! 1.0.0 upstream ([nxnative issue #996](https://github.com/seedds/nxnative/issues/996)); not a game of this tree.
+
+### A read of a just-freed block on the host allocator
+
+- **Symptom:** an Unreal game keeps running but stops making progress: animations and audio continue, no thread is blocked, no `[RED]` line (SHIN MEGAMI TENSEI V: Vengeance's first landed hit of a battle never returns to the menu).
+- **Cause:** the game reads a block it has just freed: `TMap::Add(Key, *Found)` passes a reference into the map's own storage, and the map grows, freeing the old block, before the entry is copied from it. FMallocBinned3 leaves a freed small block intact in a per-thread cache until it is reused; the host's zone (Scudo on Android) may reuse or clear it at once.
+- **Fix:** `hle_uemalloc.c` keeps each thread's freed blocks of 32 KiB or less in power-of-two size-class FIFO rings (8 KiB per class for 16-512 B, 16 slots for 1-4 KiB, 8 for 8-32 KiB: at most 608 KiB per allocating thread), reuses a block only once it has passed half its ring, and drains the rings at thread exit, `Trim` and the TLS cache teardown (upstream 900e11ca and b2961806, MIT; per-class rings for Grounded's XTaskQueue handle).
+- **Check:** `dm/host/tests/t_ue_heap_span` (plain and `-fsanitize=thread`).
+- **Found on:** [SHIN MEGAMI TENSEI V: Vengeance](../../dm/games/010069C01AB82000/README.md) upstream (1.0.3; nxnative issues #1034 and #2345); not run on Android here.
+
+### Unreal host allocator CPU time in size lookups and shared counters
+
+- **Symptom:** in Unreal Engine 4 / 5 games on the host allocator, the allocator's size queries and frees dominate the host CPU samples.
+- **Cause:** every allocation, free and reallocation asked the block's size again and updated the shared byte counters with an atomic each time.
+- **Fix:** `hle_uemalloc.c` passes known sizes along (`release_sized`), keeps each thread's ring in a thread-local and batches its byte count (`used_add`, flushed every MiB), and `Trim` / `ClearAndDisableTLSCaches` drain the thread's rings (the layouts' `trim` slots; the new UE 4.24 and UE 4.27 asynchronous-trim layouts). On Android the size query is Scudo's `malloc_usable_size` (`plat_malloc_size`). The host vtable now carries the guest vtable's offset-to-top and RTTI words before its address point (upstream ea18e49c, MIT; its NVN part is Metal-only and not taken).
+- **Found on:** [BRIGANDINE ABYSS](../../dm/games/040010002804A000/README.md) upstream (allocator samples 78 → 29 on an Apple M6); not measured on Android here.
+
 ## Mapping SVCs
 
 ### `svcQueryMemory` must report each module's real layout

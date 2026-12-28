@@ -1863,6 +1863,21 @@ uint32_t *vka_spv_nan_preserve(const uint32_t *w, size_t nw, size_t *out_nw) {
 // lane & 3: Vulkan's quad layout); any other index keeps the shuffle. Needs the module's SubgroupLocalInvocationId input (the translator's shuffle helper loads it); without
 // it, or without a scalar 32-bit shuffle, NULL with *changed 0 and err empty
 enum { QS_Capability = 17, QS_BitwiseXor = 198, QS_BitwiseAnd = 199, QS_QuadBroadcast = 365, QS_CapQuad = 68 };
+// 1 = the module's subgroup operations are shuffles only and it reads no subgroup built-in but its lane (nor SubgroupId / NumSubgroups): right at any subgroup size of 32
+// lanes or more (Banana b01d0f94)
+int vka_spv_only_shuffles(const uint32_t *w, size_t nw) {
+    if (nw < 5 || w[0] != 0x07230203) return 0;
+    int n = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) return 0;
+        if (op == OpDecorate && len >= 4 && w[i + 2] == DecBuiltIn && w[i + 3] != BISubgroupLocalInvocationId && (bi_kind(w[i + 3]) || w[i + 3] == 38 || w[i + 3] == 40)) return 0;   // (38 NumSubgroups, 40 SubgroupId)
+        if (op == OpGNUShuffle) n++;
+        else if (op >= OpGNUElect && op <= 366) return 0;   // (366: OpGroupNonUniformQuadSwap, the last of them)
+        i += len;
+    }
+    return n > 0;
+}
 uint32_t *vka_spv_quad_shuffle(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn) {
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
     uint8_t *scalar = NULL; vec_t o = {0}; *changed = 0; err[0] = 0;

@@ -685,6 +685,9 @@ static int init_once(void) {
     VLOG("texel buffers: offsets aligned to %llu bytes uniform%s, %llu storage%s; at most %u elements", (unsigned long long)V.tb_align[0], V.tb_single[0] ? " (or one texel)" : "",
          (unsigned long long)V.tb_align[1], V.tb_single[1] ? " (or one texel)" : "", V.tb_max);
     vka_tex_pfb_flags();   // texture pool reads decided (and their buffers made) here, before any module is made, so no module's hook makes them under a caller's lock
+    // Prewarm and the closed-game warm can make pipelines before the first submission (vka_tex_prepare): the bindless tables are made with the device, so every layout
+    // has the same sets from the start (Banana 45b44df2: Mario Kart World's warm start waited 17.1 s for layouts cached without them, 0.1 s after)
+    vka_bindless_init();
 
     VkMemoryPropertyFlags HV = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     V.guest_type = vka_mem_type(~0u, HV | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
