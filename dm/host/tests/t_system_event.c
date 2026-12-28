@@ -35,6 +35,7 @@ static int test_sleep(const struct timespec *ts, struct timespec *left) {
 #define pthread_detach test_detach
 #define nanosleep test_sleep
 #include "../hle_sdk16.c"
+#include "bigstack_stub.h"   // HLE_FORCE_BIG stubs jump to dm_bigstack_enter
 #undef pthread_create
 #undef pthread_detach
 #undef nanosleep

@@ -2,6 +2,7 @@
 // no game module, control data, graphics device or font file is needed.
 #include "../hle_sdk16.c"
 #include <limits.h>
+#include "bigstack_stub.h"   // HLE_FORCE_BIG stubs jump to dm_bigstack_enter
 
 module_t *g_mod;
 int g_nmod;
