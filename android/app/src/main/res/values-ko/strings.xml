@@ -199,6 +199,10 @@
     <string name="s2_mods_changed">다음 플레이 또는 준비 시 게임 코드를 다시 씁니다.</string>
     <string name="s2_mod_plain_movies">신경망 없는 동영상 (더 빠름)</string>
     <string name="s2_mod_plain_movies_note">NDVE의 화질 개선 없이 디코딩된 동영상을 그대로 표시합니다: 오프닝과 타이틀에서 GPU 부담이 크게 줄어듭니다. 코드를 변경하므로 다음 플레이 또는 준비 시 다시 씁니다.</string>
+    <string name="s2_mod_light_shadows">더 작은 그림자 맵 (메모리 절약)</string>
+    <string name="s2_mod_light_shadows_note">그림자를 12288과 4096 대신 3072와 2048 픽셀 맵에 그립니다: GPU 메모리가 약 290 MB 줄고 그림자는 거칠어집니다. RAM 8 GB 휴대폰용입니다. 코드를 변경하므로 다음 플레이 또는 준비 때 다시 씁니다.</string>
+    <string name="s2_mod_texture_heap">텍스처 메모리: 1024 MB</string>
+    <string name="s2_mod_texture_heap_note">게임의 텍스처 힙을 2400 MB 대신 1024 MB로 합니다. RAM이 적은 휴대폰용이며 휴대폰에서는 테스트되지 않았습니다. 코드를 변경하므로 다음 플레이 또는 준비 때 다시 씁니다.</string>
     <plurals name="s2_mods_files">
         <item quantity="other">패치 파일 %1$d개</item>
     </plurals>

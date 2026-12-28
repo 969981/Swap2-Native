@@ -1,0 +1,6 @@
+# A mod this profile ships (BuiltinMods.java; android/README.md "Mods (exefs patches)"). Keys: see plain-movie-player/mod.tsv
+label	s2_mod_texture_heap
+note	s2_mod_texture_heap_note
+android_default	off
+check	main	0x31bd96c	e02300f9
+check	main	0x31bd908	0800a252

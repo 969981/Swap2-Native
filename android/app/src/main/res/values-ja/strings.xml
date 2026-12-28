@@ -199,6 +199,10 @@
     <string name="s2_mods_changed">次回の「プレイ」または「準備」でゲームのコードを書き換えます。</string>
     <string name="s2_mod_plain_movies">ニューラルネットワークを使わないムービー(高速)</string>
     <string name="s2_mod_plain_movies_note">デコードしたムービーを NDVE の補正なしでそのまま表示します。オープニングとタイトル画面の GPU 負荷が大きく減ります。コードを変更するため、次回の「プレイ」または「準備」で書き換えます。</string>
+    <string name="s2_mod_light_shadows">影マップを小さく(メモリ節約)</string>
+    <string name="s2_mod_light_shadows_note">影を 12288 と 4096 ではなく 3072 と 2048 ピクセルのマップに描きます。GPU メモリが約 290 MB 減り、影は粗くなります。RAM 8 GB の端末向けです。コードを変更するため、次の「プレイ」または「準備」で書き換えます。</string>
+    <string name="s2_mod_texture_heap">テクスチャメモリ: 1024 MB</string>
+    <string name="s2_mod_texture_heap_note">ゲームのテクスチャヒープを 2400 MB ではなく 1024 MB にします。RAM の少ない端末向けで、端末では未検証です。コードを変更するため、次の「プレイ」または「準備」で書き換えます。</string>
     <plurals name="s2_mods_files">
         <item quantity="other">%1$d 個のパッチファイル</item>
     </plurals>

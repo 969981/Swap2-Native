@@ -1,0 +1,9 @@
+# A mod this profile ships (BuiltinMods.java; android/README.md "Mods (exefs patches)"). The launcher shows it as a switch in the game's settings and copies
+# exefs/ into <Switch2>/Mods/<title ID>/<folder> when it is turned on. Keys: see plain-movie-player/mod.tsv
+label	s2_mod_light_shadows
+note	s2_mod_light_shadows_note
+android_default	off
+check	main	0xc30c24	03008652
+check	main	0xc30c2c	04008652
+check	main	0xc30d10	03008252
+check	main	0xc30d20	04008252

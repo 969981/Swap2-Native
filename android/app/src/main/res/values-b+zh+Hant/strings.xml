@@ -199,6 +199,10 @@
     <string name="s2_mods_changed">遊戲會在下次「開始遊戲」或「準備」時重新改寫程式碼。</string>
     <string name="s2_mod_plain_movies">不使用神經網路播放影片（較快）</string>
     <string name="s2_mod_plain_movies_note">直接顯示解碼後的影片，不經過 NDVE 的強化處理：開場與標題畫面的 GPU 負擔大幅減少。會變更程式碼：下次「開始遊戲」或「準備」時重新改寫。</string>
+    <string name="s2_mod_light_shadows">較小的陰影貼圖（節省記憶體）</string>
+    <string name="s2_mod_light_shadows_note">將陰影繪製到 3072 和 2048 像素的貼圖中，而非 12288 和 4096：GPU 記憶體減少約 290 MB，陰影較粗糙。適用於 8 GB 記憶體的手機。會變更程式碼：下次「開始遊戲」或「準備」時重新改寫。</string>
+    <string name="s2_mod_texture_heap">紋理記憶體：1024 MB</string>
+    <string name="s2_mod_texture_heap_note">遊戲的紋理堆積為 1024 MB 而非 2400 MB。適用於記憶體較少的手機；尚未在手機上測試。會變更程式碼：下次「開始遊戲」或「準備」時重新改寫。</string>
     <plurals name="s2_mods_files">
         <item quantity="other">%1$d 個修補檔</item>
     </plurals>

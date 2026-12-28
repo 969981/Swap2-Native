@@ -201,6 +201,10 @@
     <string name="s2_mods_changed">Das Spiel schreibt seinen Code beim nächsten „Spielen“ oder „Vorbereiten“ um.</string>
     <string name="s2_mod_plain_movies">Videos ohne neuronales Netz (schneller)</string>
     <string name="s2_mod_plain_movies_note">Zeigt das dekodierte Video, wie es ist, ohne die Verbesserung durch NDVE: viel weniger GPU-Arbeit im Intro und Titelbildschirm. Ändert den Code: Das nächste „Spielen“ oder „Vorbereiten“ schreibt ihn um.</string>
+    <string name="s2_mod_light_shadows">Kleinere Schattenkarten (spart Speicher)</string>
+    <string name="s2_mod_light_shadows_note">Zeichnet die Schatten in Karten mit 3072 und 2048 Pixeln statt 12288 und 4096: etwa 290 MB weniger GPU-Speicher, gröbere Schatten. Für Handys mit 8 GB RAM. Ändert den Code: Das nächste „Spielen“ oder „Vorbereiten“ schreibt ihn neu.</string>
+    <string name="s2_mod_texture_heap">Texturspeicher: 1024 MB</string>
+    <string name="s2_mod_texture_heap_note">Der Textur-Heap des Spiels hat 1024 MB statt 2400. Für Handys mit wenig RAM; auf Handys nicht getestet. Ändert den Code: Das nächste „Spielen“ oder „Vorbereiten“ schreibt ihn neu.</string>
     <plurals name="s2_mods_files">
         <item quantity="one">%1$d Patch-Datei</item>
         <item quantity="other">%1$d Patch-Dateien</item>
