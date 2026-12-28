@@ -322,6 +322,7 @@ typedef struct vka_img {
     uint64_t retired_bytes;   // remains in memory accounting until deferred destruction actually runs
     uint64_t pool_frame; // A live descriptor pool slot keeps this image resident.
     int no_storage;          // remaking it with storage use was refused (img_storage_upgrade): not tried again
+    int no_relist;           // making it again with another format in its list was not possible (img_relist): not tried again
     int holds;               // references taken from outside the recording thread (vka_tex_acquire / vka_tex_ref: the present, frame generation, capture), which read img unlocked: the image is not remade while held (img_storage_upgrade)
     // Content from guest storage (vka_tex.c storage_mode): track = re-uploaded when the CPU writes its pages (write-protected after each upload, nvn_dirty.c),
     // stamp = the dirty-page generation taken before the last upload, span = the tracked pool range that holds the storage
@@ -392,6 +393,7 @@ void vka_img_written_at(vka_img *im, const char *file, int line);
 #define vka_img_written(im) vka_img_written_at(im, __FILE_NAME__, __LINE__)   // (the site is logged for a large image's first write, DM_VK_BIGIMG_MB)
 // Before a write is recorded into im (an attachment, a clear, a copy destination, a storage image): a zero-shared image gets memory of its own, cleared (vka_tex.c img_own).
 // Call it before taking a view of im for the write. Any thread that records (takes the table lock); no render pass may be open in cb unless upload batches are on
+void vka_tex_relist(vka_img *im, VkFormat v, VkCommandBuffer cb);   // im's format list takes views in v from here on: made again with it when it lacks it (vka_tex.c "Images made again with a view's format"; not inside a render pass)
 void vka_tex_own(vka_img *im, VkCommandBuffer cb);
 void vka_tex_top_stats(char *b, size_t n);           // the largest live images, whatever their content (the memory census, when images grow by 128 MiB)
 void vka_tex_big_stats(char *b, size_t n);           // the largest images the GPU has not written, with what sampled them and what lies over their storage (DM_VK_BIGIMG_MB)
@@ -478,6 +480,7 @@ int vka_tex_id_pending(int id);                     // texture ID id is register
 VkImageView vka_tex_id_view_rec(int id, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout);   // the same on the recording thread, through a memo (DM_VK_TEX_MEMO)
 VkImageView vka_tex_id_view_samp_rec(int id, int sid, VkCommandBuffer cb, uint8_t dim, int storage, VkImageLayout *layout, int *nearest);   // (*nearest: set to 1 when the view's format has no linear filtering) the same through sampler ID sid (0: not known), whose pinned level a view of the pass's own target follows (vka_tex.c fb_view_levels)
 int vka_tex_id_pending_rec(int id, uint8_t dim);
+int vka_tex_id_relist_pending(int id, uint8_t dim, int storage);   // texture ID id's image lacks its view's format and would be made again with it outside a render pass (a draw ends its pass first)
 int vka_tex_id_storage_pending(int id);            // texture ID id's image exists without storage use and would be remade with it at its next storage binding (a draw ends its pass first)
 int vka_tex_id_int_class(int id, uint8_t *spv_fmt);   // texture ID id's integer class as a storage or sampled image (1 uint, 2 sint; 0 float, depth or none) and its storage view's SPIR-V Image Format (0 none)
 VkSampler vka_samp_id_rec(int id, int iv);   // iv: 0 as registered, 1 for an integer view, 2 for a float view whose format has no linear filtering (vka_tex.c sampler_of)

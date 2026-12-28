@@ -1506,6 +1506,7 @@ static void clear_rect(vka_img *im, VkFormat fmt, VkImageAspectFlags asp, uint32
     int color = asp == VK_IMAGE_ASPECT_COLOR_BIT;
     if (!(im->usage & (color ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))) {
         VRED_ONCE("partial clear of a texture that cannot be an attachment (serial %llu format %#x)", (unsigned long long)im->serial, im->d.format); return; }
+    if (color) vka_tex_relist(im, fmt, g_cb);
     VkImageView view = vka_view(im, fmt, nl > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D, im->aspect, lv, 1, l0, nl, NULL);
     if (!view) return;
     uint32_t w, h; level_size(im, lv, &w, &h);
@@ -1679,6 +1680,7 @@ static int color_masked(vka_img *im, VkFormat fmt, uint8_t kind, uint32_t lv, ui
     uint32_t w, h; level_size(im, lv, &w, &h);
     float pc[12] = {0}; memcpy(&pc[8], val, 16);
     VkViewport v = {0, 0, (float)w, (float)h, 0, 1};
+    vka_tex_relist(im, fmt, g_cb);
     for (uint32_t l = l0; l < l0 + nl; l++) {   // a layer at a time: the vertex shader writes no layer
         VkImageView view = vka_view(im, fmt, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, l, 1, NULL);
         if (!view) return 0;
