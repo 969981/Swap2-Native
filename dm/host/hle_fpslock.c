@@ -518,10 +518,28 @@ static void sead_locked(uint64_t *r, int param) {
     struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
     sead_locked_at(r, param, now);
 }
-__attribute__((constructor)) static void sead_rate_attach(void) { gate_obs_set(OBS_SEAD_RATE, sead_rate); gate_obs_set(OBS_SEAD_LOCKED, sead_locked); }
+// OBS_SEAD_STEP (fps_decouple step; Banana Native dfcc464b): the framework's store of its floating-point step, str s0, in sixtieths of a second, after it picked the window's
+// interval (Super Mario Bros. Wonder, Nintendo Switch Sports Resort). The gate writes 60 / the measured rate into the low word of q0 (the frame's r[32], entry.S), so the
+// world steps by real time at any frame rate; the window's integer interval stays the game's. A step that is not one (0, or longer than the slowest rate) is left as it is
+static void sead_step_at(uint64_t *r, struct timespec now) {
+    float step; memcpy(&step, &r[32], sizeof step); static int nlog;
+    if (!sead_rate_on() || !(step > 0 && step <= 60.0f / SEAD_RATE_MIN)) { g_sr.last = (struct timespec){0}; g_sr.debt = 0; return; }
+    double dt = 0; uint32_t frames = 0;
+    int32_t rate = sead_measure(0, now, &dt, &frames);
+    if (!rate) return;   // the first frame: its own step
+    float mine = 60.0f / (float)rate; memcpy(&r[32], &mine, sizeof mine);
+    if (!nlog++) LOG("main: frame rate decoupled: the framework's floating-point step %.3f becomes 60 / the measured rate (now %d fps, %.3f) (DM_FPS_DECOUPLE)", step, rate, mine);
+    sead_account(rate, dt, frames, now);
+}
+static void sead_step(uint64_t *r, int param) {
+    if (!PLAT_ANDROID || param) return;
+    struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+    sead_step_at(r, now);
+}
+__attribute__((constructor)) static void sead_rate_attach(void) { gate_obs_set(OBS_SEAD_RATE, sead_rate); gate_obs_set(OBS_SEAD_LOCKED, sead_locked); gate_obs_set(OBS_SEAD_STEP, sead_step); }
 // Whether the game's speed follows its measured frame rate (the rewriter gated sead's controller in this main, decoupling on): the paced cap then tells the game (no bit 6 in
 // dm_fps_lock_rates, so the in-game panel does not say it may slow down). Live: the in-game panel may turn it off
-int nxhost_fps_decoupled(void) { return PLAT_ANDROID && gate_obs_present(OBS_SEAD_RATE) && sead_rate_on(); }
+int nxhost_fps_decoupled(void) { return PLAT_ANDROID && (gate_obs_present(OBS_SEAD_RATE) || gate_obs_present(OBS_SEAD_STEP)) && sead_rate_on(); }
 
 void dm_fps_lock_tick(void) {
     atomic_fetch_add_explicit(&g_presents, 1, memory_order_relaxed);   // sead_rate's frame count

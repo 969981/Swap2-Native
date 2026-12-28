@@ -4,10 +4,11 @@ dm/peanuts/reuse/rewrite_reuse.py, e1fb97dd, MIT, without its copies in the app'
 A module's key (pack_android.py rewrite_key) covers the rewriter's files, the module, the profile's whole patches.py and every build / fps_decouple row of its game.tsv.
 A profile that gains a game version adds a build row (and often cuts for the new main), so the key of every module moves, and Prepare rewrote sdk and subsdk* again
 although their build IDs, and so their rewrites, had not changed. Of the profile, patch_nso.py reads only what is keyed by the module's build ID:
-  - the patch tables at that build ID (CUTS, OBS, FRAME_STEP, CAPABILITIES), merged from every patch file it loads (sdk_patches.py, each profile's patches.py,
-    DM_GAMES_DIR's): a file whose tables name the build ID, or whose text holds it, counts whole;
+  - the patch tables at that build ID (CUTS, OBS, FRAME_STEP, STUBS, CAPABILITIES, NATIVE_UE_MALLOC), merged from every patch file it loads (sdk_patches.py, engine_patches.py, each
+    profile's patches.py, DM_GAMES_DIR's): a file whose tables name the build ID, or whose text holds it, counts whole;
+  - the selected profile's MATCH_STUBS of the module's name, for any build (a patch file in a folder named as the profile that has rules for it counts whole);
   - for a build no patch file registers (no CUTS): the selected profile's MATCH_CUTS (a patch file in a folder named as the profile that has rules for the module's
-    name counts whole), and the build rows of the module's name (patch_nso.py own and known: the builds they name, and each other build's display version and cut
+    name counts whole), engine_patches.py's MATCH_CUTS of the module's name (the file counts whole; sdk_patches.py is a rewriter file of the key), and the build rows of the module's name (patch_nso.py own and known: the builds they name, and each other build's display version and cut
     count);
   - for main, the fps_decouple rows (sead's frame-rate gate).
 These, with the rewriter's files (REWRITER, each mix with an equivalent earlier file as rewrite_keys takes them), the module's bytes and name, the target and this
@@ -26,7 +27,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 FORMAT = 'rewrite-part 1'
 RULES = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:32]
-TABLES = ('CUTS', 'OBS', 'FRAME_STEP', 'CAPABILITIES')
+TABLES = ('CUTS', 'OBS', 'FRAME_STEP', 'STUBS', 'CAPABILITIES', 'NATIVE_UE_MALLOC')
 RECORD = '.reuse.tsv'   # <module>.reuse.tsv in the pack
 _LOADED = {}
 
@@ -41,9 +42,9 @@ def build_id(b):
 
 
 def patch_files(repo=REPO):
-    """The patch files patch_nso.py loads (its PATCH_FILES): sdk_patches.py, every profile's patches.py, then DM_GAMES_DIR's; one a real path"""
+    """The patch files patch_nso.py loads (its PATCH_FILES): sdk_patches.py, engine_patches.py, every profile's patches.py, then DM_GAMES_DIR's; one a real path"""
     tools = Path(repo) / 'dm/tools'
-    out = [str(tools / 'sdk_patches.py')] + sorted(glob.glob(os.path.join(str(tools), '../games/*/patches.py')))
+    out = [str(tools / 'sdk_patches.py')] + [str(tools / 'engine_patches.py')] * (tools / 'engine_patches.py').is_file() + sorted(glob.glob(os.path.join(str(tools), '../games/*/patches.py')))
     out += [p for d in os.environ.get('DM_GAMES_DIR', '').split(os.pathsep) if d for p in sorted(glob.glob(os.path.join(glob.escape(d), '*', 'patches.py')))]
     seen, uniq = set(), []
     for p in out:
@@ -61,7 +62,7 @@ def tables(path, b, repo=REPO):
         spec = importlib.util.spec_from_file_location(f'reuse_patches_{len(_LOADED)}', path)
         assert spec is not None and spec.loader is not None
         m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-        _LOADED[key] = {k: getattr(m, k, {}) or {} for k in TABLES + ('MATCH_CUTS',)}
+        _LOADED[key] = {k: getattr(m, k, {}) or {} for k in TABLES + ('MATCH_CUTS', 'MATCH_STUBS')}
     return _LOADED[key]
 
 
@@ -86,9 +87,11 @@ def parts(name, data, gid, variants, repo=REPO):
             if bid in t['CUTS']: registered = True
             if any(bid in t[k] for k in TABLES) or bid.encode() in b: touching[os.path.realpath(p)] = (p, b)
     except Exception: return None
-    if not registered:   # the selected profile's MATCH_CUTS of the module's name (patch_nso.py takes them from a patch file in a folder of the profile's name)
-        for p in patch_files(repo):
-            if p.parent.name == gid and (b := p.read_bytes()) and tables(p, b, repo)['MATCH_CUTS'].get(name): touching[os.path.realpath(p)] = (p, b)
+    for p in patch_files(repo):
+        b = p.read_bytes(); t = tables(p, b, repo)
+        if not registered and p.parent.name == gid and t['MATCH_CUTS'].get(name): touching[os.path.realpath(p)] = (p, b)   # the selected profile's MATCH_CUTS (a patch file in a folder of the profile's name)
+        if not registered and p.name == 'engine_patches.py' and t['MATCH_CUTS'].get(name): touching[os.path.realpath(p)] = (p, b)   # engine-wide rules
+        if p.parent.name == gid and t['MATCH_STUBS'].get(name): touching[os.path.realpath(p)] = (p, b)   # the selected profile's MATCH_STUBS
     tail = hashlib.sha256()
     tail.update(b'target\0android\0module\0' + name.encode() + b'\0' + hashlib.sha256(data).digest())
     for p, b in sorted(touching.values(), key=lambda pb: (pb[0].parent.name, pb[0].name)):   # by folder and file, not by path: the tools' folder moves with an app update

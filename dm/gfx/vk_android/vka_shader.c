@@ -414,8 +414,16 @@ static const char *refusal(const vka_shlib *L, const dmsh_vk_entry *e) {
 }
 // A module of a stage sg_plan runs as one lane (no subgroup operations there on this device, or a subgroup size the library is not right for that cannot be pinned) has them
 // rewritten as subgroups of one invocation (vka_spv_subgroup_single; Qualcomm's Adreno 840 driver has them in fragment, compute, task and mesh shaders, not in the vertex pipeline's). Logged once per shader key; a module that cannot be rewritten is used as it is, with a red line
+static int quad_reads(void) {   // a pixel shader's shuffles within the quad are read through quad operations (quad_shuffle)
+    static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_QUAD_SHUFFLE", 1) != 0;
+    return on && (V.subgroup_ops & VK_SUBGROUP_FEATURE_QUAD_BIT) && (V.subgroup_stages & VK_SHADER_STAGE_FRAGMENT_BIT);
+}
 static void single_lane(uint64_t key, int stage, uint32_t **w, size_t *nb) {
     if (stage < 0 || stage > 7 || !g_sg_one[stage]) return;   // sg_plan
+    // A pixel shader whose subgroup operations only fetch values from other lanes (Maxwell's derivatives) is right at any size of 32 lanes or more: one-lane subgroups would
+    // make each of its derivatives 0, and Qualcomm 512.676 refuses the pipeline of such a module (Tears of the Kingdom's decal shader 47c130d66c3c7d98; Banana b01d0f94).
+    // quad_shuffle reads them
+    if (stage == DMSH_VK_STAGE_FS && quad_reads() && V.subgroup_min >= 32 && vka_spv_only_shuffles(*w, *nb / 4)) return;
     // A task or mesh workgroup uses its subgroup operations across the workgroup (output counts, compaction): one-lane subgroups give it wrong results. The Adreno 840's
     // driver has them in both stages at its fixed 64 (subgroupSupportedStages 0xf0), so this is a device the library was not made for
     if (stage >= DMSH_VK_STAGE_TS) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("%s shader %016llx: its subgroup operations run as one lane (the device's subgroups in this stage do not fit the library): its output is likely wrong", stage == DMSH_VK_STAGE_TS ? "task" : "mesh", (unsigned long long)key); }
@@ -442,11 +450,9 @@ static void shuffle_halves(uint64_t key, int stage, uint32_t **w, size_t *nb) {
     free(*w); *w = o; *nb = on_w * 4;
 }
 // A pixel shader's shuffles within the quad (Maxwell's derivatives) read through quad operations, in which helper invocations take part (vka_spv_quad_shuffle). After
-// single_lane, which leaves no shuffle where the stage runs as one lane. DM_VK_QUAD_SHUFFLE=0 (restart): as built. Logged for the first few shaders
+// single_lane, which leaves no shuffle where the stage runs as one lane (but in a pixel shader with nothing else). DM_VK_QUAD_SHUFFLE=0 (restart): as built. Logged for the first few shaders
 static void quad_shuffle(uint64_t key, int stage, uint32_t **w, size_t *nb) {
-    if (stage != DMSH_VK_STAGE_FS || !(V.subgroup_ops & VK_SUBGROUP_FEATURE_QUAD_BIT) || !(V.subgroup_stages & VK_SHADER_STAGE_FRAGMENT_BIT)) return;
-    static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_QUAD_SHUFFLE", 1) != 0;
-    if (!on) return;
+    if (stage != DMSH_VK_STAGE_FS || !quad_reads()) return;
     size_t on_w = 0; int ch = 0; char e[256] = ""; uint32_t *o = vka_spv_quad_shuffle(*w, *nb / 4, &on_w, &ch, e, sizeof e);
     if (!o) { if (e[0]) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("pixel shader %016llx: shuffles within the quad not read through quad operations: %s", (unsigned long long)key, e); } return; }
     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("pixel shader %016llx: shuffles within the quad read through quad operations (helper invocations take part; DM_VK_QUAD_SHUFFLE=0: as built)", (unsigned long long)key);

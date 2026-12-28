@@ -41,6 +41,8 @@ The rewriter (`patch_nso.py --target android`) needs no cut on any 1.8.0 module 
 
 The SDK-wide function-matched cuts of `dm/tools/sdk_patches.py` ("AddressRegionManager node area 1 GB → 62 MB" and the 2 MB alignment of large address regions) find no matching function in 1.8.0's `sdk` (SDK 21.4.0) and are skipped, as they should be for a build whose fingerprints they were not checked on. Whether SDK 21.4.0 still reserves a 1 GB node area is open; the 4 GB alias region holds it either way.
 
+Update, 2026-12-28 (ports-2026-12-28, not yet run on a phone). The rewriter synced to Banana Native finds the node area cut through its structural rule (`sdk+0x16db88` / `+0x16dc14`); nothing else in `main` or `sdk` changes. Donkey Kong Bananza ran with the same cut ([its note](../040074A01BF12000/README.md#boot-android), item 10).
+
 ## Android shader library (1.8.0)
 
 Current (2026-11-03, branch `android-mkw-mesh`): library version `v-3022b8cb0290` (chain `9739857652c4`, profile inputs `a2e9850bf2ce`), `dmsh_vk.lib` 167.5 MB, SHA-256 `2ee70b596edec6bb66eb7346d0e2cab0ea215944dc48610dfd9835b2f3f347c5`, in the work folder's `xlate-mesh/lib`. `--check`: 12,193 modules, every one valid.

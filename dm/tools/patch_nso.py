@@ -86,16 +86,24 @@ else:
 #   OBS = {build ID: [(offset, number, original instruction word, reason)]}: observation gates. Numbers match OBS_* in the host's hle.h; the original instruction must be position
 #     independent (no PC-relative / branch / anything involving x18 or tpidr), asserted offline; when the host has no callback attached the gate block goes in and out once and returns
 #   FRAME_STEP = {build ID: function(ctx)}: the frame step stubs of a main ("Frame step in whole vsyncs" below)
+#   STUBS = {build ID: function(ctx)}: code a fix needs in the patch area, branched to from its sites ("Stubs" below)
+#   MATCH_STUBS = {module: [rule, ...]}: STUBS placed by the function matcher (nso_match.locate_stub: one complete unwind function of the rule's size and fingerprint, or
+#     an anchored rule's calls / find, or a rule's own locate; others = {label: {size, fingerprints}} are more functions the stub patches, ctx.others[label] their starts),
+#     for a build with no STUBS of its own. Only the profile selected by DM_GAME participates, as for MATCH_CUTS. A rule with build_id applies to that build only. A rule with
+#     fps_required=True logs a red line unless its stub sets ctx.fps_ready (Banana Native's native frame targets, which this host does not have, are not blocked here)
 #   MATCH_CUTS = {module name: [nso_match rule, ...]}: fallback for modules without registered CUTS. Only the profile selected by DM_GAME participates; a derived profile uses
 #     the repository's rules, an external-only provisional profile its own. Missing or ambiguous matches are reported and skipped; known builds retain their exact CUTS.
 #     A rule of several functions applies whole or not at all. For such a module <name>.match.tsv lists the cuts of the profile's registered builds of it and each patch's result,
 #     which the NSP script reports with the build (what an unregistered build lost)
 #   sdk_patches.py's MATCH_CUTS are SDK-wide: every game's module of that name whose build has no CUTS, whatever the profile (a build that must keep Nintendo's code registers an
 #     empty CUTS list). They are fixes of Nintendo's code that hold for any game on a platform with a small address space; a build without a reviewed implementation of one keeps
-#     the original code, logged but not red (games without virtual address memory never reach it)
+#     the original code, logged but not red (games without virtual address memory never reach it). engine_patches.py's MATCH_CUTS are engine-wide in the same way: fixes of
+#     middleware code (Unity, Unreal, ...) for every game's module that ships it, logged but not red where nothing matches. Rules marked alias_only (Banana Native: cuts the
+#     loader applies only below a 64 GiB alias region, # ALIAS_CUT) are left out: this loader has no ALIAS_CUT
 #   CAPABILITIES = {build ID: (name,...)}: verified main-build features exposed by fixups metadata to the launcher
 #   BINDING = [{what, now, goal, purpose, why[, blocked or kept][, checked]}]: not read here; each patch's binding now and the loosest it could have (dm/tools/docs_patches.py "Binding", docs/agents/game-patches.md)
-PATCH_FILES = [os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sdk_patches.py')] + sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../games/*/patches.py')))
+SHARED = ('sdk_patches.py', 'engine_patches.py')   # rules for every game's module of a kind: Nintendo's SDK, and engine code (their MATCH_CUTS, keyed by module name)
+PATCH_FILES = [os.path.join(os.path.dirname(os.path.abspath(__file__)), f) for f in SHARED] + sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../games/*/patches.py')))
 # Profiles outside the repository (DM_GAMES_DIR, folders separated by os.pathsep, which is ':' as in dm/games/game.py: the NSP script's provisional profile of a game being brought up) may have a
 # patches.py of their own builds too; they are loaded after the repository's, under the same rule (a build ID claimed twice stops the rewrite)
 PATCH_FILES += [p for d in os.environ.get('DM_GAMES_DIR', '').split(os.pathsep) if d for p in sorted(glob.glob(os.path.join(glob.escape(d), '*', 'patches.py')))]
@@ -103,20 +111,22 @@ patch_paths = {}
 for path in PATCH_FILES: patch_paths.setdefault(os.path.realpath(path), path)   # repeated roots and symlinks name the same file, not competing build claims
 PATCH_FILES = list(patch_paths.values())
 def load_patches():
-    tables, where = {'CUTS': {}, 'OBS': {}, 'FRAME_STEP': {}, 'MATCH_CUTS': {}, 'SDK_MATCH_CUTS': {}, 'CAPABILITIES': {}}, {}
+    tables, where = {'CUTS': {}, 'OBS': {}, 'FRAME_STEP': {}, 'STUBS': {}, 'MATCH_CUTS': {}, 'MATCH_STUBS': {}, 'SDK_MATCH_CUTS': {}, 'CAPABILITIES': {}, 'NATIVE_UE_MALLOC': {}}, {}
     for n, path in enumerate(PATCH_FILES):
         spec = importlib.util.spec_from_file_location(f'patches_{n}', path); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
         for kind, table in tables.items():
             if kind == 'SDK_MATCH_CUTS': continue
-            if kind == 'MATCH_CUTS' and os.path.basename(path) == 'sdk_patches.py':   # SDK-wide
-                tables['SDK_MATCH_CUTS'] = getattr(m, kind, {})
+            if kind == 'MATCH_CUTS' and os.path.basename(path) in SHARED:   # SDK-wide and engine-wide
+                for mod, rules in getattr(m, kind, {}).items():
+                    tables['SDK_MATCH_CUTS'].setdefault(mod, []).extend(rule for rule in rules if not rule.get('alias_only'))   # (no ALIAS_CUT in this loader)
                 continue
-            if kind == 'MATCH_CUTS':
+            if kind in ('MATCH_CUTS', 'MATCH_STUBS'):
+                if os.path.basename(path) in SHARED: continue
                 profile = os.path.basename(os.path.dirname(path))
                 roots = [os.path.join(os.path.dirname(os.path.abspath(__file__)), '../games')] + [d for d in os.environ.get('DM_GAMES_DIR', '').split(os.pathsep) if d]
                 profile_dir = next((os.path.join(root, profile) for root in roots if os.path.isdir(os.path.join(root, profile))), None)
                 if profile_dir and os.path.realpath(os.path.dirname(path)) != os.path.realpath(profile_dir): continue
-                if getattr(m, kind, {}): table[profile] = m.MATCH_CUTS   # repository rules win for derived profiles; otherwise use the first external root
+                if getattr(m, kind, {}): table[profile] = getattr(m, kind)   # repository rules win for derived profiles; otherwise use the first external root
                 continue
             for bid, v in getattr(m, kind, {}).items():
                 assert bid not in table, f'{kind} of build {bid} in both {where[kind, bid]} and {path}'
@@ -124,9 +134,19 @@ def load_patches():
     return tables, where
 PATCHES, PATCH_WHERE = load_patches()
 BUILD_ID = MOD.build_id[:0x10].hex()
+# The unwind index and text snapshot nso_match builds, shared by the rule searches below (read-only: before any cut changes the image; Banana Native)
+_match_module = None
+def match_input(rules):
+    global _match_module
+    if not rules: return IMG
+    if _match_module is None:
+        from nso_match import Image, MatchError
+        try: _match_module = Image(IMG, TEXT_END)
+        except MatchError: _match_module = IMG   # each rule then reports its own miss
+    return _match_module
 cuts = list(PATCHES['CUTS'].get(BUILD_ID, []))
 if BUILD_ID not in PATCHES['CUTS']:
-    from nso_match import resolve
+    from nso_match import resolve, sdk_rule_module
     profile = os.path.basename(os.environ.get('DM_GAME', '').rstrip('/'))
     # the repository profile's build rows (a derived profile replaces them with its own version's): the builds of this module the game was brought up on, and what they had cut
     known, rows, own = [], [], set()
@@ -141,8 +161,10 @@ if BUILD_ID not in PATCHES['CUTS']:
             if bid: own.add(bid)
             if bid and bid != BUILD_ID and PATCHES['CUTS'].get(bid): known.append((bid, c[2], len(PATCHES['CUTS'][bid])))
     outcomes, sdk_outcomes = [], []
-    cuts += resolve(IMG, TEXT_END, PATCHES['MATCH_CUTS'].get(profile, {}).get(NAME, []), outcomes=outcomes)
-    cuts += resolve(IMG, TEXT_END, PATCHES['SDK_MATCH_CUTS'].get(NAME, []), outcomes=sdk_outcomes, red=False)
+    rules = PATCHES['MATCH_CUTS'].get(profile, {}).get(NAME, [])
+    cuts += resolve(match_input(rules), TEXT_END, rules, outcomes=outcomes)
+    rules = PATCHES['SDK_MATCH_CUTS'].get(sdk_rule_module(NAME, IMG), [])
+    cuts += resolve(match_input(rules), TEXT_END, rules, outcomes=sdk_outcomes, red=False)
     if BUILD_ID not in own and (known or outcomes or sdk_outcomes):   # a build the game was brought up on lost nothing
         os.makedirs(outdir, exist_ok=True)
         with open(os.path.join(outdir, NAME + '.match.tsv'), 'w') as f:
@@ -150,12 +172,24 @@ if BUILD_ID not in PATCHES['CUTS']:
             for bid, disp, n in known: f.write(f'registered\t{bid}\t{disp}\t{n}\n')
             for kind, got in (('patch', outcomes), ('sdk', sdk_outcomes)):
                 for name, offs, why in got: f.write(f'{kind}\t{name}\t{",".join(f"{o:#x}" for o in offs) if offs else "-"}\t{why}\n')
+# Stubs placed by the function they patch (MATCH_STUBS), found before any cut changes the image
+STUB_RULES = PATCHES['MATCH_STUBS'].get(os.path.basename(os.environ.get('DM_GAME', '').rstrip('/')), {}).get(NAME, [])
+STUB_RULES = [r for r in STUB_RULES if r.get('build_id', BUILD_ID) == BUILD_ID]
+assert all(isinstance(r.get('fps_required', False), bool) for r in STUB_RULES), 'fps_required must be a bool'
+FPS_STUB_MISSING = any(r.get('fps_required', False) for r in STUB_RULES)
+STUB_MATCH = None
+if STUB_RULES and BUILD_ID not in PATCHES['STUBS']:
+    from nso_match import locate_stub
+    STUB_MATCH = locate_stub(match_input(STUB_RULES), TEXT_END, [{k: v for k, v in r.items() if k != 'fps_required'} for r in STUB_RULES])
+_match_module = None
 for off, ob, nb, why in cuts:
     ob, nb = bytes.fromhex(ob), bytes.fromhex(nb)
     assert len(ob) == len(nb) and IMG[off:off + len(ob)] == ob, f'cut original bytes mismatch {off:#x}: {bytes(IMG[off:off + len(ob)]).hex()}'
     IMG[off:off + len(nb)] = nb
 
 
+KEYS = {'K18': 508, 'KTLS': 509, 'KTLR': 510, 'KGATE': 511}
+KEY_INDEX = {k: i for i, k in enumerate(('K18', 'KTLS', 'KTLR', 'KGATE'))}
 # ---- android: the instruction key A becomes key B ----
 # Bionic gives every new thread its own APIA key (pthread_create resets it; APIB, APDA, APDB and APGA stay the process's: measured on the POCO F7 Ultra, Android 16), while Horizon's
 # keys are the process's. A pointer the game signs with key A on one thread and authenticates on another then fails: the SDK's fibers sign a new fiber's entry with pacia (x16, the stack
@@ -177,8 +211,6 @@ if TARGET == 'android':
         if w >> 24 in (0xd5, 0xd6, 0xd7, 0xda) and (b := key_b(w)) != w: struct.pack_into('<I', IMG, o, b); n_keyb += 1
     if n_keyb: print(f'{NAME}: {n_keyb} key-A pointer authentication instructions → key B (android: per-thread APIA key)')
 # Key page indices are fixed; the key page content is written by the loader as "actual key number × 8".
-KEYS = {'K18': 508, 'KTLS': 509, 'KTLR': 510, 'KGATE': 511}
-KEY_INDEX = {k: i for i, k in enumerate(('K18', 'KTLS', 'KTLR', 'KGATE'))}
 
 # ---- Unreal console variables in main (dm/tools/ue_cvar.py finds them by their registered names, without a build ID) ----
 # The fixups table names each one's TAutoConsoleVariable (UE_CVAR:<name>); the host writes those the profile decides on (hle_fpslock.c, hle_uecvar.c)
@@ -192,7 +224,11 @@ for w in ue_cvar_why:
 # Its constructor reserves 37 GB of address space for its pools. Its one call is cut, and observation gate OBS_UE_MALLOC goes on it (below), where x0 holds the object: the host gives
 # the object its own allocator's vtable there (dm/host/hle_uemalloc.c), whose place and slot layout the fixups table names (UE_MALLOC_VT, UE_MALLOC_SLOT)
 import ue_malloc
-UE_CALL, UE_VT, UE_SLOT, ue_why = ue_malloc.find(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF)
+# A build whose profile names it in NATIVE_UE_MALLOC ({build ID: targets}) for this target keeps the engine's own allocator: no cut, no gate, no vtable for the host (Banana Native)
+if TARGET in PATCHES['NATIVE_UE_MALLOC'].get(BUILD_ID, ()):
+    UE_CALL, UE_VT, UE_SLOT, ue_why = None, None, None, ''
+    print(f'{NAME}: using the original Unreal FMallocBinned3')
+else: UE_CALL, UE_VT, UE_SLOT, ue_why = ue_malloc.find(bytes(IMG), TEXT_END, RO_OFF, DATA_OFF)
 if UE_CALL is not None:
     cuts.append((UE_CALL, bytes(IMG[UE_CALL:UE_CALL + 4]).hex(), struct.pack('<I', NOP).hex(), f'{ue_why}: the constructor call → nop, gate OBS_UE_MALLOC on it (ue_malloc.py)'))
     struct.pack_into('<I', IMG, UE_CALL, NOP)
@@ -212,8 +248,8 @@ elif ue_region_why.startswith('[RED] '): print(f'[RED] {NAME}: {ue_region_why[6:
 # (below), its registers in the gate number's upper bits: the host makes the rate the measured one there (hle_fpslock.c sead_rate), so the game keeps its speed at any frame
 # rate. Another game's main is searched too and the site logged, its code left as it is: whether a game steps its world by that rate is checked per game. A build's own OBS
 # row for the gate (its patches.py) is taken instead of the search, after the same checks of the place
-from nso_code import OBS_SEAD_RATE, OBS_SEAD_LOCKED, sead_check, sead_find, sead_param, sead_locked, sead_locked_param
-SEAD_RATE = SEAD_REGS = SEAD_LOCKED = SEAD_LOCKED_OFF = None
+from nso_code import OBS_SEAD_RATE, OBS_SEAD_LOCKED, OBS_SEAD_STEP, sead_check, sead_find, sead_param, sead_locked, sead_locked_param, sead_step_find
+SEAD_RATE = SEAD_REGS = SEAD_LOCKED = SEAD_LOCKED_OFF = SEAD_STEP = None
 def profile_rows(key):
     prof = os.path.basename(os.environ.get('DM_GAME', '').rstrip('/'))
     try:
@@ -229,7 +265,14 @@ if NAME == 'main':
         why = why or "its registers are not the site's"   # (outside the f-string: Python 3.10 takes no backslash or reused quote inside its braces)
         assert regs and sead_param(regs) == oid >> 8, f'{NAME} {BUILD_ID}: the OBS row for sead\'s frame-rate controller at {o:#x}: {why}'
         print(f'{NAME}: sead\'s frame-rate controller: 60 / interval at {o:#x} (the build\'s OBS row)')
-    if not own:
+    # fps_decouple step (Banana Native dfcc464b): a framework that keeps sead's interval but publishes its own floating-point step in sixtieths of a second after it picks the
+    # interval (Super Mario Bros. Wonder, Nintendo Switch Sports Resort). Gate OBS_SEAD_STEP goes on that step's str s0, and the host writes 60 / the measured rate into s0
+    # (hle_fpslock.c sead_step); the window keeps its own integer interval. Android only, as the host's callback
+    if TARGET == 'android' and ['step'] in profile_rows('fps_decouple'):
+        SEAD_STEP, why = sead_step_find(bytes(IMG), TEXT_END)
+        if why: print(f'[RED] {NAME}: {why}, keeping the original simulation step')
+        else: print(f'{NAME}: floating-point simulation step at {SEAD_STEP:#x}')
+    elif not own:
         off, regs, sead_why = sead_find(bytes(IMG), TEXT_END)
         if sead_why.startswith('[RED] '): print(f'[RED] {NAME}: {sead_why[6:]}: the game\'s speed keeps following its present interval' if sead_on else f'{NAME}: {sead_why[6:]}')
         elif off is not None and sead_on: SEAD_RATE, SEAD_REGS = off, regs; print(f'{NAME}: {sead_why}')
@@ -1380,7 +1423,14 @@ for a in sorted(kinds):
         struct.pack_into('<I', IMG, a, 0xD2A00080 | arg); stat(k); continue
     put_branch(a, st)
 
+# Gate numbers the host knows (dm/host/dm.h OBS_MAX; test_patches checks the two agree). hle.c gate_register stops the game at a number past them, so a row of a profile brought
+# from another tree (Banana Native numbers its gates up to 49: Xenoblade's wide screen, Mewgenics' clock) is left out here, logged: its callback is not in this host, and a gate with
+# no callback only passes through, so the game runs as without the row
+HOST_OBS_MAX = 30
 obs = list(PATCHES['OBS'].get(BUILD_ID, []))
+for off, oid, ow, why in [r for r in obs if r[1] & 0xff >= HOST_OBS_MAX]:
+    print(f'[RED] {NAME}: observation gate {off:#x} number {oid & 0xff} is past this host\'s gates (OBS_MAX {HOST_OBS_MAX}); left out ({why})')
+obs = [r for r in obs if r[1] & 0xff < HOST_OBS_MAX]
 for off, oid, ow, why in obs:
     w = struct.unpack_from('<I', IMG, off)[0]
     assert f'{w:08x}' == ow, f'observation gate original instruction mismatch {off:#x}: {w:08x}'
@@ -1445,6 +1495,9 @@ if SEAD_RATE is not None:
     assert SEAD_RATE not in kinds and not any(lo <= SEAD_RATE < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'frame-rate controller gate conflicts with a rewrite site {SEAD_RATE:#x}'
     region_obs.append((SEAD_RATE, OBS_SEAD_RATE | sead_param(SEAD_REGS) << 8, f'{struct.unpack_from("<I", IMG, SEAD_RATE)[0]:08x}',
                        f'sead\'s frame-rate controller: 60 / interval (w{SEAD_REGS[0]} / w{SEAD_REGS[1]}, the controller in x{SEAD_REGS[2]}); the host makes it the measured rate (hle_fpslock.c sead_rate)'))
+if SEAD_STEP is not None:
+    assert SEAD_STEP not in kinds and not any(lo <= SEAD_STEP < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'floating-point step gate conflicts with a rewrite site {SEAD_STEP:#x}'
+    region_obs.append((SEAD_STEP, OBS_SEAD_STEP, f'{struct.unpack_from("<I", IMG, SEAD_STEP)[0]:08x}', 'the framework stores its simulation step from s0; the host makes it 60 / the measured rate (hle_fpslock.c sead_step)'))
 if SEAD_LOCKED is not None:
     assert SEAD_REGS is not None   # (the locked path is looked for only once SEAD_RATE and its registers are found)
     assert SEAD_LOCKED not in kinds and not any(lo <= SEAD_LOCKED < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'frame-rate controller locked gate conflicts with a rewrite site {SEAD_LOCKED:#x}'
@@ -1502,6 +1555,45 @@ if BUILD_ID in FRAME_STEP and NAME == 'main' and not fs_changed:
 if FS_STATE_OFF:   # the build's stubs (FRAME_STEP of its patches.py)
     use_area(0); fs = types.SimpleNamespace(here=here, emit=emit, site=fs_site, put=fs_put, state=FS_STATE_OFF, render_scale=0)
     FRAME_STEP[BUILD_ID](fs); RENDER_SCALE = fs.render_scale
+
+# ---- Stubs (the modules whose patch file has STUBS of their build, or a MATCH_STUBS rule of the selected profile that matched; Banana Native, MIT) ----
+# A fix of the game's own code that needs more instructions than its sites hold: STUBS[build ID](ctx) in its patches.py (or the matched rule's stub) assembles them into the
+# patch area and branches there from its sites, with no state page, so the host's pacing does not change (FRAME_STEP would also make the host take the main for one with a
+# frame step). ctx.here() / ctx.emit(word) assemble, ctx.site(offset, original bytes) asserts a site whose bytes match and that holds no rewrite site, ctx.put(offset, words,
+# reason) writes it (listed with the cuts), ctx.address(offset[, low offset]) is the data address an adrp there and the add / load / store after it make in the original
+# text, ctx.base / ctx.others / ctx.found what the matcher found (MATCH_STUBS). A stub's code must hold nothing the rewriter would rewrite (x18, svc, tpidr, exclusive
+# pairs), since it is not scanned
+def stub_site(off, orig, what):
+    ob = bytes.fromhex(orig)
+    assert IMG[off:off + len(ob)] == ob, f'{what} original bytes mismatch {off:#x}: {bytes(IMG[off:off + len(ob)]).hex()}'
+    for o in range(off, off + len(ob), 4):
+        assert o not in kinds and not any(seg[0].address <= o < seg[-1].address + 4 for seg in windows), f'{what} site is a rewrite site {o:#x}'
+def stub_put(off, words, why, kind):
+    old = bytes(IMG[off:off + 4 * len(words)])
+    for i, w in enumerate(words): struct.pack_into('<I', IMG, off + 4 * i, w)
+    cuts.append((off, old.hex(), bytes(IMG[off:off + 4 * len(words)]).hex(), why)); stat(kind)
+def stub_address(off, what, lo_off=None):   # ADRP and its low instruction (adjacent unless given), read from the original text
+    lo_off = off + 4 if lo_off is None else lo_off
+    assert lo_off > off and not (off | lo_off) & 3, f'{what}: invalid address instruction offsets'
+    a, b = struct.unpack_from('<I', ORIG_TEXT, off)[0], struct.unpack_from('<I', ORIG_TEXT, lo_off)[0]
+    assert a & 0x9f000000 == 0x90000000, f'{what}: no adrp at {off:#x}'
+    imm = (((a >> 5) & 0x7ffff) << 2 | (a >> 29) & 3) << 12
+    page = (off & ~0xfff) + (imm - (1 << 33) if imm & 1 << 32 else imm)
+    assert (b >> 5) & 31 == a & 31, f'{what}: the low instruction at {lo_off:#x} does not use the adrp register'
+    if b & 0xffc00000 == 0x91000000: return page + ((b >> 10) & 0xfff)                       # add xD, xN, #imm
+    assert b & 0x3b000000 == 0x39000000, f'{what}: no add, load or store after the adrp at {off:#x}'
+    return page + ((b >> 10) & 0xfff) * (1 << (b >> 30)) * (16 if b & 0x04800000 == 0x04800000 and b >> 30 == 0 else 1)   # scaled by the access size (q: 16)
+STUBS = PATCHES['STUBS']
+if BUILD_ID in STUBS or STUB_MATCH:
+    use_area(0)
+    st = types.SimpleNamespace(here=here, emit=emit, site=lambda off, orig: stub_site(off, orig, 'stub'),
+                               put=lambda off, words, why: stub_put(off, words, why + (' [function match]' if STUB_MATCH else ''), 'stub'),
+                               address=lambda off, lo_off=None: stub_address(off, 'stub', lo_off),
+                               base=STUB_MATCH[1] if STUB_MATCH else 0, others=STUB_MATCH[2] if STUB_MATCH else {},
+                               found=STUB_MATCH[3] if STUB_MATCH else None, fps_ready=False)
+    (STUB_MATCH[0]['stub'] if STUB_MATCH else STUBS[BUILD_ID])(st)
+    if st.fps_ready: FPS_STUB_MISSING = False
+if FPS_STUB_MISSING: print(f'[RED] {NAME}: a timing correction its frame rate needs (MATCH_STUBS fps_required) did not go in: the game may not keep its speed at other frame rates')
 
 # ---- Spin waits (every module) ----
 # A guest loop that polls memory until another thread changes it fills only its own core on the Switch, where any higher-priority thread pinned there preempts it, so the
@@ -1836,7 +1928,7 @@ else:
     open(P('patched.bin'), 'wb').write(IMG + bytearray(PATCH_OFF - len(IMG)) + patch)
 import hashlib
 with open(os.path.join(outdir, 'build_src.sha256'), 'w') as f:   # the same for every module: the rewriter and every patch file, by path from dm/tools
-    for src_ in (os.path.abspath(__file__), nso.__file__, nso_code.__file__, nso_asm.__file__, ue_cvar.__file__, ue_malloc.__file__, ue_region.__file__, os.path.join(os.path.dirname(ue_malloc.__file__), 'loader_census.py'), *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__)))}\n')
+    for src_ in (os.path.abspath(__file__), nso.__file__, nso_code.__file__, nso_asm.__file__, ue_cvar.__file__, ue_malloc.__file__, ue_region.__file__, os.path.join(os.path.dirname(ue_malloc.__file__), 'loader_census.py'), os.path.join(os.path.dirname(ue_malloc.__file__), 'nso_match.py'), os.path.join(os.path.dirname(ue_malloc.__file__), 'totk_screen_pick.py'), *PATCH_FILES): f.write(hashlib.sha256(open(src_, 'rb').read()).hexdigest() + f'  {os.path.relpath(os.path.abspath(src_), os.path.dirname(os.path.abspath(__file__)))}\n')
 with open(P('fixups.tsv'), 'w') as f:
     f.write(f'# PATCH_OFF\t{PATCH_OFF:#x}\n# KEY_PAGE_OFF\t{KEY_PAGE_OFF:#x}\n# KEY_PAGE_SIZE\t0x4000\n# TEXT_END\t{TEXT_END:#x}\n# RO_OFF\t{RO_OFF:#x}\n# DATA_OFF\t{DATA_OFF:#x}\n')
     if FAR: f.write(f'# IMAGE_SIZE\t{IMAGE_SIZE:#x}\n# FILE_IMAGE_LEN\t{FILE_IMAGE_LEN:#x}\n')   # patch area before the base (negative PATCH_OFF): whole image size, length of the image part of the file

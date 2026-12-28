@@ -2505,7 +2505,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
         for (uint32_t i = 0; i < R.ncolor; i++) if (k.cfmt[i] && k.att[i].mask) { nc++; if (!k.att[i].en) opq = 1; }
         int ds = !d->rast_discard && ((R.df != VK_FORMAT_UNDEFINED && d->ds.dt && d->ds.dw) || (R.sf != VK_FORMAT_UNDEFINED && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])));
         int zt = R.df != VK_FORMAT_UNDEFINED && d->ds.dt && d->ds.df >= NVN_DEPTH_FUNC_NEVER && d->ds.df < NVN_DEPTH_FUNC_ALWAYS;   // (a test that always passes limits nothing)
-        waits = vkpg_draw_waits(draw_writes(sh, d), d->rast_discard != 0, ds, opq, zt, nc, R.area.extent.width, R.area.extent.height);
+        waits = vkpg_draw_waits(draw_writes(sh, d), d->rast_discard != 0, ds, opq, zt, zt && d->ds.df == NVN_DEPTH_FUNC_EQUAL, nc, R.area.extent.width, R.area.extent.height);
     }
     VkPipeline p = vka_gfx_pipeline(sh, &lay, &k, waits);
     if (!p) SKIPQ();

@@ -11,6 +11,7 @@ static int hid_usleep(useconds_t usec);
 #undef clock_gettime
 #undef usleep
 #include "../pad_slots.h"
+#include "bigstack_stub.h"   // HLE_FORCE_BIG stubs jump to dm_bigstack_enter
 
 static int checks, fails, g_mode = 1, g_signals;
 static void *g_signalled;

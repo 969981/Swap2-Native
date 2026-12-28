@@ -203,6 +203,10 @@
     <string name="s2_mods_changed">Le jeu réécrit son code au prochain Jouer ou Préparer.</string>
     <string name="s2_mod_plain_movies">Vidéos sans le réseau neuronal (plus rapide)</string>
     <string name="s2_mod_plain_movies_note">Affiche la vidéo décodée telle quelle, sans l\'amélioration NDVE : beaucoup moins de travail GPU pendant l\'introduction et l\'écran titre. Modifie le code : le prochain Jouer ou Préparer le réécrit.</string>
+    <string name="s2_mod_light_shadows">Cartes d\'ombres plus petites (économise la mémoire)</string>
+    <string name="s2_mod_light_shadows_note">Dessine les ombres dans des cartes de 3072 et 2048 pixels au lieu de 12288 et 4096 : environ 290 Mo de mémoire GPU en moins, ombres plus grossières. Pour les téléphones avec 8 Go de RAM. Modifie le code : le prochain Jouer ou Préparer le réécrit.</string>
+    <string name="s2_mod_texture_heap">Mémoire des textures : 1024 Mo</string>
+    <string name="s2_mod_texture_heap_note">Le tas de textures du jeu fait 1024 Mo au lieu de 2400. Pour les téléphones avec peu de RAM ; non testé sur téléphone. Modifie le code : le prochain Jouer ou Préparer le réécrit.</string>
     <plurals name="s2_mods_files">
         <item quantity="one">%1$d fichier de patch</item>
         <item quantity="many">%1$d fichiers de patch</item>
@@ -879,4 +883,8 @@
     <string name="s2_prepare_all_link">Préparer tous les shaders maintenant (bien plus long)</string>
     <string name="s2_shaders_live">Créés pendant que vous jouez (%1$,d pour l\'instant)</string>
     <string name="s2g_making_shaders">Création de shaders : %1$d</string>
+    <string name="s2_gfx_effect_near_shadows_hd">Ombres proches en haute résolution</string>
+    <string name="s2_native_scene_size">Redimensionner les cibles de la scène</string>
+    <string name="s2_native_scene_size_note">Utilise des tampons graphiques plus petits en 720p ou 540p. S\'applique au prochain lancement.</string>
+    <string name="s2g_ga_romfs_overlay_incompatible">Un mod incompatible a été ignoré. Utilisez un mod conçu pour cette version du jeu.</string>
 </resources>

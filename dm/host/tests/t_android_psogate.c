@@ -77,11 +77,12 @@ static int qnth(const qjob *j, int n, int pct) {   // the tick by which pct % of
 
 // Which draws wait for a pipeline in the making (vkpg_draw_waits: memory, discard, depth / stencil, opaque, depth tested, colour targets, size)
 static void test_waits(void) {
-    CHECK(vkpg_draw_waits(1, 0, 0, 0, 1, 1, 1920, 1080) && vkpg_draw_waits(0, 1, 0, 0, 1, 0, 1920, 1080) && vkpg_draw_waits(0, 0, 1, 0, 1, 1, 1920, 1080), "memory, discard and depth writes wait");
-    CHECK(vkpg_draw_waits(0, 0, 0, 1, 1, 1, 1920, 1080) && vkpg_draw_waits(0, 0, 0, 0, 1, 2, 1920, 1080) && vkpg_draw_waits(0, 0, 0, 0, 1, 1, 960, 540), "opaque, several targets and a small target wait");
-    CHECK(!vkpg_draw_waits(0, 0, 0, 0, 1, 1, 1920, 1080), "a blended depth-tested draw (a particle, a decal) is skipped");
-    CHECK(vkpg_draw_waits(0, 0, 0, 0, 0, 1, 1280, 720), "a blended full-size layer without a depth test (Mario Kart World's route map background) waits");
-    CHECK(!vkpg_draw_waits(0, 0, 0, 0, 0, 0, 1280, 720), "a draw that writes no colour is no layer");
+    CHECK(vkpg_draw_waits(1, 0, 0, 0, 1, 0, 1, 1920, 1080) && vkpg_draw_waits(0, 1, 0, 0, 1, 0, 0, 1920, 1080) && vkpg_draw_waits(0, 0, 1, 0, 1, 0, 1, 1920, 1080), "memory, discard and depth writes wait");
+    CHECK(vkpg_draw_waits(0, 0, 0, 1, 1, 0, 1, 1920, 1080) && vkpg_draw_waits(0, 0, 0, 0, 1, 0, 2, 1920, 1080) && vkpg_draw_waits(0, 0, 0, 0, 1, 0, 1, 960, 540), "opaque, several targets and a small target wait");
+    CHECK(!vkpg_draw_waits(0, 0, 0, 0, 1, 0, 1, 1920, 1080), "a blended depth-tested draw (a particle, a decal) is skipped");
+    CHECK(vkpg_draw_waits(0, 0, 0, 0, 0, 0, 1, 1280, 720), "a blended full-size layer without a depth test (Mario Kart World's route map background) waits");
+    CHECK(!vkpg_draw_waits(0, 0, 0, 0, 0, 0, 0, 1280, 720), "a draw that writes no colour is no layer");
+    CHECK(vkpg_draw_waits(0, 0, 0, 0, 1, 1, 1, 1920, 1080), "a blended EQUAL-depth draw (Tears of the Kingdom's deferred light) waits");
 }
 int main(void) {
     test_waits();

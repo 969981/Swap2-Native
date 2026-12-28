@@ -404,6 +404,7 @@ void vka_tex_prepare(VkCommandBuffer cb);           // at submit begin: dirty CP
 void vka_tex_drop_pool(const void *pool);           // schedules generation-checked cleanup on the recording thread
 void vka_tex_uploads(VkCommandBuffer cb);
 VkDescriptorSet vka_bindless_set(void);
+void vka_bindless_init(void);                // once in device init, before any pipeline layout
 VkDescriptorSetLayout vka_bindless_layout(void);
 // Texture pool reads (vka_tex.c, DM_VK_POOL_FB; Banana Native v0.2.9 / v0.3.11): the texture IDs shaders read through the pool, reported by the GPU, so their images are made
 // when read and kept while read instead of an image for every registered texture. The bitmap is a set of its own (set 2): in the pool's set Qualcomm's driver never wrote it

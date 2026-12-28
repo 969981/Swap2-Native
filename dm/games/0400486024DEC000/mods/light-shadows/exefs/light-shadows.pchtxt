@@ -1,0 +1,19 @@
+# The Legend of Zelda: Ocarina of Time (Switch 2), update v131072, module main (NSO build ID e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348).
+# Opt-in memory saver (mod.tsv android_default off): smaller shadow maps. The game makes a 12288x12288 16-bit depth texture (288 MiB) and a 4096x4096 one
+# (32 MiB) for its shadows, sized for the Switch 2's memory; the large one is the 297 MiB DEPTH16 image of the game note's Kokiri Forest RAM kill on 8 GB phones
+# (README "Open"). 3072x3072 (18 MiB) and 2048x2048 (8 MiB) free about 294 MiB of GPU memory; shadows get coarser.
+#   main+0xc30c24  52860003 movz w3,#0x3000 (width 12288)    becomes  52818003 movz w3,#0xc00 (3072)
+#   main+0xc30c2c  52860004 movz w4,#0x3000 (height 12288)   becomes  52818004 movz w4,#0xc00 (3072)
+#   main+0xc30d10  52820003 movz w3,#0x1000 (width 4096)     becomes  52810003 movz w3,#0x800 (2048)
+#   main+0xc30d20  52820004 movz w4,#0x1000 (height 4096)    becomes  52810004 movz w4,#0x800 (2048)
+# Offsets and original words from sthifen/Oot-GonDog (MIT; games/oot-test/patches/40-shadow-atlas.ini), a Switch 1 port profile of this same build
+# (module_id main e0f3ccfa, version 131072), whose loader checks the original words before it patches. Not yet checked by disassembly here (no dump of main on
+# the Mac on 2026-12-28): dm/tools/tests/test_profile_mods.py checks the check rows against a dump given in DM_PROFILE_MODS_NSO.
+@nsobid-e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348
+@flag offset_shift 0x100
+@enabled
+00c30c24 03808152
+00c30c2c 04808152
+00c30d10 03008152
+00c30d20 04008152
+@stop

@@ -5,6 +5,7 @@ void dm_applet_leave(void) {}
 #include <mach-o/getsect.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
+#include "bigstack_stub.h"   // HLE_FORCE_BIG stubs jump to dm_bigstack_enter
 
 static int checks, fails, calls, lookups, missing;
 static void *seen_self;

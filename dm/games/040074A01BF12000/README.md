@@ -105,6 +105,8 @@ On the phone (Honor PNM-N49, Adreno 840, 16 GB):
 
    The hold on Turnip is long because its gate admits one compile at a time; with four (`DM_VK_PREPARE_SLOTS=4`, not the default: the cap comes from a device loss in Mario Kart World) 685 keys took 15.6 s, and six short runs so did not lose the device. The list does not change the speed after the opening: on Swap2-Turnip 20 to 30 fps with and without it, by the game's own frame controller.
 
+10. The SDK-wide node area cut (2026-12-28, ports-2026-12-28). With the rewriter synced to Banana Native (its structural rule "AddressRegionManager node area 1 GB → 62 MB"), the cut now matches this sdk of 458752, at `sdk+0x14df78` / `+0x14e004`; `main` rewrites byte for byte as before. The sdk was rewritten on the Mac and put into the test pack in place of the old one, then the old one was restored. On the POCO F7 Ultra (system driver) the game ran 90 s at 30 fps, with no failure and no `[RED]` line beyond the usual 13 Metal statistics ones. The host's address-region room (`hle_svc.c` `alias_room`) already counts on the 62 MB.
+
 ## Detail options
 
 The game's own detail settings that come down to a few words of main, written when it loads by [`text_patch`](../README.md) rows (`DM_TEXT_PATCH`), after Ounce2NX's `games/bananza` patches (MIT; its `70-shadow` and `75-terrain-lod`, words checked on build `e25c90c1…`). The Android launcher's Advanced graphics offers two of them as effects (`graphics_off … text`), on by default, applied at the next start:

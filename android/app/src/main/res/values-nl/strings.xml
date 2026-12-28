@@ -201,6 +201,10 @@
     <string name="s2_mods_changed">De game herschrijft zijn code bij de volgende keer Spelen of Voorbereiden.</string>
     <string name="s2_mod_plain_movies">Filmpjes zonder het neurale netwerk (sneller)</string>
     <string name="s2_mod_plain_movies_note">Toont het gedecodeerde filmpje zoals het is, zonder de verbetering van NDVE: veel minder GPU-werk in de intro en het titelscherm. Wijzigt de code: de volgende keer Spelen of Voorbereiden herschrijft hem.</string>
+    <string name="s2_mod_light_shadows">Kleinere schaduwkaarten (bespaart geheugen)</string>
+    <string name="s2_mod_light_shadows_note">Tekent de schaduwen in kaarten van 3072 en 2048 pixels in plaats van 12288 en 4096: ongeveer 290 MB minder GPU-geheugen, grovere schaduwen. Voor telefoons met 8 GB RAM. Wijzigt de code: de volgende keer Spelen of Voorbereiden herschrijft hem.</string>
+    <string name="s2_mod_texture_heap">Textuurgeheugen: 1024 MB</string>
+    <string name="s2_mod_texture_heap_note">De textuurheap van het spel is 1024 MB in plaats van 2400. Voor telefoons met weinig RAM; niet getest op telefoons. Wijzigt de code: de volgende keer Spelen of Voorbereiden herschrijft hem.</string>
     <plurals name="s2_mods_files">
         <item quantity="one">%1$d patchbestand</item>
         <item quantity="other">%1$d patchbestanden</item>
@@ -874,4 +878,8 @@
     <string name="s2_prepare_all_link">Nu alle shaders voorbereiden (duurt veel langer)</string>
     <string name="s2_shaders_live">Gemaakt terwijl je speelt (tot nu toe %1$,d)</string>
     <string name="s2g_making_shaders">Shaders maken: %1$d</string>
+    <string name="s2_gfx_effect_near_shadows_hd">Schaduwen dichtbij in hoge resolutie</string>
+    <string name="s2_native_scene_size">Scènedoelen verkleinen</string>
+    <string name="s2_native_scene_size_note">Gebruikt kleinere grafische buffers bij 720p of 540p. Geldt bij de volgende start.</string>
+    <string name="s2g_ga_romfs_overlay_incompatible">Een incompatibele mod is overgeslagen. Gebruik een mod die voor deze spelversie is gemaakt.</string>
 </resources>

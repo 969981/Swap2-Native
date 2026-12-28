@@ -207,6 +207,10 @@
     <string name="s2_mods_changed">The game rewrites its code at the next Play or Prepare.</string>
     <string name="s2_mod_plain_movies">Movies without the neural network (faster)</string>
     <string name="s2_mod_plain_movies_note">Shows the decoded movie as it is, without NDVE\'s enhancement: much less GPU work in the opening and title. Changes the code: the next Play or Prepare rewrites it.</string>
+    <string name="s2_mod_light_shadows">Smaller shadow maps (saves memory)</string>
+    <string name="s2_mod_light_shadows_note">Draws the shadows into 3072 and 2048 pixel maps instead of 12288 and 4096: about 290 MB less GPU memory, coarser shadows. For phones with 8 GB of RAM. Changes the code: the next Play or Prepare rewrites it.</string>
+    <string name="s2_mod_texture_heap">Texture memory: 1024 MB</string>
+    <string name="s2_mod_texture_heap_note">The game\'s texture heap is 1024 MB instead of 2400. For phones with little RAM; untested on phones. Changes the code: the next Play or Prepare rewrites it.</string>
     <plurals name="s2_mods_files">
         <item quantity="one">%1$d patch file</item>
         <item quantity="other">%1$d patch files</item>
