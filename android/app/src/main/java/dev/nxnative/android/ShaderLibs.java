@@ -139,6 +139,23 @@ final class ShaderLibs {
         return best;
     }
 
+    /**
+     * The library the host loads from the pack, in the replay's own order (vka_shader.c lib_load): this version's when its header is this game's, else {@link #playable},
+     * else {@link #legacy}; null when it would load none
+     */
+    static File loaded(File packDir, String titleId, String current, String abi) {
+        File own = new File(packDir, "shaders/v-" + current + "/dmsh_vk.lib");
+        Header h = header(own);
+        if (h != null && titleId.equals(h.game) && (current.equals(h.vkChain) || abi != null && compatibleAbi(abi, h.abi))) return own;
+        File other = playable(packDir, titleId, current, abi);
+        return other != null ? other : legacy(packDir, titleId, current);
+    }
+
+    /** Whether the host's prewarm has a list to make pipelines from (vka_pso.c pw_load): the pack's seed, this device's own keys or an imported list (both in temp, the game's DM_TEMP) */
+    static boolean prewarmList(File packDir, File temp) {
+        return new File(packDir, "vk_prewarm.bin").length() > 0 || new File(temp, "vk_pipelines.keys").length() > 0 || new File(temp, "vk_pipelines.import.keys").length() > 0;
+    }
+
     /** The warning for a game played on such a library */
     static final String LEGACY_WARNING = "This game's shaders were made before versioned shader updates, so this app version cannot update them in part. "
             + "You can keep playing on them, but updating the shaders once more with Prepare shaders is suggested: after that, shader fixes arrive as small incremental updates.";

@@ -26,16 +26,20 @@ final class Warm {
     /** What a warm holds for: the system build, the GPU driver the game runs on, its shader library (path, size, time) and this host build */
     static String stamp(Context c, String id, File pack) {
         GpuDriver.Info d = GpuDriver.selected(c, id);
-        File lib = Pack.playableLibrary(pack, id);
-        if (lib == null) lib = Pack.legacyLibrary(pack, id);
+        File lib = Pack.loadedLibrary(pack, id);
         return "system " + Build.FINGERPRINT + "\ndriver " + (d == null ? "system" : d.dir.getName()) + "\nlibrary " + (lib == null ? "none" : lib.getPath() + " " + lib.length() + " " + lib.lastModified())
                 + "\nhost " + BuildConfig.VERSION_CODE + " " + BuildConfig.NX_COMMIT + "\n";
     }
 
-    /** Whether Play warms first: on (Prefs "warm_before_play", default on), a playable library, and no complete warm of this very stamp */
+    /**
+     * Whether Play warms first: on (Prefs "warm_before_play", default on), a shader library the host loads, a list of pipelines to make from it, and no complete warm of
+     * this very stamp. A pack on the run-time shader layer alone (Pack.onLayer) has no library: its game makes pipelines as its shaders come. (Until 2026-12-28 this asked
+     * for Pack.playableLibrary, which is never this version's own, so an up-to-date pack was never warmed.)
+     */
     static boolean wanted(Context c, String id, File pack) {
         if (!Prefs.of(c).getBoolean("warm_before_play", true)) return false;
-        if (Pack.playableLibrary(pack, id) == null) return false;   // nothing to compile from yet (the shader update or Prepare comes first)
+        if (Pack.loadedLibrary(pack, id) == null) return false;   // nothing to compile from yet (the shader update or Prepare comes first)
+        if (!ShaderLibs.prewarmList(pack, record(c, id).getParentFile())) return false;   // nothing known to compile: a first start without a seed list
         return !stamp(c, id, pack).equals(read(record(c, id)));
     }
 
