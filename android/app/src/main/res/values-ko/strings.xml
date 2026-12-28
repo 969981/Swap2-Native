@@ -873,4 +873,8 @@
     <string name="s2_prepare_all_link">지금 모든 셰이더 준비 (훨씬 오래 걸림)</string>
     <string name="s2_shaders_live">플레이 중에 생성 (지금까지 %1$,d개)</string>
     <string name="s2g_making_shaders">셰이더 만드는 중: %1$d</string>
+    <string name="s2_gfx_effect_near_shadows_hd">가까운 그림자 고해상도</string>
+    <string name="s2_native_scene_size">장면 버퍼 크기 줄이기</string>
+    <string name="s2_native_scene_size_note">720p 또는 540p에서 더 작은 그래픽 버퍼를 사용합니다. 다음 실행부터 적용됩니다.</string>
+    <string name="s2g_ga_romfs_overlay_incompatible">호환되지 않는 모드를 건너뛰었습니다. 이 게임 버전용 모드를 사용하세요.</string>
 </resources>

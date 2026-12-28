@@ -878,4 +878,8 @@
     <string name="s2_prepare_all_link">Nu alle shaders voorbereiden (duurt veel langer)</string>
     <string name="s2_shaders_live">Gemaakt terwijl je speelt (tot nu toe %1$,d)</string>
     <string name="s2g_making_shaders">Shaders maken: %1$d</string>
+    <string name="s2_gfx_effect_near_shadows_hd">Schaduwen dichtbij in hoge resolutie</string>
+    <string name="s2_native_scene_size">Scènedoelen verkleinen</string>
+    <string name="s2_native_scene_size_note">Gebruikt kleinere grafische buffers bij 720p of 540p. Geldt bij de volgende start.</string>
+    <string name="s2g_ga_romfs_overlay_incompatible">Een incompatibele mod is overgeslagen. Gebruik een mod die voor deze spelversie is gemaakt.</string>
 </resources>

@@ -878,4 +878,8 @@
     <string name="s2_prepare_all_link">Jetzt alle Shader vorbereiten (dauert viel länger)</string>
     <string name="s2_shaders_live">Entstehen beim Spielen (bisher %1$,d)</string>
     <string name="s2g_making_shaders">Shader werden erstellt: %1$d</string>
+    <string name="s2_gfx_effect_near_shadows_hd">Nahe Schatten in hoher Auflösung</string>
+    <string name="s2_native_scene_size">Szenenziele verkleinern</string>
+    <string name="s2_native_scene_size_note">Nutzt bei 720p oder 540p kleinere Grafikpuffer. Wirkt beim nächsten Start.</string>
+    <string name="s2g_ga_romfs_overlay_incompatible">Ein inkompatibler Mod wurde übersprungen. Verwende einen Mod für diese Spielversion.</string>
 </resources>

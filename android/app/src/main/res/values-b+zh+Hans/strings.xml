@@ -873,4 +873,8 @@
     <string name="s2_prepare_all_link">现在准备全部着色器（耗时长得多）</string>
     <string name="s2_shaders_live">游玩时生成（目前 %1$,d 个）</string>
     <string name="s2g_making_shaders">正在生成着色器：%1$d</string>
+    <string name="s2_gfx_effect_near_shadows_hd">高分辨率近处阴影</string>
+    <string name="s2_native_scene_size">缩小场景缓冲区</string>
+    <string name="s2_native_scene_size_note">在 720p 或 540p 下使用更小的图形缓冲区。下次启动时生效。</string>
+    <string name="s2g_ga_romfs_overlay_incompatible">已跳过不兼容的模组。请使用适用于此游戏版本的模组。</string>
 </resources>

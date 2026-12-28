@@ -888,4 +888,8 @@
     <string name="s2_prepare_all_link">Подготовить все шейдеры сейчас (намного дольше)</string>
     <string name="s2_shaders_live">Создаются во время игры (уже %1$,d)</string>
     <string name="s2g_making_shaders">Создание шейдеров: %1$d</string>
+    <string name="s2_gfx_effect_near_shadows_hd">Ближние тени в высоком разрешении</string>
+    <string name="s2_native_scene_size">Уменьшать буферы сцены</string>
+    <string name="s2_native_scene_size_note">Использует меньшие графические буферы при 720p или 540p. Применяется при следующем запуске.</string>
+    <string name="s2g_ga_romfs_overlay_incompatible">Несовместимый мод пропущен. Используйте мод для этой версии игры.</string>
 </resources>
