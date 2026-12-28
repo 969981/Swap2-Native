@@ -150,6 +150,13 @@
 - **Check:** Well Dweller's `main` decodes to 85,370,056 bytes with segments `0x39680d0 / 0x9f7e74 / 0x9b1930`, every SHA-256 matching; `dm/tools/tests/test_nso.py` checks that a flag-bit-7 module whose segments are not ZBIC is an Error naming ZBIC.
 - **Found on:** [Well Dweller](../../dm/games/0100217023F6C000/README.md) (SDK 22.2.0).
 
+### Dictionary-compressed NROs
+
+- **Symptom:** Prepare cannot find a registered NRO and stops before rewriting the game's code.
+- **Cause:** A loose `.nro.zs` names a Zstandard dictionary from the RomFS's `Pack/ZsDic.pack.zs`. A decoder without that dictionary cannot read its NRO header.
+- **Fix:** `dm/tools/nro_collect.py` `compressed_nros` decodes the loose module with the dictionary its frame names (`dm/tools/sarc.py`, from Banana Native 6d6cfc24, MIT), checks its declared size and identifies it by the registered NRR hash. Not yet run on the game here.
+- **Found on:** [Tears of the Kingdom – Nintendo Switch 2 Edition](../../dm/games/0400F2C0115B6001/README.md).
+
 ## Package identification
 
 ### An NSP without a ticket or a title ID in its name stops with "no NSP with a readable title ID"

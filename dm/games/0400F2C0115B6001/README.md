@@ -70,6 +70,7 @@ That the networks are what takes the GPU time is read from the code and the fram
 
 ## Found on this game
 
+- [Dictionary-compressed NROs](../../../docs/reference/packing.md#dictionary-compressed-nros): its `.nro.zs` modules, collected with the RomFS dictionaries (Swap2-Native 2026-12-28, not yet run here).
 - [A game's neural movie upscaler holds the GPU for longer than a movie frame](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/01177aef25de94c0a6c76e6c1905391097a11fa1/docs/reference/movies.md#a-games-neural-movie-upscaler-holds-the-gpu-for-longer-than-a-movie-frame-android): [Prerendered movies](#prerendered-movies).
 - [Movies at twice their speed with a measured game rate](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/01177aef25de94c0a6c76e6c1905391097a11fa1/docs/reference/frame-rate.md#movies-at-twice-their-speed-with-a-measured-game-rate-android): [Game speed](#game-speed).
 - [An equality test on a depth image a shader wrote hides the next pass](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/01177aef25de94c0a6c76e6c1905391097a11fa1/docs/reference/rendering.md#an-equality-test-on-a-depth-image-a-shader-wrote-hides-the-next-pass-android): [Drivers](#drivers).
