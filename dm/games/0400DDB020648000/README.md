@@ -49,4 +49,4 @@ A Switch 2 game: update v262144, SDK 20.5.3 built for the Switch 2 (`Ounce`), NV
 
 ## Swap2-Native
 
-- **Open: `patches.py` held.** Its `MATCH_STUBS` rule needs upstream's `nso_match.Function`, `nso_asm.CBNZW` and the rewriter's `MATCH_STUBS` support, which this tree does not have yet. Without it the rewriter cannot load every profile's patches (`dm/tools/patch_nso.py` imports them all), so the profile was imported without it (2026-12-28).
+- **Open: `MATCH_STUBS` not yet checked on this game's modules.** The rewriter loads and applies [`patches.py`](patches.py) since the Banana Native rewriter sync (2026-12-28), but no rewrite of this game's modules has been compared here yet.

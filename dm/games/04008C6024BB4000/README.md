@@ -29,4 +29,4 @@ On Apple M6 with 16 GiB, macOS 27.2.1 and Xcode 27.2, the opening carriage ride 
 
 ## Swap2-Native
 
-- **Open: `patches.py` held.** Its `MATCH_STUBS` rule needs upstream's `nso_match.Function` and the rewriter's `MATCH_STUBS` support, which this tree does not have yet. Without it the rewriter cannot load every profile's patches (`dm/tools/patch_nso.py` imports them all), so the profile was imported without it (2026-12-28).
+- **Open: `MATCH_STUBS` not yet checked on this game's modules.** The rewriter loads and applies [`patches.py`](patches.py) since the Banana Native rewriter sync (2026-12-28), but no rewrite of this game's modules has been compared here yet.

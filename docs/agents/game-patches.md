@@ -65,7 +65,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | Unity BucketAllocator ALLOC_BUCKET: 255 blocks of 4 MB → 63 | address space | blocked: no extracted main of either Subnautica on the game drive to fingerprint | checked: the bucket allocator of five Unity 2021 and later mains (not Subnautica's), 2026-10-29 | 2 | [Subnautica](../../dm/games/0100429011144000/README.md); [Subnautica: Below Zero](../../dm/games/010014C011146000/README.md) | Unity 2019's constructor call takes the block count as a constant; Unity 2021 and later read the bucket sizes from boot.config with a default of one block (Cult of the Lamb, Monster Train 2, Blasphemous 2, BALL x PIT, Donkey Kong Country Returns HD; checked 2026-10-29) and need no cut, so no Unity rule. A function-matched rule could carry it over the game's updates |
 | `build` → `host` | resource heap size +16 KB (ExpHeap create size, main+0x130514) | memory | blocked: the native NVN2 sizes of a recorded indexed draw are not established (nxnative #1580) | judgement | 1 | [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](../../dm/games/040015100B514001/README.md) | the shortfall comes from the host's NVN2 command-memory accounting (nxnative #1580); a correct host representation would make the cut unnecessary for every build |
 | `build` → `host` | Run the original Unreal allocator on Android | runtime | blocked: the writer of the invalid graphics-state pointer is unknown | checked: v262144 ran at Iwatodai Station on Qualcomm and Turnip with an offline shader library | 1 | [Persona 3 Reload (Nintendo Switch 2)](../../dm/games/040091C0232EE000/README.md) | the Android profile can reserve the native allocator pools |
-| `build` → `sdk` | VammManager node area and alignment, SDK 4.4.0 (9de92bad) | address space | blocked: one game ships it | judgement | 1 | [sdk_patches.py](../../dm/tools/sdk_patches.py) | an older implementation no rule covers (its large regions aligned to 32 MB, not the rules' 2 MB); a rule once a second game ships it |
+| `build` → `sdk` | VammManager node area and alignment, SDK 4.4.0 (9de92bad) | address space | blocked: no rewrite of this build compared with the rule alone yet | judgement | 1 | [sdk_patches.py](../../dm/tools/sdk_patches.py) | an older implementation; the structural old VammManager rule (Banana Native) now matches it, and the registered row stays until the two are compared on this build |
 | `build` → `engine` | Criterion's 60 fps mode, frame ticks and game step at fixed addresses | frame rate | blocked: one game on that engine here | judgement | 1 | [Need For Speed™ Hot Pursuit Remastered](../../dm/games/010029B0118E8000/README.md) | the studio's engine, which its other games ship |
 | `build` → `engine` | Frostbite's frame regulator at a fixed pointer | frame rate | blocked: one Frostbite game here | judgement | 1 | [EA SPORTS FC 27 (0100C49025D3E000)](../../dm/games/0100C49025D3E000/README.md) | engine code other Frostbite games ship (the simulation's own rate is already set by name) |
 | `build` → `engine` | Next Level Games' frame limiter target at a fixed address | frame rate | blocked: one game on that engine here | judgement | 1 | [Luigi's Mansion 3](../../dm/games/0100DCA0064A6000/README.md) | the studio's engine, which its other games ship |
@@ -81,6 +81,8 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | frame ratio from the host frame step | frame rate | blocked: frame-step stubs have no function-matched form yet | checked: v131072 main: 2818201e at +0x6e6cc4, the stub words and the liveness of s0/x16/x17 after the site, by disassembly | 1 | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | the game's own frame ratio, base / the fps its controller picked |
 | `build` → `game` | frame step floor 2 → 1 vsync, and its frame step | frame rate | blocked: frame-step stubs have no function-matched form yet | judgement | 1 | [Paper Mario: The Thousand-Year Door](../../dm/games/0100ECD018EBE000/README.md) | the game's own clock floor and step |
 | `build` → `game` | game clock: the frame-time function's vsync rate written from real time each frame, so the game runs at real speed at every frame limit | frame rate | blocked: one build on hand; the function could be found by fingerprint (the 208 bytes 0xaf13f8..0xaf14c8: fmov d1,#0.75, scvtf d1,x14,#2 and the unsigned csinc after fcvtas) | judgement | 1 | [Mewgenics](../../dm/games/04009B802881A000/README.md) | the clock, the timer and the frame-time function are the game's own code and data at fixed addresses of this build; the game takes no setting that feeds the clock real time |
+| `build` → `game` | movie renderer: the decoded picture instead of the neural upscaler's | frame rate | blocked: one build on hand; a function fingerprint could carry it over updates | checked: 1.4.3 disassembly: the one caller, the draw's and the teardown's tests of the null renderer | 1 | [The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition](../../dm/games/0400F2C0115B6001/README.md) | a workaround: the networks cost 323 ms of GPU a movie frame on an Adreno 840; the game has the plain path itself, so the cut only takes it, and once the translated networks fit a movie frame the cut can go |
+| `game` → `engine` | Publish shader-cache references after initialization | race | blocked: only Switch 2 Cyberpunk 2077 builds (v0 and v262144) verified so far | checked: v0 (main+0x84ae20) and v262144 (main+0x84dbe0) structural match and rewrite parity verified offline; v262144 Mac builds previously verified engine record read before publication, original SDK shader-control access, and all loader return paths | 1 | [Cyberpunk 2077](../../dm/games/0400DDB020648000/README.md) | REDengine publishes a positive reference count while the shader record is still being filled. A second worker can acquire the half-initialized record. |
 | `build` → `game` | RAM saver: the load buffer and the freed blocks dropped, each file parsed right after its unpack, bitmaps in a file, the rest of the heap paged out | memory | blocked: one build on hand | judgement | 1 | [Mewgenics](../../dm/games/04009B802881A000/README.md) | the Flash loader, its parser and the boot loop are the game's own code at fixed addresses of this build; the game has no setting for them |
 | `build` → `game` | skip duplicate 60 GB address region init in nnMain (already initialized by nninitStartup) | memory | blocked: one build on hand (v1114112) | checked: v1114112 crash log and disassembly, 2026-12-24: nnMain SIGSEGV at sdk+0x798ce8 lr=main+0xb7a650 memset(0,0,0x20000) with x12=[main+0x11ceab0]=0; 0x735044 (bl #0xbd51e0) does not read x0 | 1 | [Xenoblade Chronicles 2 - Nintendo Switch 2 Edition](../../dm/games/0400E95004038001/README.md) | main+0x735040 repeats main+0x734f10 bl #0xbd7bf0, zeroing main+0x11cea90 and failing a second 60 GB AllocateAddressRegion inside the 64 GB alias region |
 | `build` → `game` | the 60 fps mode's setter: the mode the game asks for, for the frame rate cap | frame rate | blocked: one build on hand | judgement | 1 | [Xenoblade Chronicles X: Definitive Edition - Nintendo Switch 2 Edition](../../dm/games/0400453019AA8001/README.md) | a short leaf function of this game's own code at a fixed offset per main build; a function match could find it in another build of the game |
@@ -93,6 +95,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 |---|---|---|---|---|---|---|
 | [ASTRAL CHAIN](#astral-chain) | 0 | 0 | 112 | 0 | 0 | `build` → `game` |
 | [Batman: Arkham Knight](#batman-arkham-knight) | 8 | 0 | 0 | 0 | 1 | `build` → `game` ×2 |
+| [Cyberpunk 2077](#cyberpunk-2077) | 0 | 0 | 0 | 0 | 0 | `game` → `engine` |
 | [DARK SOULS: REMASTERED](#dark-souls-remastered) | 2 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Donkey Kong Bananza](#donkey-kong-bananza) | 0 | 0 | 0 | 0 | 2 | `build` → `engine` ×2 |
 | [EA SPORTS FC 27 (0100C49025D3E000)](#ea-sports-fc-27-0100c49025d3e000) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
@@ -116,12 +119,15 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Subnautica](#subnautica) | 1 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Subnautica: Below Zero](#subnautica-below-zero) | 1 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](#super-mario-bros-wonder---nintendo-switch-2-edition) | 1 | 0 | 0 | 0 | 0 | `build` → `host` |
+| [Super Mario Odyssey - Nintendo Switch 2 Edition](#super-mario-odyssey---nintendo-switch-2-edition) | 0 | 0 | 0 | 0 | 0 | `game` |
 | [Super Smash Bros. Ultimate](#super-smash-bros-ultimate) | 11 | 0 | 0 | 1 | 0 | `game` |
 | [Taiko Risshiden V DX](#taiko-risshiden-v-dx) | 1 | 0 | 0 | 2 | 0 | `game` |
+| [The Elder Scrolls V: Skyrim Anniversary Edition](#the-elder-scrolls-v-skyrim-anniversary-edition) | 0 | 0 | 0 | 0 | 0 | `game` |
 | [The Legend of Zelda: Breath of the Wild](#the-legend-of-zelda-breath-of-the-wild) | 7 | 0 | 5 | 0 | 0 | `build` → `game` ×2 |
 | [The Legend of Zelda: Link's Awakening](#the-legend-of-zelda-links-awakening) | 1 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [The Legend of Zelda: Ocarina of Time](#the-legend-of-zelda-ocarina-of-time) | 0 | 0 | 1 | 0 | 1 | `build` → `game`, `build` → `engine` |
 | [The Legend of Zelda: Tears of the Kingdom](#the-legend-of-zelda-tears-of-the-kingdom) | 0 | 0 | 9 | 0 | 0 | `build` → `game` |
+| [The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition](#the-legend-of-zelda-tears-of-the-kingdom--nintendo-switch-2-edition) | 1 | 0 | 0 | 0 | 0 | `build` → `game`, `game` |
 | [Xenoblade Chronicles 2 - Nintendo Switch 2 Edition](#xenoblade-chronicles-2---nintendo-switch-2-edition) | 1 | 7 | 0 | 0 | 0 | `build` → `game` ×2 |
 | [Xenoblade Chronicles 3](#xenoblade-chronicles-3) | 6 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Xenoblade Chronicles 3 - Nintendo Switch 2 Edition](#xenoblade-chronicles-3---nintendo-switch-2-edition) | 0 | 17 | 0 | 0 | 0 | `game`, `build` → `game` |
@@ -271,6 +277,13 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - cut `+0xc5ab94`: queue pop: ldr w9, [x19, #0x1c] (the head again) → and x9, x8, #0xffff
   - cut `+0xc5ab98`: queue pop: and x9, x9, #0xffff → ldr x8, [x19] (the ring; then ldr x8, [x8, x9, lsl #3]: the item)
   - host [hle_uemalloc.c:43](../../dm/host/hle_uemalloc.c#L43): Unreal's allocator on a host malloc zone
+
+### Cyberpunk 2077
+
+[Cyberpunk 2077](../../dm/games/0400DDB020648000/README.md), `0400DDB020648000`, [patches.py](../../dm/games/0400DDB020648000/patches.py).
+
+- **`game` → `engine`**, race, blocked: only Switch 2 Cyberpunk 2077 builds (v0 and v262144) verified so far, checked: v0 (main+0x84ae20) and v262144 (main+0x84dbe0) structural match and rewrite parity verified offline; v262144 Mac builds previously verified engine record read before publication, original SDK shader-control access, and all loader return paths: Publish shader-cache references after initialization. REDengine publishes a positive reference count while the shader record is still being filled. A second worker can acquire the half-initialized record.
+
 
 ### DARK SOULS: REMASTERED
 
@@ -552,6 +565,13 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **1.2.1 `main`** `ec47e6f8…` ([patches.py:11](../../dm/games/040015100B514001/patches.py#L11))
   - cut `+0x130514`: resource heap size: adds w0,w8,#8 -> adds w0,w8,#0x4000 (ExpHeap size +16 KB - 8)
 
+### Super Mario Odyssey - Nintendo Switch 2 Edition
+
+[Super Mario Odyssey - Nintendo Switch 2 Edition](../../dm/games/0400000000010000/README.md), `0400000000010000`, [patches.py](../../dm/games/0400000000010000/patches.py).
+
+- **`game`**, race, at goal, checked: Switch 2 1.4.1 (dfc5bb2d…), Switch 1 1.4.1 (b424be15…), and Switch 1 1.0.0 (3ca12dfa…) mains: disassembled HakoniwaStateDemoOpening::exeStart, HakoniwaSequence::initSystem, AsyncFunctorThread::start/isDone, and unlocked StationedResourceHeap; structural locator verified offline with zero false positives across 40 unrelated mains and live Mac fresh-save boots on Switch 2 1.4.1 (all of that by nxnative, where the rule comes from). In this tree, Linux on an AYN Odin 3, Switch 2 1.4.1 only: the rule matched at main+0x4a3a6c, and of 12 starts without a save 12 ran with the patched pack against 6 with the unpatched one; the Switch 1 builds were not run: serialize InitSystem before opening scene initialization. On a fresh save, HakoniwaStateDemoOpening starts InitializeThread and InitSystem together (both priority 47, core 0); on the host they run in parallel and race unlocked StationedResourceHeap and al::ResourceSystem tables. Deferring createSceneAsync until InitSystem completes matches HakoniwaStateBootLoadData without a host per-core lock
+
+
 ### Super Smash Bros. Ultimate
 
 [Super Smash Bros. Ultimate](../../dm/games/01006A800016E000/README.md), `01006A800016E000`, [patches.py](../../dm/games/01006A800016E000/patches.py).
@@ -582,6 +602,13 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - cut `+0x443fac`: frame limiter threshold: N × tick frequency / 60 (umulh by 1/60 → udiv by 60), then 0 when N = 1 (cmp w20, #1; csel x20, xzr, x8, eq): one vsync a frame is the present pacing's; N = 2 keeps the 2 ms rounds
 - **function-matched** (`main` of builds without CUTS): frame limiter threshold: 0 when N = 1: 1 function, 1 cut
 - **function-matched** (`main` of builds without CUTS): frame limiter threshold: 0 when N = 1: 1 function, 1 cut
+
+### The Elder Scrolls V: Skyrim Anniversary Edition
+
+[The Elder Scrolls V: Skyrim Anniversary Edition](../../dm/games/04008C6024BB4000/README.md), `04008C6024BB4000`, [patches.py](../../dm/games/04008C6024BB4000/patches.py).
+
+- **`game`**, frame rate, at goal, checked: the 1.7.86.0 preference initializer and both references to uVisualFidelity:Display verified structurally with w10 liveness and rewrite parity (2026-12-16): native Performance mode default. The game's own Performance mode couples the native frame interval to the appropriate resolution and quality settings.
+
 
 ### The Legend of Zelda: Breath of the Wild
 
@@ -642,6 +669,16 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
   - frame step `+0x3e5638`: scvtf moved into the stub at the load
   - frame step `+0xbe14a8`: swapchain argument 1 when on (FPSLocker)
   - render scale stub (the launcher offers DM_RENDER_SCALE)
+
+### The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition
+
+[The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition](../../dm/games/0400F2C0115B6001/README.md), `0400F2C0115B6001`, [patches.py](../../dm/games/0400F2C0115B6001/patches.py).
+
+- **`build` → `game`**, frame rate, blocked: one build on hand; a function fingerprint could carry it over updates, checked: 1.4.3 disassembly: the one caller, the draw's and the teardown's tests of the null renderer: movie renderer: the decoded picture instead of the neural upscaler's. A workaround: the networks cost 323 ms of GPU a movie frame on an Adreno 840; the game has the plain path itself, so the cut only takes it, and once the translated networks fit a movie frame the cut can go
+- **`game`**, race, at goal, checked: 1.4.3 main: all seven functions located uniquely, the sites and the layout read in the disassembly, and the stub read as the rewriter wrote it. Played on an AYN Thor: Ultrahand and Recall selected and aimed for over two minutes at Lookout Landing, half of it walking and turning, no crash; the crash itself was not provoked without the stub: screen-pick model finalization lifetime. The same use-after-free as in the Switch version (0100F2C0115B6000), found by the same search: this main has the seven functions with other sizes and offsets and the same screen picker layout
+
+- **1.4.3 `main`** `6fc84352…` ([patches.py:13](../../dm/games/0400F2C0115B6001/patches.py#L13))
+  - cut `+0x2c26a8c`: movie renderer: pacibsp → ret (the neural upscaler is not made; the game draws the decoded picture itself)
 
 ### Xenoblade Chronicles 2 - Nintendo Switch 2 Edition
 
@@ -715,10 +752,12 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 Cuts of Nintendo SDK `sdk` builds ([sdk_patches.py](../../dm/tools/sdk_patches.py)), applied to every game that ships the build. They fit the SDK's address-space layout into an iPhone's guest block. The games listed are those whose profile registers the build.
 
-- **`sdk`**, address space, at goal, checked: 20 registered builds rewritten byte-identical with the rules alone, 2026-10-29 and 2026-10-30; the 2 MB alignment on every sdk build on the drive, 2026-10-30: node area 1 GB → 62 MB and regions of 4 MB and more aligned to 2 MB, as SDK 20: the SDK-wide rules. One rule per reviewed implementation; every sdk build without CUTS gets them
+- **`sdk`**, address space, at goal, checked: 20 registered builds rewritten byte-identical with the rules alone, 2026-10-29 and 2026-10-30; structural locators verified byte-identical across all 23 unique sdk build IDs on drive (node area 23/23, 2 MB alignment 3/3 pre-SDK-20), 2026-12-14: node area 1 GB → 62 MB and regions of 4 MB and more aligned to 2 MB, as SDK 20: the SDK-wide rules. Structural locators cover modern Switch 1 and Switch 2 SDK implementations and fail closed on SDK 20+ alignment; every sdk build without CUTS gets them
 - **`build` → `sdk`**, address space, blocked: the games that reach them (Pokémon Brilliant Diamond, Monster Hunter Rise, 13 Sentinels: Aegis Rim; Brain Memory Training Academy; Ace Attorney Investigations Collection) have no Mac build: run one per build with the alignment cuts, checked: the rules resolved on each build's sdk, 2026-10-29 and 2026-10-30: rows the rules would add the alignment cuts to (2d369d99, 12f16103, 311deab1). The rules give these builds the same node area cut and the three alignment cuts more; each row keeps the alignment out
 - **`build` → `sdk`**, address space, blocked: no copy on the drive to compare, judgement: rows of builds not on the game drive (56ec2474, 9c73fb73, e01950c5). Likely what the rules give (each names one of their implementations)
-- **`build` → `sdk`**, address space, blocked: one game ships it, judgement: VammManager node area and alignment, SDK 4.4.0 (9de92bad). An older implementation no rule covers (its large regions aligned to 32 MB, not the rules' 2 MB); a rule once a second game ships it
+- **`build` → `sdk`**, address space, blocked: no rewrite of this build compared with the rule alone yet, judgement: VammManager node area and alignment, SDK 4.4.0 (9de92bad). An older implementation; the structural old VammManager rule (Banana Native) now matches it, and the registered row stays until the two are compared on this build
+- **`sdk`**, address space, at goal, checked: New Pokémon Snap 2.0.1's sdk (SDK 10.8.2): loop and +0xb4 exit reviewed in disassembly, 5 GiB play past the first course without the crash; also verified matching 3/21 64-bit sdk builds on drive (5fd4f531, 3ae34e68, ad3fdfbd) and failing closed on SDK 4 and SDK 16–22, 2026-12-15: AllocateAddressRegion: the lowest hole that fits, with no guard between regions. The SDK places address regions for a 64 GB alias region; a 5 GiB one fragments into holes too small for a large request unless regions are packed from the bottom without guards (alias_only keeps the original bytes at 64 GiB)
+- **`sdk`**, address space, at goal, checked: structural locator verified byte-identical on South Park 1.05 (SDK 3.5.1) and Kingdom Battle 1.9 (SDK 4.4.0), also matching SDK 3.5.0 / 3.5.1 / 4.5.0 builds (5/5) and failing closed with 0 overlaps across 32 other SDK 1.3–22 builds on drive, 2026-12-17: Older VammManager: 64 MB node area and 32 MB large-region alignment. Older SDK 3–4 VammManager implementations reserve a full 1 GB node area and need 64 MB node area + 32 MB large-region alignment to fit the iPhone alias region after Snowdrop metadata
 
 - **sdk** `9de92bad…` ([sdk_patches.py:9](../../dm/tools/sdk_patches.py#L9)): Mario + Rabbids Kingdom Battle 1.9.589692
   - cut `+0x93dfc`: VammManager node area limit: 1 GB to 64 MB
@@ -753,16 +792,10 @@ Cuts of Nintendo SDK `sdk` builds ([sdk_patches.py](../../dm/tools/sdk_patches.p
 
 Applied to the `sdk` of any build without CUTS, found by function fingerprint ([function-matched cuts](../reference/rewriter.md#function-matched-cuts-for-unregistered-builds)):
 
-- node area 1 GB → 62 MB: SDK 7.3.2 (DRAGON QUEST XI S), 8.2.1 (Super Smash Bros. Ultimate), 8.3.1 (Paper Mario: The Origami King)
-- node area 1 GB → 62 MB: SDK 10.4.1 (Advance Wars 1+2), 10.4.8 (Pikmin 4)
-- node area 1 GB → 62 MB: SDK 11.4.3 (Pokémon Brilliant Diamond), 12.3.2 (OCTOPATH TRAVELER II), 12.3.9 (Xenoblade Chronicles 3), 13.3.5 (Mario + Rabbids Sparks of Hope), 14.3.0 (Batman: Arkham Knight)
-- node area 1 GB → 62 MB: SDK 15.3.2 (Paper Mario: The Thousand-Year Door), 16.2.0 (Sea of Stars), 16.2.4 (Brain Memory Training Academy), 17.5.3 (Ace Attorney Investigations Collection), 18.3.2 (Absolum), 18.3.5 (Super Mario Galaxy)
-- node area 1 GB → 62 MB: SDK 19.3.11 (Pokémon Legends: Z-A), 19.3.13 (Octopath Traveler 0), 20.5.19 (BALL x PIT), 20.5.22 (Tears of the Kingdom)
-- node area 1 GB → 62 MB: SDK 22.2.0 (EA SPORTS FC 27, Well Dweller): the SDK 19 / 20 constructor, instruction for instruction up to its cold path, which gives each failing result its own abort (32 bytes more)
-- regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 7.3.2 (DRAGON QUEST XI S), 8.2.1 (Super Smash Bros. Ultimate), 8.3.1 (Paper Mario: The Origami King), 10.4.1 (Advance Wars 1+2), 10.4.8 (Pikmin 4)
-- regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 11.4.0 (Pokémon Legends: Arceus, Kirby and the Forgotten Land): the next rule's size classes with 8 more bytes of body; the 4 GB StandardAllocator region of Arceus's nninitStartup (the host's cap) fits after the 62 MB node area only with it
-- regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 12.3.2 (OCTOPATH TRAVELER II), 12.3.9 (Xenoblade Chronicles 3), 13.3.5 (Mario + Rabbids Sparks of Hope), 14.3.0 (Batman: Arkham Knight), 15.3.2 (Paper Mario: The Thousand-Year Door)
-- regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 16.2.0 (Sea of Stars), 18.3.2 (Absolum), 18.3.5 (Super Mario Galaxy)
+- Older VammManager: 64 MB node area and 32 MB large-region alignment: SDK 3–4 (South Park SDK 3.5.1, Kingdom Battle SDK 4.4.0, and equivalent 0x40000000 VammManager builds): constructor (1 GB → 64 MB node area) paired structurally with AllocateAddressRegion (1 GB → 32 MB alignment)
+- node area 1 GB → 62 MB: SDK 5–22 (Switch 1 & Switch 2, incl. PACBTI/return-address-signing builds): AddressRegionManager constructor locating both 0x3fe00000 constants structurally
+- regions of 4 MB and more aligned to 2 MB, as SDK 20: SDK 5–18 (pre-SDK-20): VammManager::AllocateAddressRegion large size classes (4 MB, 32 MB, 1 GB) located structurally from lsr thresholds and csel chain; skips SDK 20+ (64 KB / 2 MB only)
+- AllocateAddressRegion: the lowest hole that fits, with no guard between regions (not applied here: this rewriter has no deferred placement, ALIAS_CUT): SDK 7–11 (New Pokémon Snap SDK 10.8.2 and builds with the same loop): AllocateAddressRegion's hole search takes the lowest hole that fits with no 4 KB guard between regions; loop and +0xb4 exit verified byte for byte, marked alias_only so 64 GiB hosts retain the original instructions
 
 ## Translator rules keyed by a shader's code
 

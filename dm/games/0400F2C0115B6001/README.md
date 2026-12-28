@@ -83,4 +83,4 @@ That the networks are what takes the GPU time is read from the code and the fram
 
 ## Swap2-Native
 
-- **Open: `patches.py` held.** It needs Banana Native's `dm/tools/totk_screen_pick.py`, which this tree does not have yet. Without it the rewriter cannot load every profile's patches (`dm/tools/patch_nso.py` imports them all), so the profile was imported without it (2026-12-28).
+- **Open: `MATCH_STUBS` not yet checked on this game's modules.** The rewriter loads and applies [`patches.py`](patches.py) since the Banana Native rewriter sync (2026-12-28), but no rewrite of this game's modules has been compared here yet.

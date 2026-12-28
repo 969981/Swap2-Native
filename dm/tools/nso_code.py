@@ -6,6 +6,7 @@ A data block is a stretch of at least DATA_MIN bytes between FDE ranges in which
 (.NET NativeAOT on SDK 18) starts its text with 1.7 MB of data that no code references (no adrp, no relocation): 62% of its words do not decode, and 6,858 of the
 rest read as instructions that use x18, which a linear sweep would rewrite. Code without unwind information (zlib, libunwind's register restore) stays code: it decodes."""
 import struct
+import sys
 
 DATA_MIN = 0x1000
 
@@ -19,7 +20,8 @@ def eh_frame_hdr(img):
 
 def _read(img, o, enc, ehs):
     fmt, app = enc & 0xF, enc & 0x70
-    if fmt == 0x3: v, sz = struct.unpack_from('<I', img, o)[0], 4
+    if fmt == 0x1: v, end = _uleb(img, o); sz = end - o
+    elif fmt == 0x3: v, sz = struct.unpack_from('<I', img, o)[0], 4
     elif fmt == 0xB: v, sz = struct.unpack_from('<i', img, o)[0], 4
     elif fmt in (0x0, 0x4): v, sz = struct.unpack_from('<Q', img, o)[0], 8
     elif fmt == 0xC: v, sz = struct.unpack_from('<q', img, o)[0], 8
@@ -83,6 +85,60 @@ def fde_ranges(img):
         ln, _ = _read(img, f + 8 + s, enc & 0xF, ehs)
         out.append((st, st + ln))
     return sorted(out)
+
+
+def landing_pads(img):
+    """{landing pad: [(start, end) of the calls it catches]} from every FDE's LSDA (.gcc_except_table, C++ exceptions): the unwinder enters a landing pad from one of those
+    calls, with the callee-saved registers as the call left them. Empty for a module without exception tables. Only a CIE with a personality routine ('P') has such an
+    LSDA: one with 'L' alone points at the runtime's own data (Absolum main, .NET NativeAOT: 'zLR'), and a table whose records leave its function is not one either"""
+    ehs, _ = eh_frame_hdr(img)
+    cies, out = {}, {}
+
+    def cie(c):   # (FDE pointer encoding, LSDA encoding or None, augmented)
+        if c not in cies:
+            p = c + 8; ver = img[p]; p += 1
+            aug = img[p:img.index(b'\0', p)]; p += len(aug) + 1
+            _, p = _uleb(img, p)
+            while img[p] & 0x80: p += 1
+            p += 1
+            p = p + 1 if ver == 1 else _uleb(img, p)[1]
+            enc, lenc = 0, None
+            if aug.startswith(b'z'):
+                _, p = _uleb(img, p)
+                for ch in aug[1:]:
+                    if ch == ord('R'): enc = img[p]; p += 1
+                    elif ch == ord('P'): pe = img[p]; p += 1; p += _read(img, p, pe, ehs)[1]
+                    elif ch == ord('L'): lenc = img[p]; p += 1
+            cies[c] = (enc, lenc, aug.startswith(b'z') and b'P' in aug)
+        return cies[c]
+
+    for _, f in fde_table(img):
+        try:
+            cptr = f + 4
+            enc, lenc, z = cie(cptr - struct.unpack_from('<I', img, cptr)[0])
+            if lenc is None or lenc == 0xFF or not z: continue
+            st, s = _read(img, f + 8, enc, ehs); p = f + 8 + s
+            ln, s = _read(img, p, enc & 0xF, ehs); p += s
+            _, p = _uleb(img, p)   # augmentation length
+            lsda, _ = _read(img, p, lenc, ehs)
+            if not lsda: continue
+            p = lsda; lpe = img[p]; p += 1
+            lpstart = st
+            if lpe != 0xFF: lpstart, s = _read(img, p, lpe, ehs); p += s
+            tte = img[p]; p += 1
+            if tte != 0xFF: _, p = _uleb(img, p)
+            cse = img[p]; p += 1
+            n, p = _uleb(img, p); end = p + n; got = []
+            while p < end:
+                cs, s = _read(img, p, cse & 0xF, ehs); p += s
+                cl, s = _read(img, p, cse & 0xF, ehs); p += s
+                lp, s = _read(img, p, cse & 0xF, ehs); p += s
+                _, p = _uleb(img, p)   # action
+                if cs + cl > ln or (lp and not st <= lpstart + lp < st + ln): raise ValueError('a call site outside its function')
+                if lp: got.append((lpstart + lp, (st + cs, st + cs + cl)))
+            for pad, r in got: out.setdefault(pad, []).append(r)
+        except (ValueError, IndexError, struct.error): continue   # a table this reader does not know: its pads stay unseen, as without exception tables
+    return out
 
 
 def data_blocks(img, text_end, md):
@@ -190,8 +246,34 @@ def _sead_regs(ins, which):
     return out
 
 
-def sead_site(w, i, md=None):
-    """(N, M, C) when word index i is the controller's sdiv with its surroundings (the comment above), else None. w: the text's words"""
+def _sead_branch_kills(w, k, n):
+    """Check both exits of a conditional branch after the quotient store.
+    Accept a plain load over N on the taken path. On fallthrough follow a
+    store and then either such a load, or a register move and a direct call
+    that starts by replacing N. A call alone proves nothing about the
+    callee's inputs (including x8).
+    """
+    def target(pc, bits, width):
+        sign = 1 << (width - 1)
+        return pc + ((bits ^ sign) - sign)
+
+    def replaces(pc):
+        if not 0 <= pc < len(w): return False
+        u = w[pc]
+        return u & 0xffc00000 in (0xb9400000, 0xf9400000) and u & 31 == n and _sead_rn(u) != n
+
+    if w[k] & 0xff000010 != 0x54000000 or k + 3 >= len(w): return False
+    if not replaces(target(k, w[k] >> 5 & 0x7ffff, 19)): return False
+    store, move, call = w[k + 1:k + 4]
+    if store & UIMM_M != STRW or n in (store & 31, _sead_rn(store)): return False
+    if replaces(k + 2): return True
+    if move & 0xffe0ffe0 != 0xaa0003e0 or (move >> 16 & 31) == n: return False
+    return call >> 26 == 0x25 and replaces(target(k + 3, call & 0x3ffffff, 26))
+
+
+def sead_site(w, i, md=None, observe=False):
+    """(N, M, C) when word index i is the controller's sdiv with its surroundings (the comment above), else None. w: the text's words. observe: the place is only looked
+    at, so what becomes of the dividend after the sdiv does not matter, and the interval's offset in the controller comes fourth"""
     v = w[i]
     if v & SDIV_M != SDIV_W: return None
     d, n, m = v & 31, _sead_rn(v), (v >> 16) & 31
@@ -203,7 +285,7 @@ def sead_site(w, i, md=None):
         if u & UIMM_M not in (STRW, LDRW): return None
         if base is None: base = _sead_rn(u)
         if _sead_rn(u) != base or (u & UIMM_M == LDRW and u & 31 in (n, m, base)): return None
-        if u & UIMM_M == STRW and u & 31 == m: interval = k
+        if u & UIMM_M == STRW and u & 31 == m: interval = (u >> 10 & 0xfff) * 4
     else: return None
     if base is None or interval is None or base in (n, m, d) or base > 28: return None
     # After it, straight-line: the rate (wD) into the controller before anything writes wD, and wN, when it is not wD, written again before anything reads it (the callback's
@@ -216,10 +298,11 @@ def sead_site(w, i, md=None):
         u = w[k]
         if u & UIMM_M == STRW and u & 31 == d and _sead_rn(u) == base: stored = True
         rd, wr = _sead_regs(ins, 0), _sead_regs(ins, 1)
-        if not dead and n in rd: return None
+        if not dead and not observe and n in rd: return None
         if not dead and n in wr: dead = True
         if d in wr and not stored: return None
-        if stored and dead: return n, m, base
+        if stored and observe: return n, m, base, interval
+        if stored and (dead or _sead_branch_kills(w, k, n)): return n, m, base
         if any(ins.group(g) for g in (1, 2, 3, 7)): return None   # a jump, a call or a return: the window ends
     return None
 
@@ -231,15 +314,62 @@ def sead_controller(w, lo, hi, base):
             and any(u & FCVTZS_M == FCVTZS_WS for u in seg))
 
 
+def sead_step_find(img, text_end):
+    """The unique store of a 60 Hz simulation step in an opted-in framework.
+    Match the complete conversion and global address calculation. Only the
+    page, its low offset and the destination of the following call may vary.
+    """
+    w = _sead_words(img, text_end)
+    hits = []
+    # scvtf s0, s0. Both forms use x19 for the framework and x8 for the global.
+    pos = img.find(b'\x00\xd8\x21\x5e', 0, text_end)
+    while pos >= 0:
+        i = pos // 4
+        if not pos % 4 and i >= 4 and i + 2 < len(w):
+            # Interval -> float. The framework copies the same interval to
+            # its window and +0x88, then stores the float through ADRP.
+            if (w[i-4] == 0xd63f0100 and w[i-3] == 0xbd426260 and w[i-2] & 0x9f00001f == 0x90000008
+                    and w[i-1] == 0xb9008a74 and w[i+1] & 0xffc003ff == 0xbd000100
+                    and w[i+2] == 0x394a9268):
+                hits.append(pos + 4)
+            # Rate -> 60.0f / float(rate). The window setter has already
+            # selected a supported refresh rate before this calculation.
+            if (i >= 6 and i + 3 < len(w) and w[i-6] == 0xbd42c260 and w[i-5] == 0x52a84e08 and w[i-4] == 0x910bc260
+                    and w[i-3] == 0x1e270101 and w[i-2] & 0x9f00001f == 0x90000008
+                    and w[i-1] & 0xffc003ff == 0x91000108 and w[i+1] == 0x1e201820
+                    and w[i+2] == 0xbd000100 and w[i+3] >> 26 == 0x25):
+                hits.append(pos + 8)
+        pos = img.find(b'\x00\xd8\x21\x5e', pos + 1, text_end)
+    if len(hits) != 1: return None, f'expected one floating-point step store, found {len(hits)}'
+    return hits[0], None
+
+
+def sead_observe(img, text_end):
+    """sead_find() for a gate that only observes the controller: (offset, (N, M, C, the interval's offset), why)"""
+    return sead_find(img, text_end, observe=True)
+
+
+def sead_ctl_param(regs): return sead_param(regs[:3]) | regs[3] // 4 << 15
+
+
 def sead_param(regs):
     n, m, c = regs
     return n | m << 5 | c << 10
 
 
+def _sead_words(img, text_end):
+    # A tuple keeps a Python integer per instruction alive throughout the scan.
+    # On a 192 MiB text segment that alone costs close to 2 GiB on Android.
+    size = text_end // 4 * 4
+    if sys.byteorder == 'little' and 0 <= size <= len(img) and struct.calcsize('I') == 4:
+        return memoryview(img)[:size].cast('I')
+    return struct.unpack_from(f'<{text_end // 4}I', img, 0)
+
+
 def sead_check(img, text_end, off):
     """sead_site()'s registers for a given offset (a profile row), or a reason it is not the controller's sdiv"""
     if off % 4 or not 0 <= off < text_end: return None, f'{off:#x} is not in the text'
-    w = struct.unpack_from(f'<{text_end // 4}I', img, 0)
+    w = _sead_words(img, text_end)
     r = sead_site(w, off // 4)
     return (r, None) if r else (None, f'{off:#x} ({w[off // 4]:08x}) is not the controller\'s sdiv of 60 by its interval')
 
@@ -295,17 +425,17 @@ def sead_locked_param(c, r):
     return c | (r // 4) << 5
 
 
-def sead_find(img, text_end):
+def sead_find(img, text_end, observe=False):
     """(offset, (N, M, C), why): the controller's sdiv, or None and why not (a why starting [RED] when the search found a controller it could not take; '' for a main without one)"""
     import bisect
-    w = struct.unpack_from(f'<{text_end // 4}I', img, 0)
+    w = _sead_words(img, text_end)
     try: fns = fde_ranges(img)
     except (AssertionError, ValueError, struct.error, IndexError): return None, None, ''   # no unwind table: no function bounds to check a controller by
     starts = [s for s, _ in fns]
     hits, md = {}, _sead_md()
     for i, v in enumerate(w):
         if v & SDIV_M != SDIV_W: continue
-        r = sead_site(w, i, md)
+        r = sead_site(w, i, md, observe)
         if not r: continue
         j = bisect.bisect_right(starts, i * 4) - 1
         if j < 0 or i * 4 >= fns[j][1]: continue

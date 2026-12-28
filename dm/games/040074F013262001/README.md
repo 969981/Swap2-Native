@@ -145,4 +145,4 @@ So `game.tsv` recommends Turnip on a phone whose own driver is Qualcomm's (`reco
 
 ## Swap2-Native
 
-- **Open: `MATCH_STUBS` not applied.** The rewriter here has no `MATCH_STUBS` support yet, so the frame-time steps of [`patches.py`](patches.py) are loaded but not written (2026-12-28).
+- **Open: `MATCH_STUBS` not yet checked on this game's modules.** The rewriter loads and applies [`patches.py`](patches.py) since the Banana Native rewriter sync (2026-12-28), but no rewrite of this game's modules has been compared here yet.
