@@ -872,4 +872,11 @@
     <string name="s2_gfx_effect_note_start">Disattivato: versione più leggera dell\'impostazione del gioco, per più frame al secondo. Si applica al prossimo avvio.</string>
     <string name="s2_gfx_effect_shadows">Ombre</string>
     <string name="s2_gfx_effect_far_detail">Dettaglio a distanza</string>
+    <string name="s2_prepare_quick_body">%1$s, %2$d DLC.\n\nL\'app crea il pacchetto del gioco e i primi %3$,d shader dal tuo dump: %4$s. Gli altri vengono creati mentre giochi, quindi un oggetto può apparire con un leggero ritardo la prima volta.\n\nServono circa %5$.1f GB liberi (%6$.1f GB liberi ora).</string>
+    <string name="s2_prepare_quick_redo">I primi %1$,d shader vengono rifatti: %2$s. Gli altri vengono creati mentre giochi.</string>
+    <string name="s2_prepare_all">Prepara tutti gli shader</string>
+    <string name="s2_prepare_all_note">Così nessuno viene creato mentre giochi</string>
+    <string name="s2_prepare_all_link">Prepara subito tutti gli shader (molto più lungo)</string>
+    <string name="s2_shaders_live">Creati mentre giochi (%1$,d finora)</string>
+    <string name="s2g_making_shaders">Creazione shader: %1$d</string>
 </resources>

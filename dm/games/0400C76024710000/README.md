@@ -46,7 +46,7 @@ Measured on the M4 Pro, in a 1920x1080 window: 60 fps at the title, 44 to 52 fps
 - A sparse pool's runs replaced in two steps: mesh shaders `765e6d9d2588ce70` and `5aab38bb5ba67ef7` bound to a dummy buffer for a frame.
 - Queue builder size getters: read after `SetDefaults` as it makes its queue.
 - Float blend clamp: it sets 1.
-- A sync never fenced since its Initialize is signalled.
+- [Syncs that nothing has fenced yet](../../../docs/reference/nvn-objects.md#syncs-that-nothing-has-fenced-yet): a sync never fenced since its Initialize is signalled; before 2026-12-25 the host here answered a timeout.
 - The provoking vertex is the first: it sets mode 0.
 - A 1D array texture uploaded as its layer count of rows per layer: its light-profile lookup table.
 - A loop exit's subgroup block run by the lanes of every iteration together: resolved, found offline: compute shader `607ceeefb9478700`'s warp-aggregated `SURED.MIN` mixed keys, and 11 other compute shaders have the same shape. No picture has been traced to it.

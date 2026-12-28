@@ -1024,6 +1024,14 @@ The replay on Metal (`dm/gfx/nvn/nvn_mtl.m`) and the Vulkan and OpenGL layers. E
 - **Fix:** `vka_t2t_path` (`vka_t2tpath.h`, `t_android_t2tpath.c`) picks copy, blit or draw from the formats' kinds and their `BLIT_SRC` / `BLIT_DST`. A depth destination without them is drawn (`vka_depthcopy.h` `vka_t2t_depth_draw`: per layer the present's `rot.vert` over the destination rectangle, its texture coordinates an affine map onto the source rectangle so a mirror holds, and a fragment shader, `vka_depthcopy_spv.h`, that samples the source level nearest and writes `gl_FragDepth`, depth test ALWAYS; push descriptors, a pipeline per depth format). A stencil, depth-stencil or colour destination without them is not done, with a `[RED]` line, instead of an invalid blit. `DM_VK_DEPTH_COPY_DRAW` (live): 1 default, 2 draws every scaled depth copy (A/B on a driver that blits), 0 never. From Banana Native `a4a64a03` (MIT); hook in `vka_exec.c` `copy_t2t` (ports-hooks.patch).
 - **Found on:** [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md#found-on-this-game) (upstream; its copy goes into a texture over level 1 of the shadow map, which also needs Banana's level children, `a83d73a6`, not ported: open).
 
+### RGB5A1 textures on a driver without A1B5G5R5 (Android)
+
+- **Symptom:** `[RED]` `NVN format 0x3a has no Vulkan format on this device`, and textures of that format are missing.
+- **Cause:** NVN's RGB5A1 keeps red in the low bits, which is `VK_FORMAT_A1B5G5R5_UNORM_PACK16`; that format came with `VK_KHR_maintenance5`, and older Qualcomm drivers report no features for it.
+- **Fix:** such a driver gets `VK_FORMAT_A1R5G5B5_UNORM_PACK16`, which every driver samples: the same bits with red and blue exchanged. Sampled views and clears exchange them back (`vka_rb.h`, `vka_fmt.rb`). An RGB5A1 render target, or a blit to another format, still has them exchanged and logs a `[RED]` line.
+- **Check:** `t_android_rb` compares every swizzle over sample texels.
+- **Found on:** reported by other ports; not seen on a phone here. **Open:** untested on such a driver.
+
 ### Copies past a texture level (Vulkan replay)
 
 - **Symptom:** (Android, Vulkan) blocks of other images' texels, horizontal stripes in half-resolution targets or scanline corruption in unrelated textures on Turnip; a GPU page fault or hang on Qualcomm's driver, after a texture-to-texture copy whose rectangle is larger than a level.
@@ -1947,12 +1955,28 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Check:** open: a cold start with each on the phone.
 - **Found on:** Banana Native, [Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
 
+### A 2D layer skipped for a background pipeline is missing from a copied picture (Android)
+
+- **Symptom:** (Android, `DM_VK_PSO_ASYNC` with `DM_VK_PSO_WAIT_MS` above 0, not the default) a full-screen menu keeps the screen before it as its background for as long as it is shown, on a start whose pipeline cache lacks the menu's pipelines.
+- **Cause:** the game composes the background once and copies it. One layer's pipeline was still being made, `vkpg_draw_waits` let that blended draw be skipped, and the copy kept what was under it.
+- **Fix:** a colour draw that no depth test limits (none, no depth target, or one that always passes) waits for its pipeline (`vka_psogate.h` `vkpg_draw_waits`; Banana Native bdb89cb2, MIT). Blended draws that test depth are still skipped. With `DM_VK_PSO_WAIT_MS=0`, the default here, every draw waits and nothing changes.
+- **Check:** `t_android_psogate` (dm/host/tests). Not run on a phone here.
+- **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#found-on-this-game) (Banana Native's report: the route map before a Grand Prix).
+
 ### A pipeline refused for lack of memory stays missing (Android)
 
 - **Symptom:** (Android) after a memory squeeze (a big area load, another app in the background) some objects stay missing for the rest of the session; the log has a pipeline failure with `VK_ERROR_OUT_OF_DEVICE_MEMORY` or `VK_ERROR_OUT_OF_HOST_MEMORY` once.
 - **Cause:** a failed pipeline was published as failed for good, so every later draw with that key was skipped, although running out of memory passes.
 - **Fix:** a graphics pipeline the driver refuses for memory (`vka_pso.c` `gfx_build`) is marked to be tried again 5 s later: the next draw that wants it after then takes the retry (`pso_retry_take`) and makes it again, the frame path's last-pipeline shortcut skipped while it waits. Other failures stay final. `DM_VK_PSO_FAIL_OOM=<n>` throws away twenty made pipelines from the n-th on (prewarm, frame path, asynchronous, a cache hit included) as refused for memory, to test it. Ported from TOTKRecompAndroid (MIT, Peiikai).
 - **Found on:** TOTKRecompAndroid (upstream). Checked here with `DM_VK_PSO_FAIL_OOM` on [Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game) (POCO F7 Ultra, 2026-12-05).
+
+### Draws that differ only in their vertex constants (Android)
+
+- **Symptom:** a scene of many copies of a few objects (grass, fences, stones) records a draw a copy: the same mesh, shaders, state and textures as the draw before, with only the vertex uniform buffers starting elsewhere. `DM_VK_JOIN_LOG=<n>` counts them.
+- **Cause:** NVN draws are cheap on the Switch 2, so the games bind an object's constants and draw it, copy by copy; each one costs the phone's driver and GPU front end a push descriptor set and a draw's state.
+- **Fix (`DM_VK_JOIN=1`, live; off by default: it gains nothing measurable in the one game measured):** such draws in a row become one instanced draw (`vka_draw.c` "Joined draws"). The vertex module is rewritten (`vka_join.h`): the buffers that move are read through their device addresses, taken from a table with a row an instance, each constant row once at the start of `main`; a row computed in the shader keeps the descriptor's bound (0 past it). The first draw of a run is an indirect draw; each draw after it only adds its table row and raises the indirect record's instance count, so nothing is held back and the order of the work is the game's. A run ends at any other recorded call (`vka_enc_pos`), any record but a draw or state (`vka_join_break`), or a draw that differs elsewhere. The length a mesh's last run had decides whether the next one is opened (`DM_VK_JOIN_MIN`, 8), as runs of two or three draws save less than the pipeline change costs, and the joined pipeline is made in the background, the draws staying apart until it is there. Left apart: draws with geometry or tessellation shaders, inputs that advance per instance, memory writes, indirect or instanced ones, and those whose pixel constants move too. `DM_VK_JOIN=2` only counts: the statistics' line gives the runs by length. Tests: `dm/host/tests/t_android_join.c`; 1,498 of 1,500 of Ocarina of Time's vertex shaders are rewritten and pass `spirv-val` (the other two have no uniform buffer). The idea is Evenwake's (GPL-3.0; no code of it is used).
+- **Measured (2026-12-27, POCO F7 Ultra, Swap2-Turnip r41, Ocarina of Time, Hyrule Field, Link walking, 30 fps target):** the picture is right, no `[RED]` line, no device loss. With the default minimum of 8 draws, 38 to 62 of 1,619 to 2,147 draws a frame are joined; with `DM_VK_JOIN_MIN=2`, 100 to 145. Two walks each, alternating: 26.9 and 26.9 fps with it at 2 (1% low 10.1 and 11.8), 26.8 and 26.9 without (11.2 and 10.2); the GPU's median 28.7 and 29.5 ms against 29.1 and 29.1, and the recording time in the same range. Most runs are of two or three draws (about 35 a frame), and of the draws that could take part about 500 follow other recorded work and about 500 another mesh or shader.
+- **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) (Hyrule Field).
 
 ### A pipeline cache save stalls pipeline lookups and rewrites the whole file (Android)
 

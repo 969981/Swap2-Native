@@ -212,6 +212,14 @@ For a replaced DSP renderer the size query keeps the service's work-buffer contr
 - **Found on:** [Pokémon Brilliant Diamond](../../dm/games/0100000011D90000/README.md): reported on 1.0.0 in [PR #190](https://github.com/seedds/nxnative/pull/190); the 1.3.0 bring-up passed that transition before this fix.
 - **Check:** `t_audio_spsc` covers a partially consumed buffer, queue wraparound, release notification, repeated Stop and buffers queued before Start, then runs its 100,000-buffer producer/consumer stress test.
 
+### Purging an output stream while its consumer copies a block
+
+- **Symptom:** after `PurgeOutputStream` on a playing stream, sound that was thrown away plays again, a buffer comes back twice, or the host reads memory the game has freed.
+- **Cause:** the purge returned the queued buffers while the device's callback (AAudio, AudioUnit) or the silent sink was in the middle of one. The consumer went on reading it, released it a second time and set the queue's head back.
+- **Fix:** the purge holds the consumer out of the queue (`au_purge_locked`, `hle_audio.c`): the consumer says when it is inside (`pulling`) and plays silence while `hold` is set, so the output is neither stopped nor restarted. The case is nxnative 964e92cd's; its own fix uses state this host does not have.
+- **Check:** `t_audio_spsc` purges 20,000 times under a running consumer; under ThreadSanitizer (`t_audio_spsc_tsan`) the code before reports the race and fails.
+- **Found on:** reading the code upstream.
+
 ### AudioOut crackle with large device callbacks
 
 - **Symptom:** regular clicks over a route whose callbacks are long (upstream: a Bluetooth headset on an iPhone, 278 to 279 frames a callback against 240 on the speaker, 669 underruns against 4 in 8,000 callbacks). On Android an AAudio Bluetooth stream can ask for large bursts the same way.

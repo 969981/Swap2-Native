@@ -236,6 +236,7 @@ In the order they block. Line numbers are those of `dm/gfx/vk_android/vka_tex.c`
 
 ## Found on this game
 
+- [A 2D layer skipped for a background pipeline is missing from a copied picture](../../../docs/reference/rendering.md#a-2d-layer-skipped-for-a-background-pipeline-is-missing-from-a-copied-picture-android): resolved in code; only with `DM_VK_PSO_WAIT_MS` above 0, not run on the phone (2026-12-25).
 - [Constant-lane warp shuffles inside a quad](../../../docs/reference/shaders.md#constant-lane-warp-shuffles-inside-a-quad): open, not run on the phone (2026-12-18). Compute `04e7017948a36bdc` made 48 shuffle helper calls, now quad swaps.
 - [Ampere jump tables left a goto flag per target](../../../docs/reference/shaders.md#ampere-jump-tables-left-a-goto-flag-per-target): open, not run on the phone (2026-12-18).
 - [A time-paced 60-picture video lifts a 30 fps cap](../../../docs/reference/frame-rate.md#a-time-paced-60-picture-video-lifts-a-30-fps-cap): the 640x360 in-race screen lifted a 30 fps target to 60 for whole races (upstream's finding, on the Mac; ported 2026-12-15). On Android this game has no frame step (its 30 fps cap paces presents), so the rule does not reach it here.

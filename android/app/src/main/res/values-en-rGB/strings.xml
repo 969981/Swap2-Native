@@ -867,4 +867,11 @@
     <string name="s2_gfx_effect_note_start">Off: lighter version of the game\'s own setting, for more frames per second. Applies at the next start.</string>
     <string name="s2_gfx_effect_shadows">Shadows</string>
     <string name="s2_gfx_effect_far_detail">Distant detail</string>
+    <string name="s2_prepare_quick_body">%1$s, %2$d DLC.\n\nThe app builds the game\'s pack and the first %3$,d shaders from your dump: %4$s. The rest are made while you play, so an object may appear a moment late the first time you see it.\n\nNeeds about %5$.1f GB free (%6$.1f GB free now).</string>
+    <string name="s2_prepare_quick_redo">The first %1$,d shaders are made again: %2$s. The rest are made while you play.</string>
+    <string name="s2_prepare_all">Prepare every shader</string>
+    <string name="s2_prepare_all_note">So none is made while you play</string>
+    <string name="s2_prepare_all_link">Prepare every shader now (much longer)</string>
+    <string name="s2_shaders_live">Made while you play (%1$,d so far)</string>
+    <string name="s2g_making_shaders">Making shaders: %1$d</string>
 </resources>

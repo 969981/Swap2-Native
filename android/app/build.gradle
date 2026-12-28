@@ -73,6 +73,8 @@ def buildsOf = { String game -> tsvRows(game, 'build').collect { c -> def m = (c
 def nameOf = { String game -> tsvRows(game, 'name').collect { it[1] }.find() ?: game }
 def defineOf = { String path, String name -> def f = new File(repo, path); def m = f.isFile() ? (f.text =~ /#define\s+${name}\s+"([^"]*)"/) : null; (m != null && m.find()) ? m.group(1) : 'unknown' }
 def shaderTotalOf = { String game -> def f = new File(repo, "dm/games/$game/shader_map.tsv"); f.isFile() ? f.readLines().count { it && !it.startsWith('#') && !it.startsWith('package\t') } : 0 }
+// The starter shaders a quick preparation makes (the profile's shader_first.tsv rows; Profile.shaderFirst), 0 without the list
+def shaderFirstOf = { String game -> def f = new File(repo, "dm/games/$game/shader_first.tsv"); f.isFile() ? f.readLines().count { it && !it.startsWith('#') } : 0 }
 def nxRewriter = { def m = (new File(repo, 'scripts/pack_android.py').text =~ /(?m)^REWRITER = \(([^)]*)\)/); if (!m.find()) throw new GradleException('scripts/pack_android.py has no REWRITER tuple'); (m.group(1) =~ /'([^']+)'/).collect { it[1] }.join(' ') }()
 // The first Python 3 that answers: python3, then python and py (Windows: python3 is often the Microsoft Store stub, which prints no digest; a launcher with "unknown"
 // inputs would take a shader zip made from other tables, which the phone's pack step then refuses: android/SHADERS.md "Shader zips")
@@ -184,7 +186,7 @@ def nativeSceneOf = { String game -> tsvRows(game, 'native_scene_size').collect 
         if (c.size() != 2 || !(c[1] ==~ /[0-9a-f]{32}/) || !tsvRows(game, 'build').any { it.drop(3).contains("main=${c[1]}".toString()) })
             throw new GradleException("dm/games/$game/game.tsv: native_scene_size takes a known main build ID")
         c[1] }.join(',') }
-def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), ndsrOf(g), sceneOf(g), ndsrDefaultOf(g), foliageOf(g), fpsHoldOf(g), releaseOf(g), meshKeysOf(g, 'grass_mesh'), meshKeysOf(g, 'plant_mesh'), effectsOf(g), lowRamOf(g, 'low_ram_place_part_mb'), lowRamOf(g, 'low_ram_img_cache_max_mb'), eventGateOf(g), imgParkOf(g), imgSupersedeOf(g), texSoftOf(g), eventWaitOf(g), textPatchOf(g), overlayBlockOf(g), nativeSceneOf(g)].join('\\t') }.join('\\n')
+def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), ndsrOf(g), sceneOf(g), ndsrDefaultOf(g), foliageOf(g), fpsHoldOf(g), releaseOf(g), meshKeysOf(g, 'grass_mesh'), meshKeysOf(g, 'plant_mesh'), effectsOf(g), lowRamOf(g, 'low_ram_place_part_mb'), lowRamOf(g, 'low_ram_img_cache_max_mb'), eventGateOf(g), imgParkOf(g), imgSupersedeOf(g), texSoftOf(g), eventWaitOf(g), textPatchOf(g), overlayBlockOf(g), nativeSceneOf(g), shaderFirstOf(g)].join('\\t') }.join('\\n')
 def lockOf = { String key -> def f = new File(repo, 'dm/gfx/tools/dmsh_chain.lock'); f.isFile() ? (f.readLines().find { it.startsWith(key + '\t') }?.split('\t')?.getAt(1) ?: 'unknown') : 'unknown' }
 
 android {

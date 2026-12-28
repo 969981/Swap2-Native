@@ -88,11 +88,13 @@ static inline int vkpg_may_enter_apart(const vkpg_state *s, int slots, int frame
 }
 
 // Which graphics draws wait (DM_VK_PSO_WAIT_MS) for a pipeline still being made in the background and which are skipped (Banana Native #660, MIT): a draw whose outputs later
-// passes or frames read, or that paints the opaque scene, waits; only a blended single-target draw on a full-size target with no memory, depth / stencil or discard side effects
-// (a translucent particle, decal or overlay, whose absence costs one frame of that object alone) is skipped. 1 = waits
+// passes or frames read, or that paints the opaque scene, waits. So does a colour draw that no depth test limits, a layer of a 2D picture (menus, HUD, a full-screen effect):
+// a game may compose such a picture once and copy it, and the copy lacks the layer for good (Mario Kart World's route map kept the menu before it as its background, Banana Native
+// bdb89cb2, MIT). Only a blended, depth-tested single-target draw on a full-size target with no memory, depth / stencil or discard side effects (a particle or decal of a 3D
+// scene, whose absence costs one frame of that object alone) is skipped. 1 = waits
 enum { VKPG_SMALL_TARGET_PX = 960 * 540 };
-static inline int vkpg_draw_waits(int writes_mem, int rast_discard, int writes_ds, int writes_opaque, uint32_t ncolor_written, uint32_t target_w, uint32_t target_h) {
-    return writes_mem || rast_discard || writes_ds || ncolor_written > 1 || writes_opaque || (target_w && target_h && (uint64_t)target_w * target_h <= VKPG_SMALL_TARGET_PX);
+static inline int vkpg_draw_waits(int writes_mem, int rast_discard, int writes_ds, int writes_opaque, int depth_tested, uint32_t ncolor_written, uint32_t target_w, uint32_t target_h) {
+    return writes_mem || rast_discard || writes_ds || ncolor_written > 1 || writes_opaque || (ncolor_written && !depth_tested) || (target_w && target_h && (uint64_t)target_w * target_h <= VKPG_SMALL_TARGET_PX);
 }
 
 // The pipeline cache saver's debounce (vka_pso.c vka_pso_save / saver_main): how many nanoseconds remain before a pending save (slow = 1: a compile over 1 s asked for

@@ -170,5 +170,21 @@ class LauncherJvm(unittest.TestCase):
                         self.assertFalse(any(k.endswith(('.pend1', '.pend2', '.old', '.restore', '.new')) for k in tree(host)), f'{name}: {list(tree(host))}')
 
 
+@unittest.skipUnless(shutil.which('cc'), 'no C compiler')
+class RecoveryErrors(unittest.TestCase):
+    def test_unreadable_journal_and_copy(self):
+        """A marker, a copy or its metadata that cannot be read stops the recovery: nothing changes"""
+        for call, definition in (('lstat', '#define lstat(p, s) (strstr(p, ".restore/") ? (errno = EIO, -1) : lstat(p, s))'),
+                                 ('read', '#define read(fd, p, n) (errno = EIO, -1)'),
+                                 ('readdir', '#define readdir(d) (errno = EIO, (struct dirent *)0)')):
+            with self.subTest(call=call), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp); save = scenarios(d)['pend1'](d / 'case')
+                (d / 'recover.c').write_text(HARNESS % (definition + '\n' + swap_code()))
+                subprocess.run(['cc', '-std=gnu11', '-w', '-o', str(d / 'recover'), str(d / 'recover.c')], check=True)
+                before = tree(d / 'case')
+                r = subprocess.run([str(d / 'recover'), str(save)], check=True, capture_output=True, text=True)
+                self.assertEqual(tree(d / 'case'), before); self.assertIn('[RED]', r.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

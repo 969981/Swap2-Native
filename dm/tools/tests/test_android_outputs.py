@@ -28,7 +28,7 @@ class SplitOutputs(unittest.TestCase):
         # the same list: an output added to the split and not to the list would let an older split/ without it pass as complete
         job = names(JOB.read_text(encoding='utf-8'), r'SPLIT_OUTPUTS\s*=\s*\{([^}]*)\}')
         test = names(TEST.read_text(encoding='utf-8'), r'String\[\]\s+SPLIT\s*=\s*\{([^}]*)\}')
-        step = names(SERVICE.read_text(encoding='utf-8'), r'case "split":.*?argv\s*=\s*new String\[\]\s*\{(.*?)\};')
+        step = names(SERVICE.read_text(encoding='utf-8'), r'case "split":.*?// only outputs.*?argv\s*=\s*new String\[\]\s*\{(.*?)\};')
         self.assertEqual(job, test)
         self.assertEqual(sorted(n.rstrip('/') for n in job), sorted(step))
 

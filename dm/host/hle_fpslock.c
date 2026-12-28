@@ -151,7 +151,9 @@ static void fb_find(void) {
     if (!m || !m->text_end || !m->ro_off || m->ro_off >= m->size) return;
     static const char cls[] = "SimulationTimeSettings";
     uint8_t *base = m->base, *ro = base + m->ro_off; uint64_t size = m->back_off ? m->back_off : m->size, b = (uint64_t)(uintptr_t)base;
-    const uint8_t *s = memmem(ro, (size_t)(size - m->ro_off), "\0SimulationTimeSettings\0", sizeof cls + 1); if (!s) return;   // not Frostbite
+    // The name is in the file's read-only data. A front-patch module's .bss follows the file image and may be gigabytes: reading an untouched page makes it resident (nxnative cd73c64c)
+    uint64_t end = m->file_image_len > m->ro_off && m->file_image_len < size ? m->file_image_len : size;
+    const uint8_t *s = memmem(ro, (size_t)(end - m->ro_off), "\0SimulationTimeSettings\0", sizeof cls + 1); if (!s) return;   // not Frostbite
     uint64_t name = (uint64_t)(uintptr_t)(s + 1), rec = 0;
     for (uint64_t o = (m->ro_off + 7) & ~7ull; o + 0x48 <= size && !rec; o += 8) {
         if (*(uint64_t *)(base + o) != name) continue;

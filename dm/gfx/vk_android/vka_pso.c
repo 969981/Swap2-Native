@@ -6,6 +6,7 @@
 // so the next start builds from it. Layouts follow dmsh_abi_vk.h: set 0 the per-draw records of every stage (push descriptors when they fit), set 1 the pools (vka_tex.c)
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_qsched.h"   // qs_active_ns
 #include "vka_pwlist.h"
 #include "vka_compile_gate.h"
 #include "vka_psogate.h"
@@ -279,27 +280,7 @@ static char *vka_pck_format(uint64_t lib, uint64_t dead, const vka_pck_ent *keep
 static const vka_shlib *_Atomic g_pc_shlib;
 static uint64_t g_pc_lib;   // the library this run's cache file is stamped with (0: none; no stamp read or written)
 static vka_pck_stamp g_pck;   // the shaders the file was read with that this library has the same, and the stale estimate (written again with this run's)
-static uint64_t pck_mix(const void *p, size_t n, uint64_t h) {   // 8 bytes a step (a game's stored modules are tens of MB)
-    const uint8_t *b = p; size_t i = 0;
-    for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, b + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
-    for (; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
-    return h;
-}
-static uint64_t pck_entry_hash(const vka_shlib *L, const dmsh_vk_entry *e) {
-    dmsh_vk_entry z = *e; z.mod = 0; z.bind = 0; z.c1_off = 0; z.c1_off_hi = 0;
-    uint64_t h = pck_mix("DMVKPC1", 8, 1469598103934665603ull);
-    h = pck_mix(&z, sizeof z, h);
-    h = pck_mix(L->bind + e->bind, (size_t)e->bind_count * sizeof(dmsh_vk_bind), h);
-    if (e->c1_len) h = pck_mix(vka_shlib_c1(L, e), e->c1_len, h);
-    for (unsigned i = 0; i < e->mod_count; i++) {
-        dmsh_vk_module m = L->mod[e->mod + i]; const uint8_t *src = L->blob + vka_shlib_mod_off(&m);
-        m.off = 0; m.off_hi = 0;
-        h = pck_mix(&m, sizeof m, h); h = pck_mix(src, m.stored, h);
-    }
-    h ^= h >> 32;
-    return h ? h : 1;
-}
-static uint64_t pck_hash_of(void *ctx, uint64_t key) { const vka_shlib *L = ctx; const dmsh_vk_entry *e = L ? vka_shlib_find(L, key) : NULL; return e ? pck_entry_hash(L, e) : 0; }
+static uint64_t pck_hash_of(void *ctx, uint64_t key) { const vka_shlib *L = ctx; const dmsh_vk_entry *e = L ? vka_shlib_find(L, key) : NULL; return e ? vka_shlib_entry_hash(L, e) : 0; }
 static uint64_t pck_lib_id(const vka_shlib *L) {
     if (!L || !L->h) return 0;
     const uint8_t *p = (const uint8_t *)L->h; uint64_t h = 1469598103934665603ull;
@@ -319,7 +300,7 @@ static void pck_note(const vka_shader *s) {
     if (!g_pc_lib || !s || !s->key || !s->e || s->lib != L) return;
     pthread_mutex_lock(&g_pck_mu); int had = pck_run_has(s->key); pthread_mutex_unlock(&g_pck_mu);
     if (had || vka_shlib_find(L, s->key) != s->e) return;   // (a mesh shader's pulling vertex stage has its key, not its entry: the mesh shader is listed)
-    uint64_t h = pck_entry_hash(L, s->e);
+    uint64_t h = vka_shlib_entry_hash(L, s->e);
     pthread_mutex_lock(&g_pck_mu);
     if (!pck_run_has(s->key)) {
         if (2 * (g_pck_runn + 1) > g_pck_runcap) {
@@ -487,7 +468,7 @@ void vka_pcache_path(char *out, size_t n) { snprintf(out, n, "%s", g_pc_path); }
 // (the prewarm threads it starts call it too: they wait for it). sh: the pipeline's shaders, whose library stamps the file (the first game library one is taken)
 static void pc_open(vka_shader *const *sh, int n) {
     if (!atomic_load_explicit(&g_pc_shlib, memory_order_relaxed))
-        for (int i = 0; i < n; i++) if (sh[i] && sh[i]->lib && sh[i]->lib->mapped) { const vka_shlib *z = NULL; atomic_compare_exchange_strong(&g_pc_shlib, &z, sh[i]->lib); break; }
+        for (int i = 0; i < n; i++) if (sh[i] && sh[i]->lib && sh[i]->lib->mapped == 1) { const vka_shlib *z = NULL; atomic_compare_exchange_strong(&g_pc_shlib, &z, sh[i]->lib); break; }
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, pc_open_once);
 }
 // Pipelines made with the main cache (pc == g_pc) while the delta is on: from the main cache when it has them (FAIL_ON_PIPELINE_COMPILE_REQUIRED: nothing added to it),
@@ -1563,7 +1544,7 @@ static void linked_retire(VkPipeline p) {
     vka_after(vka_fence_last() + 1, linked_retire_cb, r);
 }
 // The background thread that makes the optimized pipelines, one after another, oldest first; each takes its linked pipeline's place in its map entry
-typedef struct opt_job { struct opt_job *next; gval *g; vka_shader *sh[VKA_NSTAGE]; vka_layout lay; vka_gkey k; } opt_job;
+typedef struct opt_job { struct opt_job *next; gval *g; vka_shader *sh[VKA_NSTAGE]; vka_layout lay; vka_gkey k; uint32_t jb[4]; int jn; const uint32_t **need; } opt_job;   // jn: a joined draws' pipeline (vka_gfx_pipeline_join)
 static opt_job *g_opt_head, **g_opt_tail = &g_opt_head; static pthread_mutex_t g_opt_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_opt_cv = PTHREAD_COND_INITIALIZER;
 static uint64_t g_opt_waiting;
 // Threads that call the driver's pipeline compiler get a stack of their own size: bionic's default is 1 MiB, and Qualcomm's 891.17 compiler recurses deep on the largest
@@ -1587,6 +1568,11 @@ static void *opt_main(void *a) {
         while (!g_opt_head) pthread_cond_wait(&g_opt_cv, &g_opt_mu);
         opt_job *j = g_opt_head; g_opt_head = j->next; if (!g_opt_head) g_opt_tail = &g_opt_head;
         pthread_mutex_unlock(&g_opt_mu);
+        if (j->jn) {   // its vertex shader first (none: the entry stays without a pipeline and its draws stay apart)
+            vka_shader *v = vka_shader_join(j->sh[0], j->jb, j->jn);
+            if (!v) { pthread_mutex_lock(&g_mu); g_opt_waiting--; pthread_mutex_unlock(&g_mu); free(j); continue; }
+            j->sh[0] = v; *j->need = v->join_need;
+        }
         const vka_shader *pre = j->sh[7] ? j->sh[7] : j->sh[0];
         uint64_t key = pre ? pre->key : (j->sh[1] ? j->sh[1]->key : 0);
         int tok = gate_enter(0, gate_heavy(pre ? pre->key : 0, j->sh[1] ? j->sh[1]->key : 0));   // speculative: its linked pipeline draws meanwhile
@@ -1606,17 +1592,20 @@ static void *opt_main(void *a) {
     }
     return NULL;
 }
-static void opt_queue(gval *g, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k) {
+static void opt_put(opt_job *j) {   // to the thread, which is started at the first one; dropped when there is none
     static int ok;
-    // DM_VK_GPL_OPT=0 (live; Peanuts Native 98041cdf, MIT): no optimized twins, the linked pipelines stay (they draw a little slower; the background compiles' slots
-    // stay free for the frame's misses and prewarm)
-    if (!VKA_ENV("DM_VK_GPL_OPT", 1)) return;
-    opt_job *j = malloc(sizeof *j); if (!j) return;
-    j->next = NULL; j->g = g; memcpy(j->sh, sh, sizeof j->sh); j->lay = *lay; j->k = *k;
     if (!ok) { pthread_t th; static _Atomic int tried; if (!atomic_exchange(&tried, 1)) { (void)th; ok = !compile_thread(opt_main); if (!ok) VRED("pipeline optimizer thread not started: linked pipelines stay"); } }
     if (!ok) { free(j); return; }
     pthread_mutex_lock(&g_mu); g_opt_waiting++; pthread_mutex_unlock(&g_mu);
     pthread_mutex_lock(&g_opt_mu); *g_opt_tail = j; g_opt_tail = &j->next; pthread_cond_signal(&g_opt_cv); pthread_mutex_unlock(&g_opt_mu);
+}
+static void opt_queue(gval *g, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k) {
+    // DM_VK_GPL_OPT=0 (live; Peanuts Native 98041cdf, MIT): no optimized twins, the linked pipelines stay (they draw a little slower; the background compiles' slots
+    // stay free for the frame's misses and prewarm)
+    if (!VKA_ENV("DM_VK_GPL_OPT", 1)) return;
+    opt_job *j = malloc(sizeof *j); if (!j) return;
+    j->next = NULL; j->g = g; memcpy(j->sh, sh, sizeof j->sh); j->lay = *lay; j->k = *k; j->jn = 0; j->need = NULL;
+    opt_put(j);
 }
 void vka_gpl_line(char *out, size_t n) {
     pthread_mutex_lock(&g_mu);
@@ -1845,7 +1834,9 @@ static int warm_limit(void *unused) {
 // first frame made 85 pipelines on the frame path (3.3-5.0 s)
 static _Atomic uint32_t g_pw_seen;   // records the prewarm threads have taken (the hold's progress)
 static pthread_mutex_t g_prep_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_prep_cv = PTHREAD_COND_INITIALIZER;
-static uint64_t g_prep_t0;
+static _Atomic uint64_t g_prep_t0, g_prep_t1;   // the boot hold's start and end (0: not yet)
+// The time without the boot hold, for the GPU-wait scheduler (vka_worker.c). The clock is read before the bounds: a hold that starts or ends meanwhile never sets it back
+uint64_t vka_pso_active_ns(void) { uint64_t now = now_ns(), t0 = atomic_load(&g_prep_t0); return qs_active_ns(now, t0, atomic_load(&g_prep_t1)); }
 // The mesh compute prediction's state (the lane, mp_*, is after pw_purge). g_mp: the library's task / mesh programs, the g_mp_n planned ones first in their order (g_mp_all
 // in all), made once in pw_start before the prewarm threads start; each one's state byte is the lane's, read by the frame path's line. g_pw_rdone: prewarm threads done
 // with their share of the recorded keys (the lane starts after the last one, so it never takes a compile slot from a recorded key)
@@ -1868,6 +1859,7 @@ static void prep_clock(int on) { if (guest_clock_freeze_for && VKA_ENV("DM_VK_PR
 static void prep_end(const char *why) {
     pthread_mutex_lock(&g_prep_mu);
     int was = atomic_exchange(&g_prep, 0);
+    if (was) atomic_store(&g_prep_t1, now_ns());
     pthread_cond_broadcast(&g_prep_cv);
     pthread_mutex_unlock(&g_prep_mu);
     if (!was) return;
@@ -2289,8 +2281,8 @@ static _Atomic uint32_t g_warm_total;
 int vka_pso_warm(unsigned out[4]) {
     g_warm_only = 1;
     const vka_shlib *L = vka_shader_game_lib();
-    if (!L) { VRED("pipeline warm: no shader library for this game: nothing compiled"); return -1; }
-    const vka_shlib *z = NULL; atomic_compare_exchange_strong(&g_pc_shlib, &z, L);   // (the cache file's stamp: pc_open's job when a draw's shaders come first)
+    if (!L && !vka_shader_lib_ready()) { VRED("pipeline warm: no shader library for this game: nothing compiled"); return -1; }   // (ready without one: the run-time layer's shaders)
+    const vka_shlib *z = NULL; if (L) atomic_compare_exchange_strong(&g_pc_shlib, &z, L);   // (the cache file's stamp: pc_open's job when a draw's shaders come first)
     uint64_t t0 = now_ns();
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, pc_open_once);   // reads the cache, loads the list, starts the threads (pw_start)
     atomic_store(&g_warm_total, g_pw_load_n);
@@ -2649,6 +2641,26 @@ VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *
     if (g && g_gw_ms > 0 && __atomic_load_n(&g->busy, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&g_mu); if (g->busy) bounded_wait(g); pthread_mutex_unlock(&g_mu); }   // (an entry another draw queued and did not wait for, EDS3's shared ones)
     memcpy(&last, &fk, len); last_g = g;
     return gval_use(g);
+}
+
+// The pipelines of joined draws (vka_draw.c "Joined draws"): in a map of their own, made whole on the optimizer's thread and never waited for, so the draws stay apart until
+// theirs is there. Not noted in the prewarm list, whose records name the library's shaders; the driver's pipeline cache keeps them. The replay thread's only
+VkPipeline vka_gfx_pipeline_join(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, const uint32_t *bind, int nb, const uint32_t **need) {
+    typedef struct { gkey_full f; uint32_t b[4]; } jkey; typedef struct { gval g; const uint32_t *need; } jval;
+    static kmap m = {.klen = sizeof(jkey)}; static jkey q; static uint64_t n;
+    memset(&q, 0, sizeof q); memcpy(q.f.sh, sh, sizeof q.f.sh); q.f.layout = lay->layout; memcpy(&q.f.k, k, k->vin_static ? sizeof *k : offsetof(vka_gkey, va)); if (V.eds3) gkey_blendless(&q.f.k);
+    for (int i = 0; i < 4; i++) q.b[i] = i < nb ? bind[i] + 1 : 0;
+    uint64_t h = fnv(&q, sizeof q, 1469598103934665603ull);
+    jval *v = km_get(&m, &q, h);
+    if (!v) {
+        opt_job *j; if (n >= (uint64_t)VKA_ENV("DM_VK_JOIN_PSOS", 1024) || !(v = calloc(1, sizeof *v))) return VK_NULL_HANDLE;
+        km_put(&m, &q, h, v); n++;
+        if (!(j = calloc(1, sizeof *j))) return VK_NULL_HANDLE;
+        j->g = &v->g; memcpy(j->sh, sh, sizeof j->sh); j->lay = *lay; j->k = q.f.k; memcpy(j->jb, bind, (size_t)nb * 4); j->jn = nb; j->need = &v->need;
+        opt_put(j); return VK_NULL_HANDLE;
+    }
+    VkPipeline p = __atomic_load_n(&v->g.p, __ATOMIC_ACQUIRE); if (p) *need = v->need;
+    return p;
 }
 
 // ---------- Compute pipelines ----------

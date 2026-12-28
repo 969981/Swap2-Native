@@ -59,6 +59,14 @@ uint64_t vks_va_free(void) {
 }
 
 static uint64_t stl_now(void) { uint64_t v = 0; if (vka_hung()) return UINT64_MAX; if (g_stl) vk.vkGetSemaphoreCounterValue(V.dev, g_stl, &v); return v; }
+static uint64_t g_sdone;   // a value of the sparse timeline known to be reached
+static int stl_make(void) {   // caller holds g_ks
+    if (g_stl) return 1;
+    VkSemaphoreTypeCreateInfo st = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
+    VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &st};
+    if (vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_stl)) g_stl = VK_NULL_HANDLE;
+    return g_stl != VK_NULL_HANDLE;
+}
 // Empty blocks whose last unbind has run are freed while another block of their type has room (caller holds g_ks)
 static void blocks_trim(void) {
     uint64_t now = 0; int got = 0;
@@ -169,11 +177,7 @@ vks_img *vks_new(VkImage img, uint32_t type, uint32_t w, uint32_t h, uint32_t le
     if (!s->slot || !s->tail) { free(s->slot); free(s->tail); free(s); return NULL; }
     int ok = 1;
     pthread_mutex_lock(&g_ks);
-    if (!g_stl) {
-        VkSemaphoreTypeCreateInfo st = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO, .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
-        VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &st};
-        if (vk.vkCreateSemaphore(V.dev, &sci, NULL, &g_stl)) { g_stl = VK_NULL_HANDLE; ok = 0; VRED("sparse timeline not made: dense images instead"); }
-    }
+    if (!stl_make()) { ok = 0; VRED("sparse timeline not made: dense images instead"); }
     for (uint32_t ly = 0; ly < layers && ok; ly++)   // levels NVN keeps in its mip tail but Vulkan tiles: bound whole
         for (uint32_t lv = s->tiled; lv < s->mtfl && ok; lv++)
             for (uint32_t ty = 0; ty < s->nty[lv] && ok; ty++) for (uint32_t tx = 0; tx < s->ntx[lv] && ok; tx++) ok = bind_tile(s, lv, ly, tx, ty);
@@ -211,6 +215,37 @@ int vks_tile_bound(vks_img *s, uint32_t lv, uint32_t ly, uint32_t tx, uint32_t t
 }
 uint32_t vks_tiled(const vks_img *s) { return s->tiled; }
 uint64_t vks_img_bytes(vks_img *s) { pthread_mutex_lock(&g_ks); uint64_t b = (uint64_t)s->bound * TILE; pthread_mutex_unlock(&g_ks); return b; }
+
+// Binds into a sparse buffer (vka_mem.c "Guest window"), handed to the queue at once: a batch that waits for the batch before it alone, not for the submissions before. The
+// caller binds and unbinds only ranges no submission handed over so far reads, so nothing on the GPU has to drain. Every later submission of the replay and of the
+// upload batches waits for it (vks_queue_locked). → the batch's value (vks_wait), 0 = failed, nothing bound
+uint64_t vks_buffer_bind(VkBuffer b, const VkSparseMemoryBind *binds, uint32_t n) {
+    uint64_t v = 0;
+    pthread_mutex_lock(&V.qmu); pthread_mutex_lock(&g_ks);
+    if (stl_make() && !vka_hung()) {
+        uint64_t next = g_sig + 1;
+        VkSparseBufferMemoryBindInfo bb = {b, n, binds};
+        VkTimelineSemaphoreSubmitInfo ti = {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO, .waitSemaphoreValueCount = g_sig ? 1 : 0, .pWaitSemaphoreValues = &g_sig,
+                                            .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &next};
+        VkBindSparseInfo bi = {VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .pNext = &ti, .waitSemaphoreCount = g_sig ? 1 : 0, .pWaitSemaphores = &g_stl, .bufferBindCount = 1, .pBufferBinds = &bb,
+                               .signalSemaphoreCount = 1, .pSignalSemaphores = &g_stl};
+        VkResult r = vk.vkQueueBindSparse(V.q, 1, &bi, VK_NULL_HANDLE);
+        if (r) VRED("sparse buffer: vkQueueBindSparse of %u binds: %d", n, r);
+        else { g_sig = g_sval = v = next; vka_qtrace(QT_SPARSE, 0, 0, v, 0, n, 1, 0, NULL); }
+    }
+    pthread_mutex_unlock(&g_ks); pthread_mutex_unlock(&V.qmu);
+    return v;
+}
+// The batch of value v has run (1), or the hang time passed (0)
+int vks_wait(uint64_t v) {
+    pthread_mutex_lock(&g_ks); VkSemaphore sem = g_stl; int done = !v || !sem || v <= g_sdone; pthread_mutex_unlock(&g_ks);
+    if (done) return 1;
+    if (vka_hung()) return 0;
+    VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &sem, .pValues = &v};
+    if (vk.vkWaitSemaphores(V.dev, &wi, vka_hang_ns())) return 0;
+    pthread_mutex_lock(&g_ks); if (v > g_sdone) g_sdone = v; pthread_mutex_unlock(&g_ks);
+    return 1;
+}
 
 // The image goes (img_destroy, the GPU done with it, before vkDestroyImage): its pending binds are dropped, the batches that bound into it waited for, its slots given back
 void vks_free(vks_img *s) {
@@ -297,7 +332,8 @@ void vks_queue_locked(uint32_t *nw, VkSemaphore *ws, uint64_t *wv, VkPipelineSta
         } else VRED_ONCE("sparse bind batch not built (no memory): the binds wait for the next submission");
         free(ii); free(oi); free(ib); free(ob);
     }
-    if (g_sval) { ws[*nw] = g_stl; wv[*nw] = g_sval; wst[*nw] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; (*nw)++; }
+    if (g_sval > g_sdone) { uint64_t now = stl_now(); if (now != UINT64_MAX && now > g_sdone) g_sdone = now; }
+    if (g_sval > g_sdone) { ws[*nw] = g_stl; wv[*nw] = g_sval; wst[*nw] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT; (*nw)++; }
     pthread_mutex_unlock(&g_ks);
 }
 

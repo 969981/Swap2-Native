@@ -407,7 +407,28 @@ static void test_pass_sources(void) {
     CHECK(sc.n_park == 1 && sc.n_release == 1 && sc.n_pass_old + sc.n_pass_queued + sc.n_pass_mem == n0, "a park and its release are not a wait held at once");
     reset();
 }
+// The boot hold (vka_pso.c g_prep) stops the CPU that sets the events: its time is not the parks' (qs_active_ns)
+static void test_boot_hold(void) {
+    volatile uint32_t e = 0, f = 0; list_t c = {0}, d = {0};
+    work(&c, 50); ev(&c, T_WAIT, &e, 0, 1); work(&c, 51); end(&c);
+    work(&d, 60); ev(&d, T_WAIT, &f, 0, 1); work(&d, 61); end(&d);
+    CHECK(qs_active_ns(5, 0, 0) == 5 && qs_active_ns(5, 9, 0) == 5 && qs_active_ns(50, 9, 0) == 9 && qs_active_ns(50, 9, 60) == 9 && qs_active_ns(50, 9, 40) == 19, "the time without the hold");
+    reset(); g_fence = 0;
+    g_now = qs_active_ns(50000000, 0, 0); submit1(5, &c);
+    g_now = qs_active_ns(120000000, 100000000, 0); submit1(6, &d);
+    g_now = qs_active_ns(900000000, 100000000, 0); qs_poll(&sc);
+    CHECK(sc.n_release == 0 && !g_timeouts && qs_parked(&sc), "no park runs out during the hold");
+    g_now = qs_active_ns(1010000000, 100000000, 1000000000); f = 1; qs_poll(&sc);
+    CHECK(sc.n_release == 1 && qs_parked(&sc) && !g_timeouts, "the signal after it releases its own queue");
+    e = 1; qs_poll(&sc);
+    CHECK(sc.n_release == 2 && !qs_parked(&sc) && !g_timeouts, "then the other");
+    reset(); g_fence = 0; e = 0; submit1(5, &c);
+    g_now = qs_active_ns(1100000001, 100000000, 1000000000); qs_poll(&sc);
+    CHECK(g_timeouts == 1 && !qs_parked(&sc), "200 ms outside the hold still run out");
+    reset(); g_fence = 0;
+}
 int main(void) {
+    test_boot_hold();
     test_many_words(); test_pred(); test_wait_event(); test_whole(); test_queued_values(); test_backlog(); test_nested(); test_wait_sync(); test_valves(); test_pingpong(); test_gate(); test_pass_sources(); test_cpu_hold();
     if (g_fail) { printf("t_android_qsched: %d FAILED\n", g_fail); return 1; }
     printf("PASS: GPU waits across NVN queues (vka_qsched.h): parks, producers, predicates, syncs, signals, valves, gates, CPU-wait releases\n");

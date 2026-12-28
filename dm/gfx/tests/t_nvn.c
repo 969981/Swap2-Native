@@ -606,9 +606,23 @@ int main(void) {
 
     // 6. Sync / window / present
     NVNsync s1, s2; P(nvnSyncInitialize)(&s1, &dev); P(nvnSyncInitialize)(&s2, &dev);
-    EXPECT("wait on an unfenced sync = timeout (2)", 2, P(nvnSyncWait)(&s1, 0));
+    EXPECT("wait on a sync never fenced since its Initialize = already signaled (0)", 0, P(nvnSyncWait)(&s1, 0));
     P(nvnQueueFenceSync)(&q, &s1, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
     EXPECT("wait after fence = already signaled (0)", 0, P(nvnSyncWait)(&s1, 0));
+    {   // A fence recorded in a command buffer: FAILED (3) until the list is submitted, and again once it is recorded again
+        NVNsync sr; P(nvnSyncInitialize)(&sr, &dev);
+        for (int k = 0; k < 2; k++) {
+            P(nvnCommandBufferBeginRecording)(&cb);
+            P(nvnCommandBufferFenceSync)(&cb, &sr, NVN_SYNC_CONDITION_ALL_GPU_COMMANDS_COMPLETE, 0);
+            NVNcommandHandle hr = P(nvnCommandBufferEndRecording)(&cb);
+            EXPECT("SyncWait(0) before the submit = failed (3)", NVN_SYNC_WAIT_RESULT_FAILED, P(nvnSyncWait)(&sr, 0));
+            EXPECT("SyncWait(no limit) before the submit = failed (3), at once", NVN_SYNC_WAIT_RESULT_FAILED, P(nvnSyncWait)(&sr, UINT64_MAX));
+            P(nvnQueueWaitSync)(&q, &sr);   // no stall
+            P(nvnQueueSubmitCommands)(&q, 1, &hr); P(nvnQueueFinish)(&q);
+            EXPECT("SyncWait after the submit and Finish = already signaled (0)", NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED, P(nvnSyncWait)(&sr, 0));
+        }
+        P(nvnSyncFinalize)(&sr);
+    }
     NVNtexture sc[2]; NVNtextureBuilder tb; P(nvnTextureBuilderSetDevice)(&tb, &dev); P(nvnTextureBuilderSetDefaults)(&tb);
     P(nvnTextureBuilderSetWidth)(&tb, 1280); P(nvnTextureBuilderSetHeight)(&tb, 720); P(nvnTextureBuilderSetFormat)(&tb, NVN_FORMAT_RGBA8);
     P(nvnTextureBuilderSetStorage)(&tb, &pool, 0); P(nvnTextureInitialize)(&sc[0], &tb); P(nvnTextureInitialize)(&sc[1], &tb);
@@ -914,6 +928,46 @@ int main(void) {
         EXPECT("acquire returns texture 0", 0, ix);
         mtl_present_test_stall(0); mtl_present_flush();
     }
+
+    // ZCull storage size follows Tegra X1's non-adaptive formula (aliquots * 32 + 224) for depth/stencil targets and 0 for color.
+    // Unity sizes its 1920x1080 swapchain pool as 4 * 0x870000 + align_4k(zcull), then allocates depth, ZCull, and three 64 KiB-aligned color targets.
+    {
+        NVNtextureBuilder b; NVNtexture depth_tex;
+        static uint8_t storage[65536] __attribute__((aligned(16384)));
+        NVNmemoryPoolBuilder pb; NVNmemoryPool pool;
+        P(nvnMemoryPoolBuilderSetDefaults)(&pb); P(nvnMemoryPoolBuilderSetStorage)(&pb, storage, sizeof storage);
+        P(nvnMemoryPoolInitialize)(&pool, &pb);
+        P(nvnTextureBuilderSetDevice)(&b, &dev); P(nvnTextureBuilderSetDefaults)(&b);
+        P(nvnTextureBuilderSetSize2D)(&b, 1920, 1080); P(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_RGBA8);
+        P(nvnTextureBuilderSetFlags)(&b, NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_COMPRESSIBLE);
+        size_t color_sz = P(nvnTextureBuilderGetStorageSize)(&b);
+        size_t color_al = P(nvnTextureBuilderGetStorageAlignment)(&b);
+        EXPECT("color target reports 0 ZCull storage", 0, P(nvnTextureBuilderGetZCullStorageSize)(&b));
+        P(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_DEPTH24_STENCIL8);
+        P(nvnTextureBuilderSetFlags)(&b, NVN_TEXTURE_FLAGS_COMPRESSIBLE);
+        size_t depth_sz = P(nvnTextureBuilderGetStorageSize)(&b);
+        size_t depth_al = P(nvnTextureBuilderGetStorageAlignment)(&b);
+        size_t zcull_sz = P(nvnTextureBuilderGetZCullStorageSize)(&b);
+        EXPECT("1920x1080 depth ZCull size matches Tegra X1 (0xffe0)", 0xffe0, zcull_sz);
+        size_t pool_sz = (((((3 * ((color_sz + color_al - 1) & ~(color_al - 1)) + depth_al - 1) & ~(depth_al - 1)) + depth_sz + 0xfff) & ~(size_t)0xfff) + zcull_sz + 0xfff) & ~(size_t)0xfff;
+        size_t color0 = (depth_sz + zcull_sz + color_al - 1) & ~(color_al - 1);
+        EXPECT("Unity 1920x1080 swapchain pool sizes to 0x21d0000", 0x21d0000, pool_sz);
+        EXPECT("all three 64 KiB-aligned color targets fit after depth + ZCull", 1, color0 + 3 * color_sz <= pool_sz);
+        P(nvnTextureBuilderSetSize2D)(&b, 64, 64); P(nvnTextureBuilderSetStorage)(&b, &pool, 0);
+        P(nvnTextureInitialize)(&depth_tex, &b);
+        EXPECT("64x64 depth texture ZCull matches builder (352)", 352, P(nvnTextureGetZCullStorageSize)(&depth_tex));
+        P(nvnTextureFinalize)(&depth_tex);
+        P(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D_ARRAY); P(nvnTextureBuilderSetSize3D)(&b, 64, 64, 3);
+        P(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_DEPTH32F);
+        EXPECT("layered 64x64x3 depth ZCull scales with layers (608)", 608, P(nvnTextureBuilderGetZCullStorageSize)(&b));
+        P(nvnTextureBuilderSetTarget)(&b, NVN_TEXTURE_TARGET_2D); P(nvnTextureBuilderSetSize2D)(&b, 64, 64);
+        P(nvnTextureBuilderSetFormat)(&b, NVN_FORMAT_STENCIL8); P(nvnTextureBuilderSetFlags)(&b, 0);
+        EXPECT("STENCIL8 without ZCULL_SUPPORT_STENCIL reports 0", 0, P(nvnTextureBuilderGetZCullStorageSize)(&b));
+        P(nvnTextureBuilderSetFlags)(&b, NVN_TEXTURE_FLAGS_ZCULL_SUPPORT_STENCIL);
+        EXPECT("STENCIL8 with ZCULL_SUPPORT_STENCIL reports 352", 352, P(nvnTextureBuilderGetZCullStorageSize)(&b));
+        P(nvnMemoryPoolFinalize)(&pool);
+    }
+
 
     // 7. Unimplemented functions: return 0, report a failure, report only once
     // Use a function that is still unimplemented (nvnBufferBuilderSetDefaults, used before, was implemented later and crashes on NULL)
