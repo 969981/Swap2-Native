@@ -85,3 +85,5 @@ uint32_t *vka_spv_early_bounds(const uint32_t *w, size_t nw, size_t *out_nw);
 uint32_t *vka_spv_local_selects(const uint32_t *w, size_t nw, size_t *out_nw);
 // A compute reduction whose lanes return between workgroup barriers, made to reach every barrier with the retired lanes' work skipped. NULL: not of that form
 uint32_t *vka_spv_reduction_barriers(const uint32_t *w, size_t nw, size_t *out_nw);
+// 1 = the module's subgroup operations are shuffles only and it reads no subgroup built-in but its lane: right at any subgroup size of 32 lanes or more
+int vka_spv_only_shuffles(const uint32_t *w, size_t nw);
