@@ -314,6 +314,9 @@ def sead_controller(w, lo, hi, base):
             and any(u & FCVTZS_M == FCVTZS_WS for u in seg))
 
 
+OBS_SEAD_STEP = 29   # dm/host/dm.h (Banana Native's 47)
+
+
 def sead_step_find(img, text_end):
     """The unique store of a 60 Hz simulation step in an opted-in framework.
     Match the complete conversion and global address calculation. Only the

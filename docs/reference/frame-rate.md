@@ -237,6 +237,14 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md) 1.8.0.
 - **Check:** `t_fpslock` cases 21 (MKW's build: the paced cap, rates 15, 20, 30, 60 and bit 6) and 22 (`DM_FPS_ROWS=0` on Bananza's build: its floor row left out, the paced cap).
 
+### Floating-point simulation steps on Android
+
+- **Symptom:** (Android) at a 40 fps cap a game that steps its world by its display interval plays slow: 40 fps needs 1.5 sixtieths of simulation a frame, and an integer interval gives only whole ones.
+- **Cause:** some sead frameworks keep the controller's integer interval for the window (its setter checks for an exact divisor of 60) and publish the step as a float in sixtieths of a second, converted from the interval or computed as 60.0 / the rate, after the window took it. The `sdiv` gate cannot reach that float, and changing the integer rate fails the window's check.
+- **Fix:** for a profile with `fps_decouple step` (Android packs), `nso_code.py` `sead_step_find` requires exactly one of the two conversion-and-store forms in main; gate `OBS_SEAD_STEP` (29 here, Banana Native's 47) goes on its `str s0`, and `hle_fpslock.c` `sead_step` writes 60 / the measured rate (the same clock as the `sdiv` gate) into s0, the low word of the gate frame's q0. The window keeps its own rate. Full game speed off, or a zero step (a pause), resets the clock; the first sample keeps the game's own step. Ported from Banana Native dfcc464b on 2026-12-28; existing packs need the rewrite (the profile's `fps_decouple` row is in the rewrite key).
+- **Check:** `test_sead_step.py` (both forms, every one-word change refused, gate numbers against `dm/host/dm.h`); `t_fpslock` (`sead_rate_check`: 30 fps gives a step of 2.0, zero and off left alone).
+- **Found on:** [Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md#frame-rate) and [Nintendo Switch Sports Resort](../../dm/games/04008E001F098000/README.md#frame-rate) (measured by Banana Native on an AYN Thor; not yet run on this tree's phones).
+
 ### A cap for a game with no limiter: presents paced to it
 
 - **Symptom:** (Android) the in-game panel says "This game picks its own frame rate" and Game settings greys out the Frame rate cap, for a game with no frame step and no limiter the host writes: Pokémon Pokopia (KTGL), and any game brought up without a limiter row.

@@ -248,8 +248,8 @@ elif ue_region_why.startswith('[RED] '): print(f'[RED] {NAME}: {ue_region_why[6:
 # (below), its registers in the gate number's upper bits: the host makes the rate the measured one there (hle_fpslock.c sead_rate), so the game keeps its speed at any frame
 # rate. Another game's main is searched too and the site logged, its code left as it is: whether a game steps its world by that rate is checked per game. A build's own OBS
 # row for the gate (its patches.py) is taken instead of the search, after the same checks of the place
-from nso_code import OBS_SEAD_RATE, OBS_SEAD_LOCKED, sead_check, sead_find, sead_param, sead_locked, sead_locked_param
-SEAD_RATE = SEAD_REGS = SEAD_LOCKED = SEAD_LOCKED_OFF = None
+from nso_code import OBS_SEAD_RATE, OBS_SEAD_LOCKED, OBS_SEAD_STEP, sead_check, sead_find, sead_param, sead_locked, sead_locked_param, sead_step_find
+SEAD_RATE = SEAD_REGS = SEAD_LOCKED = SEAD_LOCKED_OFF = SEAD_STEP = None
 def profile_rows(key):
     prof = os.path.basename(os.environ.get('DM_GAME', '').rstrip('/'))
     try:
@@ -265,7 +265,14 @@ if NAME == 'main':
         why = why or "its registers are not the site's"   # (outside the f-string: Python 3.10 takes no backslash or reused quote inside its braces)
         assert regs and sead_param(regs) == oid >> 8, f'{NAME} {BUILD_ID}: the OBS row for sead\'s frame-rate controller at {o:#x}: {why}'
         print(f'{NAME}: sead\'s frame-rate controller: 60 / interval at {o:#x} (the build\'s OBS row)')
-    if not own:
+    # fps_decouple step (Banana Native dfcc464b): a framework that keeps sead's interval but publishes its own floating-point step in sixtieths of a second after it picks the
+    # interval (Super Mario Bros. Wonder, Nintendo Switch Sports Resort). Gate OBS_SEAD_STEP goes on that step's str s0, and the host writes 60 / the measured rate into s0
+    # (hle_fpslock.c sead_step); the window keeps its own integer interval. Android only, as the host's callback
+    if TARGET == 'android' and ['step'] in profile_rows('fps_decouple'):
+        SEAD_STEP, why = sead_step_find(bytes(IMG), TEXT_END)
+        if why: print(f'[RED] {NAME}: {why}, keeping the original simulation step')
+        else: print(f'{NAME}: floating-point simulation step at {SEAD_STEP:#x}')
+    elif not own:
         off, regs, sead_why = sead_find(bytes(IMG), TEXT_END)
         if sead_why.startswith('[RED] '): print(f'[RED] {NAME}: {sead_why[6:]}: the game\'s speed keeps following its present interval' if sead_on else f'{NAME}: {sead_why[6:]}')
         elif off is not None and sead_on: SEAD_RATE, SEAD_REGS = off, regs; print(f'{NAME}: {sead_why}')
@@ -1419,7 +1426,7 @@ for a in sorted(kinds):
 # Gate numbers the host knows (dm/host/dm.h OBS_MAX; test_patches checks the two agree). hle.c gate_register stops the game at a number past them, so a row of a profile brought
 # from another tree (Banana Native numbers its gates up to 49: Xenoblade's wide screen, Mewgenics' clock) is left out here, logged: its callback is not in this host, and a gate with
 # no callback only passes through, so the game runs as without the row
-HOST_OBS_MAX = 29
+HOST_OBS_MAX = 30
 obs = list(PATCHES['OBS'].get(BUILD_ID, []))
 for off, oid, ow, why in [r for r in obs if r[1] & 0xff >= HOST_OBS_MAX]:
     print(f'[RED] {NAME}: observation gate {off:#x} number {oid & 0xff} is past this host\'s gates (OBS_MAX {HOST_OBS_MAX}); left out ({why})')
@@ -1488,6 +1495,9 @@ if SEAD_RATE is not None:
     assert SEAD_RATE not in kinds and not any(lo <= SEAD_RATE < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'frame-rate controller gate conflicts with a rewrite site {SEAD_RATE:#x}'
     region_obs.append((SEAD_RATE, OBS_SEAD_RATE | sead_param(SEAD_REGS) << 8, f'{struct.unpack_from("<I", IMG, SEAD_RATE)[0]:08x}',
                        f'sead\'s frame-rate controller: 60 / interval (w{SEAD_REGS[0]} / w{SEAD_REGS[1]}, the controller in x{SEAD_REGS[2]}); the host makes it the measured rate (hle_fpslock.c sead_rate)'))
+if SEAD_STEP is not None:
+    assert SEAD_STEP not in kinds and not any(lo <= SEAD_STEP < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'floating-point step gate conflicts with a rewrite site {SEAD_STEP:#x}'
+    region_obs.append((SEAD_STEP, OBS_SEAD_STEP, f'{struct.unpack_from("<I", IMG, SEAD_STEP)[0]:08x}', 'the framework stores its simulation step from s0; the host makes it 60 / the measured rate (hle_fpslock.c sead_step)'))
 if SEAD_LOCKED is not None:
     assert SEAD_REGS is not None   # (the locked path is looked for only once SEAD_RATE and its registers are found)
     assert SEAD_LOCKED not in kinds and not any(lo <= SEAD_LOCKED < hi for wseg in windows for lo, hi in [(wseg[0].address, wseg[-1].address + 4)]), f'frame-rate controller locked gate conflicts with a rewrite site {SEAD_LOCKED:#x}'

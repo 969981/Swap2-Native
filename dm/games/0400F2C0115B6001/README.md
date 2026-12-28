@@ -84,3 +84,4 @@ That the networks are what takes the GPU time is read from the code and the fram
 ## Swap2-Native
 
 - **Open: `MATCH_STUBS` not yet checked on this game's modules.** The rewriter loads and applies [`patches.py`](patches.py) since the Banana Native rewriter sync (2026-12-28), but no rewrite of this game's modules has been compared here yet.
+- **Game speed here (2026-12-28).** The rewriter's search, with the branch rule synced from Banana Native (`nso_code.py` `_sead_branch_kills`, d35458e6), finds the controller in 1.4.3's main (build 6fc84352…): `sdiv w8, w8, w21` at `main+0x2c1e1e8`, the controller in x20; no locked path is gated. Checked by reading the main from the `.nup` on the Mac; not yet run on a phone. Banana Native's movie fix (the limiter keeps the game's interval while a decoder hands out pictures) is for presents in `display` mode; this profile presents in `game` mode, where the game's own interval 2 paces its movies already.

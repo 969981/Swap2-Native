@@ -48,6 +48,7 @@ There is no game-specific patch and no rewriter cut. Everything else it needed i
 
 ## Frame rate
 
+- **Current, Android (ported 2026-12-28 from Banana Native dfcc464b; not yet run here).** `fps_decouple step`: in v65536 the controller (`main+0x33b820`) hands its integer rate to the window setter (`main+0x33bb30`, which needs an exact divisor of 60); the framework then stores 60.0 / that rate at `main+0x33b6ac`, and gate `OBS_SEAD_STEP` there makes it 60 / the measured rate ([Floating-point simulation steps on Android](../../../docs/reference/frame-rate.md#floating-point-simulation-steps-on-android)). Banana Native measured 10.02 s of updates in 10.02 s at a 40 fps cap at start (AYN Thor, Turnip); match timing is open there.
 - In the doubles match on the M6 (window, 2026-11-12): frame time p50 16.67 / p95 17.3-17.9 ms, NVN submit and present about 3.4 ms, CPU about 92% of one core.
 - bymaxmarc's measurements on the M2 Max (scene loads of 110-225 ms, a 250 ms GPU frame at boot) are in [PR #2387](https://github.com/seedds/nxnative/pull/2387)'s note.
 - Out of focus the game pauses and its GPU queues wait on it for 6-10 s at a time (`[RED] queue 4: an event wait has held it …`); runs once set `DM_FOCUS_KEEP=1` (that switch was removed; nothing reads it now).
