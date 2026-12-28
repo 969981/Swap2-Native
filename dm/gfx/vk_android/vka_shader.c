@@ -87,8 +87,10 @@ static void shuffle_plan(void) {
     VLOG("compute subgroup shuffles: %s", g_shuffle_lds ? "through workgroup memory where the library has the module (DM_VK_SHUFFLE_LDS=0: the instruction)"
          : want ? "the instruction (the device's shared memory is under DMSH_VK_SHARED_MAX)" : "the instruction (DM_VK_SHUFFLE_LDS=1: through workgroup memory)");
 }
+static int cs_over(const dmsh_vk_entry *e);
 int vka_shader_cs_variant(vka_shader *s) {
     if (!V.mesh && s->e->stage >= DMSH_VK_STAGE_TS) return DMSH_VK_MOD_MESH_COMPUTE;
+    if (cs_over(s->e)) return DMSH_VK_MOD_BASE;   // (the other has workgroup memory and barriers, so its workgroup could not be cut: vka_cssplit.h)
     if (g_shuffle_lds < 0) shuffle_plan();
     // (that module not made: logged by vka_shader_module; the base one)
     return g_shuffle_lds && vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_SHUFFLE_LDS) && vka_shader_module(s, DMSH_VK_MOD_SHUFFLE_LDS) ? DMSH_VK_MOD_SHUFFLE_LDS : DMSH_VK_MOD_BASE;
@@ -580,11 +582,71 @@ static void cs_repair(uint64_t key, const dmsh_vk_entry *e, uint32_t **w, size_t
         free(*w); *w = o; *nb = on * 4;
     }
 }
+// ---------- Compute workgroups over the device's limit ----------
+// vka_cssplit.h: a compute program whose workgroup has more invocations than the device takes (1,024 against a Mali's 512) runs in parts where its invocations neither wait
+// for each other nor share workgroup memory; any other is made whole where the driver says a core holds it, else not made and its dispatches are skipped, as a program over
+// the shared memory limit (vka_pso.c cs_obtain). DM_VK_CS_GROUP_OVER (restart, diagnostic): 1 = a program that cannot be cut is handed to the driver as it is, 2 = every one
+// is, as before 2026-12-27.
+// DM_VK_CS_GROUP_MAX=<n> (restart, diagnostic): the limit taken as n where the device's is higher, to run the parts on a phone that does not need them
+#include "vka_cssplit.h"
+static uint32_t cs_group_max(void) {
+    static uint32_t v; uint32_t m = __atomic_load_n(&v, __ATOMIC_RELAXED);
+    if (!m) {
+        m = V.props.limits.maxComputeWorkGroupInvocations; uint32_t e = (uint32_t)VKA_ENV("DM_VK_CS_GROUP_MAX", 0);
+        if (e && e < m) { VLOG("compute workgroups: taken as at most %u invocations, the device's limit is %u (DM_VK_CS_GROUP_MAX)", e, m); m = e; }
+        if (!m) m = 128;   // (the least Vulkan allows)
+        __atomic_store_n(&v, m, __ATOMIC_RELAXED);
+    }
+    return m;
+}
+static uint32_t cs_cut(const dmsh_vk_entry *e, int *axis) {   // vkcs_parts of a compute entry on this device
+    if (VKA_ENV("DM_VK_CS_GROUP_OVER", 0) >= 2) { *axis = 0; return 1; }
+    uint32_t l[3] = {e->local[0], e->local[1], e->local[2]};
+    return vkcs_parts(l, cs_group_max(), V.props.limits.maxComputeWorkGroupSize, axis);
+}
+static int cs_over(const dmsh_vk_entry *e) { int a; return e->stage == DMSH_VK_STAGE_CS && cs_cut(e, &a) != 1; }
+// The library's words of a compute module made one of its workgroup's parts. 1: cut; 0: left (it fits, or *why). Before every other rewrite, so that
+// vka_shader_cs_parts, which asks with the same words, gets the same answer as the module made
+static int cs_split(const vka_shlib *L, const dmsh_vk_entry *e, uint32_t **w, size_t *nb, const char **why) {
+    *why = NULL; int axis; uint32_t n = e->stage == DMSH_VK_STAGE_CS ? cs_cut(e, &axis) : 1;
+    if (n == 1) return 0;
+    if (!n) { *why = "no cut of its last dimension fits the device"; return 0; }
+    const dmsh_vk_bind *b = vka_shlib_binds(L, e);
+    for (unsigned i = 0; i < e->bind_count; i++) if (b[i].kind == DMSH_VK_KIND_SHARED_SPILL) { *why = "its shared memory is in the spill buffer"; return 0; }
+    size_t on = 0; uint32_t *o = vkcs_split(*w, *nb / 4, n, axis, &on, why);
+    if (!o) return 0;
+    free(*w); *w = o; *nb = on * 4; return 1;
+}
+uint32_t vka_shader_cs_parts(vka_shader *s, uint32_t *step, const char **why) {
+    *step = 0; *why = NULL;
+    if (!cs_over(s->e)) return 1;
+    int axis; uint32_t n = cs_cut(s->e, &axis), had = __atomic_load_n(&s->cs_parts, __ATOMIC_ACQUIRE);
+    if (n) *step = s->e->local[axis] / n;
+    if (had) { *why = s->cs_why; return had - 1; }
+    char err[256] = ""; const char *no = NULL; size_t nb = 0; int over = (int)VKA_ENV("DM_VK_CS_GROUP_OVER", 0);
+    const dmsh_vk_module *m = vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE);
+    uint32_t *w = spv_override(s->key, DMSH_VK_MOD_BASE, &nb); if (!w && m) w = vka_shlib_spirv(s->lib, m, &nb, err, sizeof err);
+    uint32_t r = w && cs_split(s->lib, s->e, &w, &nb, &no) ? n : over ? 1 : 0;
+    if (!w) no = "its module was not read";
+    free(w);
+    if (r != 1) *why = s->cs_why = no;   // (a constant string, the same from every thread that gets here first)
+    uint32_t none = 0;
+    if (!__atomic_compare_exchange_n(&s->cs_parts, &none, r + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return none - 1;   // (another thread's answer, the same)
+    unsigned lx = s->e->local[0], ly = s->e->local[1], lz = s->e->local[2];
+    static _Atomic int nc, nr;
+    if (r > 1) { int k = atomic_fetch_add(&nc, 1) + 1; if (k <= 8 || !(k & (k - 1)))
+        VLOG("compute program %016llx: a workgroup of %ux%ux%u is over the device's %u invocations: dispatched in %u parts (%d programs so far)", (unsigned long long)s->key, lx, ly, lz, cs_group_max(), r, k); }
+    else if (r) { int k = atomic_fetch_add(&nr, 1) + 1; if (k <= 16 || !(k & (k - 1)))
+        VRED("compute program %016llx: a workgroup of %ux%ux%u is over the device's %u invocations and cannot be cut (%s): handed to the driver as it is (DM_VK_CS_GROUP_OVER; %d programs so far)", (unsigned long long)s->key,
+             lx, ly, lz, cs_group_max(), no, k); }
+    return r;
+}
 // A module's words as the device gets them: the library's (or an override's) after every rewrite. malloc'd, *nbytes; NULL with *why
 static uint32_t *spv_words(const vka_shlib *L, const dmsh_vk_entry *e, const dmsh_vk_module *m, uint64_t key, size_t *nbytes, const char **why, char *err, size_t errn) {
     size_t nb = 0; uint32_t *w = spv_override(key, m->variant, &nb);
     if (!w) w = vka_shlib_spirv(L, m, &nb, err, errn);
     if (!w) { *why = err; return NULL; }
+    if (m->variant == DMSH_VK_MOD_BASE) { const char *no; cs_split(L, e, &w, &nb, &no); }   // (left where it cannot be cut: vka_shader_cs_parts keeps that one from a pipeline)
     mesh_fragment(e, w, &nb);
     cs_repair(key, e, &w, &nb);
     int stage = m->variant == DMSH_VK_MOD_MESH_COMPUTE ? DMSH_VK_STAGE_CS : m->variant == DMSH_VK_MOD_MESH_VERTEX ? DMSH_VK_STAGE_VS : e->stage;
@@ -841,6 +903,7 @@ VkShaderModule vka_shader_img_module(vka_shader *s, const vka_imgrt *rt) {
     int var = vka_shader_cs_variant(s);
     const dmsh_vk_module *m = n ? vka_shlib_module(s->lib, s->e, var) : NULL;
     size_t nb = 0; uint32_t *w = m ? vka_shlib_spirv(s->lib, m, &nb, err, sizeof err) : NULL;
+    if (w && var == DMSH_VK_MOD_BASE) { const char *no; cs_split(s->lib, s->e, &w, &nb, &no); }
     if (w) { mesh_fragment(s->e, w, &nb); cs_repair(s->key, s->e, &w, &nb); }
     if (w && (s->e->flags & DMSH_VK_F_SUBGROUP)) single_lane(s->key, s->e->stage >= DMSH_VK_STAGE_TS && !V.mesh ? DMSH_VK_STAGE_CS : s->e->stage, &w, &nb);
     size_t on = 0; uint32_t *o = w ? vka_spv_img_retype(w, nb / 4, sel, n, &on, err, sizeof err) : NULL;
@@ -1052,7 +1115,7 @@ int vka_shlib_check_all(const vka_shlib *L) {
         vka_shader *sh[VKA_NSTAGE] = {0}; int st = vka_nvn_stage(e->stage); if (st < 0) { nolayout++; continue; } sh[st] = s;
         vka_layout lay;
         if (!vka_layout_of(sh, st == 5, &lay)) { nolayout++; continue; }
-        if (st == 5 || (!V.mesh && e->stage>=DMSH_VK_STAGE_TS)) { uint64_t t = now_ns(); cs++; if (!vka_cs_pipeline(s, &lay)) csfail++;
+        if (st == 5 || (!V.mesh && e->stage>=DMSH_VK_STAGE_TS)) { uint64_t t = now_ns(); cs++; const VkPipeline *mo; uint32_t nm; if (!vka_cs_pipeline(s, &lay, &mo, &nm)) csfail++;
                        if (cs <= 3 || cs % 25 == 0) VLOG("shader library check: compute pipeline %u (%016llx) %.0f ms; %u / %u shaders", cs, (unsigned long long)e->key, (now_ns() - t) / 1e6, i + 1, n); }
         if ((i + 1) % 2000 == 0) VLOG("shader library check: %u / %u shaders, %.1f s", i + 1, n, (now_ns() - t0) / 1e9);
     }
