@@ -830,6 +830,7 @@
     <string name="s2_gfx_mesh_note">オン: ゲームがすべてを描画します。オフ: 草木の多く、舞い落ちる葉、一部のオブジェクトを描画せず、重い場面のフレームレートを上げます。</string>
     <string name="s2_warm_title">%1$s のグラフィックスを準備中</string>
     <string name="s2_warm_explain">ゲームを閉じた状態で、このスマートフォンの GPU ドライバー用にゲームのグラフィックスパイプラインをコンパイルしています。これで、プレイ開始直後に止まらなくなります。ドライバーやシェーダーの更新ごとに一度だけ行います。充電しながらにしてください。</string>
+    <string name="s2_warm_limit">この画面は最長 %1$d 分で自動的に閉じます。残りはプレイ中または次回にコンパイルします。</string>
     <string name="s2_warm_starting">開始中…</string>
     <string name="s2_warm_progress">%1$d / %2$d 個のパイプライン</string>
     <string name="s2_warm_stopping">停止中: 実行中のコンパイルを完了しています(%1$d / %2$d)</string>

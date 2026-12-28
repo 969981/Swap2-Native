@@ -835,6 +835,7 @@
     <string name="s2_gfx_mesh_note">An: Das Spiel zeichnet alles. Aus: Ein Großteil des Laubs, die fallenden Blätter und einige Objekte werden nicht gezeichnet, für mehr Bilder pro Sekunde in schweren Szenen.</string>
     <string name="s2_warm_title">Grafik von %1$s wird vorbereitet</string>
     <string name="s2_warm_explain">Die Grafik-Pipelines des Spiels werden bei geschlossenem Spiel für den GPU-Treiber dieses Handys kompiliert, damit die ersten Spielminuten nicht dafür anhalten. Einmal pro Treiber- und Shader-Update; lass das Handy am Ladegerät.</string>
+    <string name="s2_warm_limit">Dieser Bildschirm schließt sich nach höchstens %1$d Min. von selbst; der Rest wird beim Spielen oder beim nächsten Mal kompiliert.</string>
     <string name="s2_warm_starting">Wird gestartet…</string>
     <string name="s2_warm_progress">%1$d von %2$d Pipelines</string>
     <string name="s2_warm_stopping">Wird angehalten: laufende Kompilierungen werden abgeschlossen (%1$d von %2$d)</string>
