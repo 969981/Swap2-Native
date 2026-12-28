@@ -52,6 +52,7 @@ The NSP script's build directory is `<NSP folder>/010069C01AB82000_build`; analy
 
 ## Found on this game
 
+- [A read of a just-freed block on the host allocator](../../../docs/reference/memory.md#a-read-of-a-just-freed-block-on-the-host-allocator) (ported from upstream 2026-12-28).
 - **Provisional Unreal profiles leave room for the initial heap** (`profile_guess.py`): [Provisional Unreal layout leaves no heap](../../../docs/reference/memory.md#provisional-unreal-layout-leaves-no-heap).
 - **Returning `IGN` image atomics** (the offline translator, `t_atomic_return.m`): [Bounds of image atomics](../../../docs/reference/shaders.md#bounds-of-image-atomics).
 - **A game's own frame-limit variable written instead of `t.MaxFPS`** (profile key `ue_fps_cvar`, `hle_fpslock.c`): [Unreal's frame limit and present interval, found by name](../../../docs/reference/frame-rate.md#unreals-frame-limit-and-present-interval-found-by-name).

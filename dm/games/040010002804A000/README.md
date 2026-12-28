@@ -40,6 +40,7 @@ The game runs natively at a locked `30 fps` (`t.MaxFPS=30`) and lifts cleanly to
 
 ## Found on this game
 
+- [Unreal host allocator CPU time in size lookups and shared counters](../../../docs/reference/memory.md#unreal-host-allocator-cpu-time-in-size-lookups-and-shared-counters) (ported 2026-12-28).
 - [Fullscreen stage-in and indexed first-draw attachment load elision (`pos_expr`)](https://github.com/seedds/nxnative/blob/6a924c4c41082bb9b58a3669147e84d8ecd41097/docs/reference/rendering.md#fullscreen-stage-in-and-indexed-first-draw-attachment-load-elision-pos_expr): in the 3D tactical battle (`38` render passes, `949.1 MB` store, `3840 × 2160` 60 fps on Apple M6), elided color loads on all 22 fullscreen post-processing passes (`687.4 → 423.0 MB/frame`, `−38.5%` / `15.9 GB/s` saved; render encoder sum median `23.97 → 23.33 ms`, GPU frame span mean `10.90 → 10.45 ms`, p90 `13.43 → 10.73 ms`).
 - [Unreal host allocator CPU overhead from global zone lookups, cross-core atomics, and quarantine churn](https://github.com/seedds/nxnative/blob/6a924c4c41082bb9b58a3669147e84d8ecd41097/docs/reference/memory.md#unreal-host-allocator-cpu-overhead-from-global-zone-lookups-cross-core-atomics-and-quarantine-churn): in the same 3D tactical battle at 60 fps, cut allocator top-of-stack CPU samples `78 → 29` (`−62.8%`; `malloc_size` + `xzm_malloc_zone_size` `47 → 0`), CPU power `1.19 → 0.85 W` (`−28.6%`), CPU energy `19.9 → 14.3 mJ/f` (`−28.1%`), and total guest CPU time `286 → 259 ms/s` (`−9.4%`).
 
