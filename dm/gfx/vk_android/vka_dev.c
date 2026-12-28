@@ -243,6 +243,24 @@ static void desc_lock_install(const char *driver_name) {
              set ? (vka_desc_lock_on ? "DM_VK_DESC_LOCK=1" : "DM_VK_DESC_LOCK=0") : "Qualcomm's driver before 512.800", driver_name && *driver_name ? driver_name : "?", V.driver_id,
              V.driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY ? ver : "n/a", old ? ", before 512.800" : "");
 }
+// DM_VK_FILL_UPDATE: buffer fills below 64 KiB as inline updates on Qualcomm's own driver before 512.891 (vka_auto.h vka_qcom_fill_lost; docs/reference/rendering.md
+// "Small buffer fills lost on Qualcomm's driver before 512.891"). That driver writes nothing for such a fill whose offset in its buffer is a multiple of 64 KiB other
+// than 0, a defect no barrier changes (a program of a few Vulkan calls shows it), so this is a workaround. vkCmdUpdateBuffer has the same rules (outside a render pass,
+// a transfer write, offsets and sizes in multiples of 4) and is written whole. Every fill of the host goes through the vk table's entry: the game's ClearBuffer
+// (vka_exec.c buf_fill), the breadcrumbs, the emulated mesh draws' count, the guest windows' test, the texture pool feedback's clear (128 KiB, so still the driver's
+// fill). Unset: on with those drivers, off elsewhere; DM_VK_FILL_UPDATE=0 / 1 (restart) turns it off or on with any driver
+static PFN_vkCmdFillBuffer g_fill; static PFN_vkCmdUpdateBuffer g_fill_upd;
+static void VKAPI_CALL fill_by_update(VkCommandBuffer cb, VkBuffer b, VkDeviceSize o, VkDeviceSize n, uint32_t v) {
+    if (n >= 65536) { g_fill(cb, b, o, n, v); return; }   // (VK_WHOLE_SIZE too, which the host never passes)
+    uint32_t w[1024]; VkDeviceSize m = n < sizeof w ? n : sizeof w;
+    for (size_t i = 0; i < m / 4; i++) w[i] = v;
+    for (VkDeviceSize d = 0; d < n; d += m) g_fill_upd(cb, b, o + d, n - d < m ? n - d : m, w);
+}
+static void fill_install(void) {   // before vka_enc_install, as desc_lock_install: the encoder's thread makes the updates
+    int lost = vka_qcom_fill_lost(V.driver_id, V.props.driverVersion), on = VKA_ENV("DM_VK_FILL_UPDATE", lost) != 0;
+    if (on && !g_fill) { g_fill = vk.vkCmdFillBuffer; g_fill_upd = vk.vkCmdUpdateBuffer; vk.vkCmdFillBuffer = fill_by_update; }
+    if (on || lost) VLOG("buffer fills below 64 KiB: %s (%s; DM_VK_FILL_UPDATE)", on ? "written as inline updates" : "the driver's own", lost ? "Qualcomm's driver before 512.891 loses some of them" : "this driver writes them all");
+}
 static int init_once(void) {
     void *lib = vka_driver_open();   // DM_VK_DRIVER: a custom driver through libadrenotools (vka_driver.c); NULL = the system's
     if (!lib) lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
@@ -655,6 +673,7 @@ static int init_once(void) {
          : x_eds3 ? "in the pipeline (EDS3 without the three features or their entry points)" : eds3_env && !strcmp(eds3_env, "0") ? "in the pipeline (DM_VK_EDS3=0)"
          : "in the pipeline (EDS3 not on this device, or off on this driver: DM_VK_EDS3=1 tries it)");
     desc_lock_install(pdr.driverName);   // DM_VK_DESC_LOCK, before the encoder takes the push entry
+    fill_install();   // DM_VK_FILL_UPDATE, before the encoder takes the fill entry
     vka_enc_install();
     vka_gbar_install();   // on top of the encoder: sees every work command the replay records (vka_gbar.c)
     const VkPhysicalDeviceLimits *lim = &V.props.limits;

@@ -1,6 +1,6 @@
 // Which drivers are "Qualcomm before 512.800" (dm/gfx/vk_android/vka_auto.h vka_qcom_old: the prewarm's default, the dynamic state filter's, DM_VK_DESC_LOCK in
 // vka_dev.c): driverID 8 and 512.x below 512.800 only, never 891.x, Turnip or another driver with the same version number (Peanuts Native 6ea3acb0, MIT); and which are
-// "PanVK on a Valhall v9 Mali" (vka_panvk_v9: no graphics pipeline libraries by default)
+// "PanVK on a Valhall v9 Mali" (vka_panvk_v9: no graphics pipeline libraries by default), and which lose small buffer fills (vka_qcom_fill_lost)
 #include <stdio.h>
 #include <string.h>
 #include "../../gfx/vk_android/vka_auto.h"
@@ -21,11 +21,17 @@ int main(void) {
     CHECK(!vka_qcom_old(VKA_DRV_QCOM, 511u << 22 | 676u << 12) && !vka_qcom_old(VKA_DRV_QCOM, 513u << 22 | 676u << 12) && !vka_qcom_old(VKA_DRV_QCOM, 842u << 22 | 8u << 12), "another major is not");
     CHECK(!vka_qcom_old(VKA_DRV_TURNIP, 0x802a4000u) && !vka_qcom_old(9, 0x802a4000u) && !vka_qcom_old(0, 0x802a4000u), "another driver with the same version number is not");
     CHECK(!vka_qcom_old(VKA_DRV_TURNIP, 0x06802063u), "a Turnip version is not");
+    CHECK(!vka_qcom_old(VKA_DRV_QCOM, 0x8037b00eu) && !vka_qcom_old(VKA_DRV_QCOM, 0x8037b011u), "891.14 / 891.17 as they report themselves (512.891.x) are not");
+    CHECK(vka_qcom_fill_lost(VKA_DRV_QCOM, 0x8032004bu) && vka_qcom_fill_lost(VKA_DRV_QCOM, 0x802a4000u) && vka_qcom_fill_lost(VKA_DRV_QCOM, 512u << 22 | 890u << 12), "fills as updates: 512.800.75 (the POCO's) and what comes before 512.891");
+    CHECK(!vka_qcom_fill_lost(VKA_DRV_QCOM, 0x8037b00eu) && !vka_qcom_fill_lost(VKA_DRV_QCOM, 0x8037b011u) && !vka_qcom_fill_lost(VKA_DRV_QCOM, 842u << 22 | 8u << 12), "512.891.14 and 512.891.17 write every fill, and a later major is taken to");
+    CHECK(!vka_qcom_fill_lost(VKA_DRV_TURNIP, 0x06863063u) && !vka_qcom_fill_lost(VKA_DRV_PANVK, 0x8032004bu), "another driver writes every fill");
     char b[32];
     vka_qcom_version(0x802fa029u, b, sizeof b);
     CHECK(!strcmp(b, "512.762.41"), "version as written: %s", b);
     vka_qcom_version(512u << 22 | 676u << 12 | 53u, b, sizeof b);
     CHECK(!strcmp(b, "512.676.53"), "version as written: %s", b);
+    vka_qcom_version(0x8037b011u, b, sizeof b);
+    CHECK(!strcmp(b, "512.891.17"), "version as written: %s", b);
     CHECK(vka_panvk_v9(VKA_DRV_PANVK, 0x92041010u), "a Mali-G68 with PanVK");
     CHECK(vka_panvk_v9(VKA_DRV_PANVK, 0x90910010u) && vka_panvk_v9(VKA_DRV_PANVK, 0x90000000u), "other v9 GPU IDs with PanVK");
     CHECK(!vka_panvk_v9(9, 0x92041010u), "the same Mali with Arm's own driver is not");
