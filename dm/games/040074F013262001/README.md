@@ -146,3 +146,4 @@ So `game.tsv` recommends Turnip on a phone whose own driver is Qualcomm's (`reco
 ## Swap2-Native
 
 - **Open: `MATCH_STUBS` not yet checked on this game's modules.** The rewriter loads and applies [`patches.py`](patches.py) since the Banana Native rewriter sync (2026-12-28), but no rewrite of this game's modules has been compared here yet.
+- **Open: observation gates 48 left out.** [`patches.py`](patches.py) places the wide-screen gate (OBS_XC3_WIDE) with Banana Native's numbers; this host knows gates up to 28 and has none of their callbacks, so the rewriter leaves those rows out with a `[RED]` line (`patch_nso.py` HOST_OBS_MAX, 2026-12-28). The game runs as without them; porting the callbacks is open.

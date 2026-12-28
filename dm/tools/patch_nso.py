@@ -1416,7 +1416,14 @@ for a in sorted(kinds):
         struct.pack_into('<I', IMG, a, 0xD2A00080 | arg); stat(k); continue
     put_branch(a, st)
 
+# Gate numbers the host knows (dm/host/dm.h OBS_MAX; test_patches checks the two agree). hle.c gate_register stops the game at a number past them, so a row of a profile brought
+# from another tree (Banana Native numbers its gates up to 49: Xenoblade's wide screen, Mewgenics' clock) is left out here, logged: its callback is not in this host, and a gate with
+# no callback only passes through, so the game runs as without the row
+HOST_OBS_MAX = 29
 obs = list(PATCHES['OBS'].get(BUILD_ID, []))
+for off, oid, ow, why in [r for r in obs if r[1] & 0xff >= HOST_OBS_MAX]:
+    print(f'[RED] {NAME}: observation gate {off:#x} number {oid & 0xff} is past this host\'s gates (OBS_MAX {HOST_OBS_MAX}); left out ({why})')
+obs = [r for r in obs if r[1] & 0xff < HOST_OBS_MAX]
 for off, oid, ow, why in obs:
     w = struct.unpack_from('<I', IMG, off)[0]
     assert f'{w:08x}' == ow, f'observation gate original instruction mismatch {off:#x}: {w:08x}'

@@ -90,3 +90,7 @@ after the start loads it.
 - [A frame limit ran a game that counts frames at half speed (Android)](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/01177aef25de94c0a6c76e6c1905391097a11fa1/docs/reference/frame-rate.md#a-frame-limit-ran-a-game-that-counts-frames-at-half-speed-android).
 - [The console's acquire fence costs a frame in flight in games that wait only on their acquire syncs](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/01177aef25de94c0a6c76e6c1905391097a11fa1/docs/reference/frame-rate.md#the-consoles-acquire-fence-costs-a-frame-in-flight-in-games-that-wait-only-on-their-acquire-syncs): fixed for this game by `acquire_wait acquire`.
 - [A 4K VP9 movie freezes on one picture while its sound plays on (Android)](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/01177aef25de94c0a6c76e6c1905391097a11fa1/docs/reference/movies.md#a-4k-vp9-movie-freezes-on-one-picture-while-its-sound-plays-on-android): the movie after New Game; its movies now decode on the phone's hardware VP9 decoder.
+
+## Swap2-Native
+
+- **Open: observation gates 42 and 43 left out.** [`patches.py`](patches.py) places the frame-rate video-mode setters (OBS_FPS_VMODE_IV, OBS_FPS_VMODE_MODE) with Banana Native's numbers; this host knows gates up to 28 and has none of their callbacks, so the rewriter leaves those rows out with a `[RED]` line (`patch_nso.py` HOST_OBS_MAX, 2026-12-28). The game runs as without them; porting the callbacks is open.

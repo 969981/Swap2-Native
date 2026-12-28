@@ -49,6 +49,11 @@ class Registry(unittest.TestCase):
                 for bid in getattr(m, kind, {}):
                     self.assertNotIn(bid, seen, f'{kind} of {bid} in {seen.get(bid)} and {p}'); seen[bid] = p
 
+    def test_host_gate_count_agrees(self):   # patch_nso.py leaves out OBS rows past HOST_OBS_MAX; hle.c gate_register stops the game past OBS_MAX
+        host = int(re.search(r'OBS_MAX = (\d+)', (REPO / 'dm/host/dm.h').read_text()).group(1))
+        tool = int(re.search(r'^HOST_OBS_MAX = (\d+)', source.read_text(), re.M).group(1))
+        self.assertEqual(tool, host, 'patch_nso.py HOST_OBS_MAX and dm/host/dm.h OBS_MAX differ')
+
     def test_entry_forms(self):
         for p, m in MODS.items():
             for bid, cuts in getattr(m, 'CUTS', {}).items():

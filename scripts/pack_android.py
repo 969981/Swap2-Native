@@ -41,7 +41,7 @@ sys.path.insert(0, str(REPO / 'dm/tools'))
 import exefs_patches
 import rewrite_reuse
 
-REWRITER = ('patch_nso.py', 'nso.py', 'nso_code.py', 'nso_asm.py', 'nso_match.py', 'sdk_patches.py', 'ue_cvar.py', 'ue_malloc.py', 'ue_region.py', 'loader_census.py')
+REWRITER = ('patch_nso.py', 'nso.py', 'nso_code.py', 'nso_asm.py', 'nso_match.py', 'sdk_patches.py', 'engine_patches.py', 'totk_screen_pick.py', 'ue_cvar.py', 'ue_malloc.py', 'ue_region.py', 'loader_census.py')
 FORMAT = 2   # pack.tsv format; the launcher refuses another. 2: the pack carries game_profile.tsv (game.py runtime), which Swap2-Native's one host reads at start
 
 

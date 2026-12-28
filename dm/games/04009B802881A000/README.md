@@ -128,3 +128,7 @@ Longer play and an 8 GB device, December 2026 [V, run]:
 - **A whole core at the battle prompt:** [Pipelines made again every frame without a pipeline cache](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/01177aef25de94c0a6c76e6c1905391097a11fa1/docs/reference/rendering.md#pipelines-made-again-every-frame-without-a-pipeline-cache) (`guest_vk pcache pdedup`).
 - **No pointer when docked:** [A Switch 2 mouse driven by the touch screen](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/01177aef25de94c0a6c76e6c1905391097a11fa1/docs/reference/services.md#a-switch-2-mouse-driven-by-the-touch-screen-android) (`touch_mouse nmouse`).
 - **Handheld taps short of the finger:** [A touch screen of another size than 1280x720](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/src/commit/01177aef25de94c0a6c76e6c1905391097a11fa1/docs/reference/services.md#a-touch-screen-of-another-size-than-1280x720) (`touch_panel 1920x1080`).
+
+## Swap2-Native
+
+- **Open: observation gates 44 and 45 left out.** [`patches.py`](patches.py) places the clock and RAM-saver gates (OBS_MEWG_CLOCK, OBS_MEWG_RAM) with Banana Native's numbers; this host knows gates up to 28 and has none of their callbacks, so the rewriter leaves those rows out with a `[RED]` line (`patch_nso.py` HOST_OBS_MAX, 2026-12-28). The game runs as without them; porting the callbacks is open.

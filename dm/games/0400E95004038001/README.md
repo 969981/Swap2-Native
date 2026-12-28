@@ -37,3 +37,7 @@ Game settings › **Aspect ratio** (`game.tsv` `aspect` rows: `21:9`, `4:3`, `10
 - Daytime Argentum Bazaar shows a sharp bright rectangle that fades at dusk (`17:43`–`18:18`) and disappears at night (`19:44`). Verified independent of `xc2_wide.c` (`16:9` vs `22:9`), `DM_VK_DLSS` (FSR 3.1 vs bilinear), Turnip vs Qualcomm, `DM_VK_NDSR=4` vs `1`, compute (`stage 5`), and geometry (`stage 2`); exact fragment shader key bisect remains.
 - Verify `languages` fallback, `xfb_gs` / `tiled_wb_target`, `readiness.tsv` caps (`library_caps.py`), `window_table` (`main+0xc346b4`), cutscenes, and Torna (`aoc1.ard`).
 - Note: `DM_ROMFS_PROGRAM_0 is unset` appears once at boot (harmless `fs::MountRom(chk, program index 0)` check).
+
+## Swap2-Native
+
+- **Open: observation gates 49 left out.** [`patches.py`](patches.py) places the wide-screen gate (OBS_XC2_WIDE) with Banana Native's numbers; this host knows gates up to 28 and has none of their callbacks, so the rewriter leaves those rows out with a `[RED]` line (`patch_nso.py` HOST_OBS_MAX, 2026-12-28). The game runs as without them; porting the callbacks is open.
