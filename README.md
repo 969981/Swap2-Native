@@ -12,7 +12,7 @@ Forked from Banana Native v0.1.1 by moceure, itself built on nxnative by seedds 
 > Only download the app from this repository's [Releases](https://github.com/mamcjr/Swap2-Native/releases). Copies elsewhere are not made here.
 
 > [!IMPORTANT]
-> Experimental. Most of this code was written with AI coding assistants and tested by hand on two phones. Expect bugs, heat and slowdowns.
+> Experimental. Most of this code was written with AI coding assistants and tested by hand on a few phones, mostly one POCO F7 Ultra. Expect bugs, heat and slowdowns.
 
 ## Games
 
@@ -24,15 +24,15 @@ Status on the phone and the frame rates measured there, from each game's note (P
 
 | Game | Title ID | Version | Frame rate on the POCO F7 Ultra | Status on Android |
 |---|---|---|---|---|
-| [The Legend of Zelda: Ocarina of Time](dm/games/0400486024DEC000/README.md) | `0400486024DEC000` | update v131072 | about 30 fps in Kokiri Forest (the 30 fps cap); 17-18 fps in its heaviest views (Qualcomm 891.14) | **In bring-up, gets into gameplay**: Link's house, Kokiri Forest, Hyrule Field. Open: heavy scenes limited by the GPU, memory pressure |
+| [The Legend of Zelda: Ocarina of Time](dm/games/0400486024DEC000/README.md) | `0400486024DEC000` | update v131072 | about 30 fps in Kokiri Forest (the 30 fps cap); 24-28 fps walking in Hyrule Field, 19-23 in Castle Town (Swap2-Turnip) | **In bring-up, gets into gameplay**: Link's house, Kokiri Forest, Hyrule Field, Castle Town. Open: heavy scenes limited by the GPU, memory pressure |
 | [Donkey Kong Bananza](dm/games/040074A01BF12000/README.md) | `040074A01BF12000` | update v458752 | 18-20 fps in the first level (Swap2-Turnip) | **Plays** the first level |
 | [Mario Kart World](dm/games/0400C3F00006E000/README.md) | `0400C3F00006E000` | 1.8.0 | 26-51 fps in Time Trials (Turnip Gen8 V39) | **Plays** races with Turnip; Qualcomm 891.14 runs it too |
 | [Pokémon Pokopia](dm/games/0400A3A01EE4C000/README.md) | `0400A3A01EE4C000` | updates v655360 (Ver. 2.0.1), v720896 (3.0.0) | 60 fps in the first area (891.14) | **Experimental**: the opening and the first area; a long pause while one shader compiles |
 | [Hyrule Warriors: Age of Imprisonment](dm/games/04003F40232DE000/README.md) | `04003F40232DE000` | update v196608 | 60 fps in the opening, 30 fps in the first field (891.14) | **In bring-up**: the opening and the first field; battles not reached |
 | [Splatoon Raiders](dm/games/0400380020056000/README.md) | `0400380020056000` | update v65536 | 60 fps in menus; 27-56 fps in the hub (Turnip Gen8 V39) | **In bring-up**: menus and the hub; use Turnip (the 3D scenes come out white on 891.14) |
 | [Fire Emblem Fortune's Weave](dm/games/04007EF01F8AE000/README.md) | `04007EF01F8AE000` | v131072 | 30 fps, the game's own rate (891.14) | **In bring-up**: the opening's dialogue scenes; the opening movie is black |
-| [Mario Tennis Fever](dm/games/0400D4201C6EA000/README.md) | `0400D4201C6EA000` | update v327680 (1.1.1) | 60 fps on the practice court (891.14) | **In bring-up**: the title and the practice court; matches not checked yet |
-| [Star Fox](dm/games/0400E88025B1A000/README.md) | `0400E88025B1A000` | update v131072 | 60 fps at the title and menus, 30 fps in cutscenes (891.14) | **In bring-up**: up to the first mission; the picture is too bright |
+| [Mario Tennis Fever](dm/games/0400D4201C6EA000/README.md) | `0400D4201C6EA000` | update v327680 (1.1.1) | 60 fps on the practice court (891.14 and Swap2-Turnip) | **In bring-up**: the title and the practice court; matches not checked yet. 0.2.6-beta to 0.2.8-beta cannot prepare it on the phone (it stops at 96 %); fixed for the next version |
+| [Star Fox](dm/games/0400E88025B1A000/README.md) | `0400E88025B1A000` | update v131072 | 60 fps at the title and menus, 30 fps in cutscenes (891.14) | **In bring-up**: up to the first mission; its cutscenes were too bright in November, corrected since but not checked again |
 | [Yoshi and the Mysterious Book](dm/games/0400245021D2C000/README.md) | `0400245021D2C000` | update v131072 (Ver. 1.0.2) | 52-60 fps at the title and the first chapter's opening (891.14 and Turnip) | **In bring-up**: the first chapter's opening, drawn right since 0.2.8 |
 | [Resident Evil Requiem](dm/games/0400A58024718000/README.md) | `0400A58024718000` | v0 | 4-13 fps in its first 3D scenes (Swap2-Turnip) | **Not playable yet**: the menus, the opening and the first street |
 | [FINAL FANTASY VII REBIRTH](dm/games/04008BE0262BC000/README.md) | `04008BE0262BC000` | v262144 | 30 fps in the menus, 1-4 fps in the first 3D place (Swap2-Turnip) | **Not playable yet**: the menus, the opening movie and the first 3D scenes, with parts of the world missing |
@@ -138,12 +138,14 @@ A dump of another game build is refused by the build check, with a message that 
 |---|---|---|
 | POCO F7 Ultra | Snapdragon 8 Elite (Adreno 830) | Qualcomm system driver, [Swap2-Turnip](https://github.com/mamcjr/Swap2-Turnip/releases/latest), or Turnip Gen8 from the app's driver download |
 | RedMagic 11 Air | Snapdragon 8 Elite (Adreno 830) | used to prepare Zelda: Ocarina of Time (2026-11-07); driver not recorded |
+| Redmi Note 13 Pro | Snapdragon 7s Gen 2 (Adreno 710) | Pokémon Pokopia at about 14 fps in 540p, with Turnip drivers |
+| Redmi Note 12 Pro+ | Dimensity 1080 (Mali-G68) | PanVK drivers: Pokémon Pokopia's world at 12-13 fps; Zelda only to its list of saves, as Hyrule Field runs out of memory |
 
-Other phones are untested. Settings › **Readiness check** says what a phone lacks before a game starts (for example a driver without placed memory maps, which some Qualcomm drivers lack: Settings › GPU driver installs a Turnip).
+Mali phones are experimental: they need a PanVK driver, and Arm's own driver has shown black-and-white pictures and GPU faults in Zelda. Other phones are untested by us. Settings › **Readiness check** says what a phone lacks before a game starts (for example a driver without placed memory maps, which some Qualcomm drivers lack: Settings › GPU driver installs a Turnip).
 
 ## What you need
 
-- Android 13 or newer on a 64-bit phone with a Snapdragon (Adreno) GPU and 12-16 GB of RAM.
+- Android 13 or newer on a 64-bit phone, best with a Snapdragon (Adreno) GPU and 12-16 GB of RAM. Mali GPUs are experimental ([Tested phones](#tested-phones)).
 - Your own game, dumped from your own console: a dump folder (`base/`, `updates/<version>/`, `dlc/<title ID>/<n>/`) or a `.nup` file ([android/NUP.md](android/NUP.md)). No keys or firmware are needed or used.
 - Free space for the preparation: the dump is read in place; a game's pack and shader library take hundreds of MB to a few GB, and Prepare needs a few GB more while it runs.
 
@@ -161,8 +163,9 @@ Each game is prepared once: its code is rewritten for Android and its shaders ar
 
 1. Copy your dump (folder or `.nup`) into `/sdcard/Switch2/Games` on the phone, directly or in a folder of its own there. The app makes `Switch2/Games` once All files access is on. Base and update must be in one dump: a `.nup` of the base alone is not combined with a separate update `.nup`. An update `.nup` that holds the whole game works on its own. A `.nup` over 4 GB needs an exFAT memory card; FAT32 cuts it.
 2. Open the app (or return to it): games in `Switch2/Games` appear on their own, and **Refresh** looks again. A dump kept elsewhere is added with **Add game**. The app recognizes the games by title ID, uses the built-in profile for each and fetches its cover. A dump of a version the app does not support is refused when it is added, with the reason (Refresh shows it again).
-3. Tap **Play** on a game. The first time, it prepares the game first: code rewrite, shader split and translation. It runs in the background with a notification and can be paused; keep the phone charging and the app exempt from battery optimization. Nothing is uploaded. Zelda's 42,000 shaders take the longest.
-4. When it is done, **Play** starts the game.
+3. Tap **Play** on a game. The first time, it prepares the game first: code rewrite, shader split and translation. It runs in the background with a notification and can be paused; keep the phone charging and the app exempt from battery optimization. Nothing is uploaded. The time depends on the game's shaders: from minutes to many hours for the largest (Pokémon Pokopia has 131,000, Hyrule Warriors 102,000, Zelda 43,000).
+   Some games (Zelda, Donkey Kong Bananza, Mario Kart World, Pokémon Pokopia and others) have a **quick preparation**: only the first scenes' shaders are made before playing, and the rest while you play, so an object may appear a moment late the first time. **Prepare every shader now** makes them all first.
+4. When it is done, **Play** starts the game. The first start with a GPU driver first shows a screen that prepares the game's graphics for it, for at most 5 minutes; **Play now** skips it.
 
 A phone that should not translate shaders can import them instead: the game's ⋯ › **Import shaders…** takes a zip made by **Export shaders…** on another phone, and Prepare then only rewrites the code ([android/SHADERS.md](android/SHADERS.md#shader-zips)).
 
@@ -183,8 +186,8 @@ A pack can also be made on a computer with `scripts/pack_android.py` and copied 
 ## Features
 
 - Game settings per game: resolution (phone 1080p, 720p or the game's own), frame rate cap, GPU driver, extra environment lines.
-- **Upscaling:** one Upscaler choice for every game: Original (the game's own), AMD FidelityFX FSR 1, Snapdragon GSR 2 (SGSR 2) or AMD FidelityFX FSR 3.1, in place of the games' DLSS and of agl's upscaler network (Zelda, Mario Kart World, Donkey Kong Bananza), with an Upscaler level (Quality 1080p, Balanced 720p, Performance 540p) and a sharpness. Zelda can also draw its 3D scene at 720p to 360p.
-- **Scene options:** Grass and plants (high to none) and Fog on or off in Zelda: Ocarina of Time, both changed while playing.
+- **Upscaling:** one Upscaler choice for every game: Original (the game's own), AMD FidelityFX FSR 1, Snapdragon GSR 2 (SGSR 2) or AMD FidelityFX FSR 3.1, in place of the games' DLSS and of agl's upscaler network (Zelda, Mario Kart World, Donkey Kong Bananza), with an Upscaler level (Quality 1080p, Balanced 720p, Performance 540p) and a sharpness. **S2NSR**, a small network of our own on the Snapdragon NPU, is offered in Zelda, Donkey Kong Bananza and Star Fox on phones whose NPU is supported. Zelda can also draw its 3D scene at 720p to 360p.
+- **Scene options:** in Zelda: Ocarina of Time, Grass and plants (high to none) and Fog, changed while playing, and Occlusion culling; in Donkey Kong Bananza, Shadows and distant detail; in Mario Tennis Fever, the resolution of nearby shadows. All but the first two apply from the next start.
 - **Frame generation (LSFG):** Lossless Scaling's frame generation, with your own `Lossless.dll` (not included).
 - On-screen controls with a layout editor, gamepads, exefs mods, save backups, pause on return, and a performance overlay.
 
@@ -193,6 +196,7 @@ A pack can also be made on a computer with `scripts/pack_android.py` and copied 
 - The phone gets hot, and the frame rate drops when it throttles.
 - Some Android skins freeze the app in the background, which stops a preparation: exempt it from battery optimization or keep it in front.
 - A new app version can need a game's shaders made again; the app says so and offers Prepare.
+- Mario Tennis Fever cannot be prepared on the phone in 0.2.6-beta to 0.2.8-beta: the fix comes with the next version.
 - Per-game issues are in each game's note (linked in [Games](#games)).
 
 ## Building
