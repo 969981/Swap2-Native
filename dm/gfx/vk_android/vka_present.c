@@ -536,7 +536,7 @@ static void window_take(void) {   // g_pmu held
 }
 
 // ---------- The present queue ----------
-typedef struct { tex_t t; double period; int crop[4], has_crop; uint64_t ticket, fence; vka_img *src; double hold; int fit_w, fit_h; uint64_t nfg; } pq_item;   // nfg: the frame's S2NFG depth record (vka_s2nfg_stamp)   // src, hold: a generated frame (vka_framegen.c); fit_w, fit_h: the size it is placed by (its game frame's crop), 0 = its own
+typedef struct { tex_t t; double period; int crop[4], has_crop; uint64_t ticket, fence; vka_img *src; double hold; int fit_w, fit_h; uint64_t nfg; int pair; } pq_item;   // pair: this image's place in a frame pair of frame generation, 1 for the first shown, 0 outside one   // nfg: the frame's S2NFG depth record (vka_s2nfg_stamp)   // src, hold: a generated frame (vka_framegen.c); fit_w, fit_h: the size it is placed by (its game frame's crop), 0 = its own
 static pq_item g_pq[PQ];
 static uint64_t g_pq_in, g_pq_read, g_pq_done, g_pq_fill;   // tickets: reserved, taken by the present thread, shown; filled (a ticket is reserved by the game's present, filled when the replay reaches it: vka_worker.c)
 
@@ -769,11 +769,25 @@ static int present_one(const pq_item *it) {
     if (!fence) ti.waitSemaphoreValueCount = 1;
     frame_rate(it->period); refresh_poll();
     uint64_t want = 0, period = genlock((uint64_t)((it->hold > 0 ? it->hold : it->period) * 1e9), g_refresh_ns, NULL);   // (the game's period is fitted already; a held frame's too)
-    if (g_refresh_ns && period > g_refresh_ns * 3 / 2) {   // hold each image for its present period: the panel refreshes faster than the game presents
-        uint64_t now = now_ns(); want = g_last_desired ? g_last_desired + period : now;
+    // The images of a frame pair (frame generation, it->pair) are handed over their hold apart, whatever the panel's rate. The two are ready 1-4 ms apart, and a present time
+    // alone does not space them: SurfaceFlinger shows only the newest of the images that are due when it composes, one or two refreshes later, so the first of the pair was
+    // never seen (58 presents a second, 30 pictures). Only the images after the first wait: a wait before the first holds the game back, its measured interval grows, the
+    // hold (half of it) with it, and the game settles at half its rate. DM_VK_PAIR_PACE=0 (live): not spaced, for A/B runs
+    static int timed_once;   // a time was given to a window before
+    uint64_t now = now_ns();
+    if (it->pair > 0 && VKA_ENV("DM_VK_PAIR_PACE", 1)) {
+        uint64_t due = it->pair > 1 ? g_last_desired + period : now;
+        if (due > now) { struct timespec ts = {(time_t)((due - now) / 1000000000ull), (long)((due - now) % 1000000000ull)}; nanosleep(&ts, NULL); now = now_ns(); }
+        g_last_desired = now; want = (uint64_t)INT64_MIN;   // no time (below): the compositor then shows every image of its queue, one a refresh, and skips none
+    } else if (g_refresh_ns && period > g_refresh_ns * 3 / 2) {   // hold each image for its present period: the panel refreshes faster than the game presents
+        want = g_last_desired ? g_last_desired + period : now;
         if (want < now) want = now;
-        g_last_desired = want; want -= g_refresh_ns / 2;
-    } else g_last_desired = 0;
+        g_last_desired = want; want -= g_refresh_ns / 2; timed_once = 1;
+    } else {
+        // No time wanted. desiredPresentTime 0 does not say that on Android once a time was given: libvulkan (QueuePresentKHR) then leaves the window's last timestamp as it is,
+        // and every later image carries that past time. NATIVE_WINDOW_TIMESTAMP_AUTO (INT64_MIN), which libvulkan hands on as it is, puts the window back to its own times
+        g_last_desired = 0; if (timed_once) want = (uint64_t)INT64_MIN;
+    }
     VkPresentTimeGOOGLE pt = {(uint32_t)it->ticket, want};
     VkPresentTimesInfoGOOGLE ptv = {VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE, .swapchainCount = 1, .pTimes = &pt};
     VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = V.display_timing ? &ptv : NULL, .waitSemaphoreCount = 1, .pWaitSemaphores = &g_sdone[idx], .swapchainCount = 1, .pSwapchains = &g_swap, .pImageIndices = &idx};
@@ -846,11 +860,11 @@ static void *present_main(void *arg) {
         g_fg_on = out_period > 0;
         if (out_period > 0) it.period = out_period;
         uint64_t gen_fence = ng && VKA_ENV("DM_LSFG_GEN_PREWAIT", 1) ? it.fence : 0;   // (DM_LSFG_GEN_PREWAIT=0, live: the generated images wait for nothing, as before)
-        it.hold = ng ? hold : game_period;
+        it.hold = ng ? hold : game_period; it.pair = ng > 0;
         int shown = after ? present_one(&it) : 0;
-        if (ng && !vka_fg_finish()) { ng = 0; if (!after) it.hold = game_period; }
-        for (int g = 0; g < ng; g++) { pq_item gi = it; gi.src = gen[g]; gi.fit_w = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[2] : (int)it.t.d.width; gi.fit_h = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[3] : (int)it.t.d.height; gi.has_crop = 0; gi.ticket = 0; gi.fence = gen_fence; gi.hold = hold; vka_fps_note(present_one(&gi), 1); }
-        if (!after) shown = present_one(&it);
+        if (ng && !vka_fg_finish()) { ng = 0; if (!after) { it.hold = game_period; it.pair = 0; } }
+        for (int g = 0; g < ng; g++) { pq_item gi = it; gi.src = gen[g]; gi.fit_w = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[2] : (int)it.t.d.width; gi.fit_h = it.has_crop && it.crop[2] > 0 && it.crop[3] > 0 ? it.crop[3] : (int)it.t.d.height; gi.has_crop = 0; gi.ticket = 0; gi.fence = gen_fence; gi.hold = hold; gi.pair = 1 + g + (after ? 1 : 0); vka_fps_note(present_one(&gi), 1); }
+        if (!after) { if (ng) it.pair = ng + 1; shown = present_one(&it); }
         if (!shown || !V.display_timing) pres_note(it.ticket, shown ? now_ns() / 1e9 : -1);
         vka_fps_note(shown, 0);
         pthread_mutex_lock(&g_pmu);
@@ -888,7 +902,7 @@ uint64_t vka_present_fill(uint64_t tk, const tex_t *t, double period_s, const in
     // be queued after this copy, which then waits for it forever (a wait-before-signal on one queue). On the Adreno 840 phone that froze the queue while the first level loaded
     // (fence N+2 never reached at N, android-perf c1ff15fa, three runs), and the compositor waiting on the frame restarted the system server
     uint64_t fence = vka_fence_queued();
-    it->ticket = tk; it->fence = fence; it->src = NULL; it->hold = 0; it->fit_w = it->fit_h = 0;
+    it->ticket = tk; it->fence = fence; it->src = NULL; it->hold = 0; it->pair = 0; it->fit_w = it->fit_h = 0;
     { uint64_t vka_s2nfg_stamp(void); it->nfg = vka_s2nfg_stamp(); }   // (the replay's thread: every NDSR dispatch of this frame is recorded by now)
     uint64_t res = vka_fence_last();
     if (res > it->fence && !vka_worker_on()) { static _Atomic uint64_t n; uint64_t k = atomic_fetch_add(&n, 1) + 1;
