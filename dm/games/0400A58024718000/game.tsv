@@ -48,3 +48,5 @@ shader_groups	re_chunk=sdf
 shader_note	Resident Evil Requiem shaders (provisional profile)
 # the game calls nvnDeviceSetDepthMode with near = 0 (depth mode: near=0 in the Mac log, 2026-12-23), as Resident Evil 4 and PRAGMATA
 depth_mode	zero
+# pixel shaders that store texture page requests are depth tested first: office 13 fps against 9, street 6 against 4, same picture (POCO, Swap2-Turnip, 2026-12-29)
+early_stores	on
