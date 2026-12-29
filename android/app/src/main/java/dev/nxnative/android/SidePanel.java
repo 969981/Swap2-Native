@@ -422,6 +422,8 @@ final class SidePanel extends FrameLayout {
         });
     }
 
+    private String genName() { return Lsfg.runsS2nfg ? "S2NFG" : "Lossless Scaling"; }
+
     /** Frame generation (Lossless Scaling, the user's own Lossless.dll): the switch with its live state, then the multiplier, the target and the motion estimation */
     private LinearLayout frameGeneration() {
         LinearLayout c = card(ui);
@@ -430,16 +432,31 @@ final class SidePanel extends FrameLayout {
             c.addView(row(ui, R.drawable.s2_ic_gauge, ui.getString(R.string.s2g_lsfg_on), ui.getString(R.string.s2g_lsfg_not_built), null).view);
             return c;
         }
-        lsfgMissing = Lsfg.find(act) == null ? " · " + ui.getString(R.string.s2_lsfg_dll_missing) : "";
-        Runnable apply = () -> { Lsfg.push(act); refresh(); };
+        boolean offered = Lsfg.offersS2nfg(game());
+        LinearLayout only = new LinearLayout(ui);   // LSFG's own rows: not S2NFG's
+        only.setOrientation(LinearLayout.VERTICAL);
+        TextView note = Ui.small(ui, ui.getString(R.string.s2g_fg_s2nfg_note));
+        note.setTextSize(12);
+        note.setPadding(Ui.dp(ui, 12), 0, Ui.dp(ui, 12), Ui.dp(ui, 8));
+        Runnable which = () -> {
+            boolean own = Lsfg.s2nfg(act, game());
+            lsfgMissing = own || Lsfg.find(act) != null ? "" : " · " + ui.getString(R.string.s2_lsfg_dll_missing);
+            only.setVisibility(own ? GONE : VISIBLE);
+            note.setVisibility(own ? VISIBLE : GONE);
+        };
+        which.run();
+        Runnable apply = () -> { which.run(); Lsfg.push(act, game()); refresh(); };
         // Lsfg's own preferences (Lsfg.on, multiplier, target, flow read them; Lsfg.env passes them at the next start)
-        lsfgRow = toggleRow(ui, R.drawable.s2_ic_gauge, ui.getString(R.string.s2g_lsfg_on), "Lossless Scaling" + lsfgMissing, Lsfg.on(act),
+        lsfgRow = toggleRow(ui, R.drawable.s2_ic_gauge, ui.getString(offered ? R.string.s2_frame_generation : R.string.s2g_lsfg_on), genName() + lsfgMissing, Lsfg.on(act),
                 (b, v) -> { Prefs.of(act).edit().putBoolean("lsfg", v).commit(); apply.run(); });
         c.addView(lsfgRow.view);
         View d = Ui.divider(ui);
         LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(ui, 1));
         dl.leftMargin = dl.rightMargin = Ui.dp(ui, 10);
         c.addView(d, dl);
+        if (offered) c.addView(cell(R.string.s2g_fg_generator, R.string.s2g_fg_generator, Lsfg.genNames(ui), Lsfg.GENS, Lsfg.gen(act), "fg_gen", apply), Ui.fill());
+        c.addView(note);
+        c.addView(only, Ui.fill());
         LinearLayout pair = Ui.row(ui);
         pair.addView(cell(R.string.s2g_panel_lsfg_mult, R.string.s2g_lsfg_mult, new String[] {"2×", "3×", "4×"}, Lsfg.MULTS, Lsfg.multiplier(act), "lsfg_mult", apply), Ui.weight());
         View split = new View(ui);
@@ -449,13 +466,13 @@ final class SidePanel extends FrameLayout {
         pair.addView(split, sl);
         pair.addView(cell(R.string.s2g_panel_lsfg_target, R.string.s2g_lsfg_target, new String[] {ui.getString(R.string.s2g_lsfg_fixed), "60", "90", "120"}, Lsfg.TARGETS,
                 Lsfg.target(act), "lsfg_target", apply), Ui.weight());
-        c.addView(pair, Ui.fill());
-        c.addView(cell(R.string.s2g_panel_lsfg_flow, R.string.s2g_lsfg_flow, new String[] {ui.getString(R.string.s2g_lsfg_auto), "25%", "50%", "75%", "100%"}, Lsfg.FLOWS,
+        only.addView(pair, Ui.fill());
+        only.addView(cell(R.string.s2g_panel_lsfg_flow, R.string.s2g_lsfg_flow, new String[] {ui.getString(R.string.s2g_lsfg_auto), "25%", "50%", "75%", "100%"}, Lsfg.FLOWS,
                 Lsfg.flow(act), "lsfg_flow", apply), Ui.fill());
         TextView mode = Ui.small(ui, ui.getString(R.string.s2g_lsfg_mode));   // Eden ports only the performance shader set (lossless_dll.h PerformanceShader)
         mode.setTextSize(12);
         mode.setPadding(Ui.dp(ui, 12), 0, Ui.dp(ui, 12), Ui.dp(ui, 8));
-        c.addView(mode);
+        only.addView(mode);
         return c;
     }
 
@@ -585,7 +602,7 @@ final class SidePanel extends FrameLayout {
         if (lsfgRow != null) {
             String st = Native.frameGenStatus();
             int sp = st.indexOf(' ');
-            lsfgRow.value("Lossless Scaling · " + ui.getString(R.string.s2g_lsfg_now, sp > 0 ? st.substring(sp + 1) : st) + lsfgMissing);
+            lsfgRow.value(genName() + " · " + ui.getString(R.string.s2g_lsfg_now, sp > 0 ? st.substring(sp + 1) : st) + lsfgMissing);
         }
         removeCallbacks(tick);   // a change calls refresh too: one loop, not one more per change
         postDelayed(tick, 500);

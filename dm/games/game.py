@@ -117,6 +117,8 @@ def header(g):
     if isu not in ('on', 'off'): sys.exit(f'{g.id}: img_supersede must be on or off: {isu}')
     es = g.get('early_stores', '')   # Android: pixel shaders that store to memory are depth tested before they run (vka_shader.c, DM_VK_EARLY_STORES): on (all where only the stores can tell) / off / no row (the host's default, none)
     if es not in ('', 'on', 'off'): sys.exit(f'{g.id}: early_stores must be on or off: {es}')
+    nf = g.get('s2nfg', '')   # Android: the launcher offers S2NFG, our own frame generation (vka_s2nfg.c, DM_S2NFG): on / off / no row (not offered)
+    if nf not in ('', 'on', 'off'): sys.exit(f'{g.id}: s2nfg must be on or off: {nf}')
     utp = g.get('ue_texture_pool', '0')   # Unreal's r.Streaming.PoolSize in MB, raised to this on the Mac (hle_uecvar.c; DM_UE_TEXTURE_POOL overrides, and turns it on for iOS): 0 = the game's own pool
     if not utp.isdigit(): sys.exit(f"{g.id}: ue_texture_pool must be megabytes (0 = the game's own pool): {utp}")
     ufc = g.get('ue_fps_cvar', 't.MaxFPS')   # the Unreal console variable the host writes fps_target into (hle_fpslock.c; found by name by the rewriter, ue_cvar.py NAMES): a game's own frame limit its settings apply to t.MaxFPS

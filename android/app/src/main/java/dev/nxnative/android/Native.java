@@ -100,6 +100,9 @@ final class Native {
     /** Frame generation's settings for the next frames (nxhost_framegen_set): on, images per game frame 2..4, target rate (0 = fixed), flow scale % (0 = auto). */
     static native void frameGenSet(boolean on, int multiplier, int targetRate, int flowPct);
 
+    /** The generator for the next frames (nxhost_framegen_s2nfg): true S2NFG (on, whatever frameGenSet says), false LSFG. */
+    static native void frameGenS2nfg(boolean on);
+
     /** "<state> <reason>": state 0 off, 1 generating, 2 on and not generating, -1 unavailable, -2 not in this host. */
     static native String frameGenStatus();
 

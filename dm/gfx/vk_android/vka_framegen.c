@@ -307,6 +307,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (vka_hung()) return 0;
     int nfg = vka_s2nfg_on();   // S2NFG in the chain's place (no Lossless.dll)
     int on = atomic_load(&g_on) > 0 || nfg, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
+    if (nfg) { mult = 2; target = 0; }   // (one generated frame a game frame: LSFG's multiplier and target would only space the frames wrongly)
     if (!on) {
         if (F.chain) { teardown(); VLOG("frame generation off"); }
         if (F.state >= 0) { atomic_store(&g_state, 0); reason("%s", "off"); }
@@ -542,9 +543,15 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
             snprintf(idle, sizeof idle, "on, the game runs at %.0f fps, under the %.0f fps it is held to (DM_LSFG_MIN_FPS): generating would slow it", base, lsfg_pacer_floor(&F.pacer));
         else if (base >= target * 0.95f) snprintf(idle, sizeof idle, "on, the game itself reaches the %d fps target", target);
     }
+    if (st2 == 2 && nfg) {   // S2NFG's own reasons
+        char why[256]; int s = vka_s2nfg_status(why, sizeof why);
+        if (s < 0) { st2 = -1; snprintf(idle, sizeof idle, "S2NFG: %.150s", why); }
+        else if (s != 2) snprintf(idle, sizeof idle, "on, S2NFG is getting ready");
+        else if (!vka_s2nfg_stamp()) snprintf(idle, sizeof idle, "on, no 3D scene with a camera S2NFG knows");
+    }
     static char last_idle[160];
-    int idle_changed = st2 == 2 && strcmp(idle, last_idle);
-    if (atomic_exchange(&g_state, st2) != st2 || (st2 == 2 && (capped != was_capped || still != was_still || idle_changed))) {
+    int idle_changed = st2 != 1 && strcmp(idle, last_idle);
+    if (atomic_exchange(&g_state, st2) != st2 || (st2 != 1 && (capped != was_capped || still != was_still || idle_changed))) {
         snprintf(last_idle, sizeof last_idle, "%s", idle);
         char why[96]; snprintf(why, sizeof why, "on, the display runs at %.0f Hz: no refresh left for a generated frame", rns ? 1e9 / (double)rns : 0.0);
         reason("%s", st2 == 1 ? "generating" : still ? "on, the picture is still: nothing to generate" : capped ? why : idle);

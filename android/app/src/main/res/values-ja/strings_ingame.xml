@@ -23,6 +23,8 @@
     <string name="s2g_lsfg_head">フレーム生成(Lossless Scaling、ご自分の Lossless.dll)</string>
     <string name="s2g_lsfg_not_built">このビルドには含まれていません(-PnxLsfg=false でビルド)。</string>
     <string name="s2g_lsfg_on">フレーム生成(LSFG)</string>
+    <string name="s2g_fg_generator">生成方式</string>
+    <string name="s2g_fg_s2nfg_note">S2NFGは独自の方式です。ゲームの深度とカメラを使い、Lossless.dllは不要で、ゲームの1フレームごとに1フレームを生成します。試験的な機能で、現在はZelda: Ocarina of Timeのみ対応です。他のゲームではLSFGを使います。</string>
     <string name="s2g_lsfg_mult">ゲームの1フレームあたりのフレーム数</string>
     <string name="s2g_lsfg_target">目標フレームレート(倍率はこれに合わせて変わります)</string>
     <string name="s2g_lsfg_fixed">固定</string>

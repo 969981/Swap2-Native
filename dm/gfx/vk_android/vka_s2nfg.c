@@ -16,21 +16,24 @@
 // once, the generated one while the game makes its next). The matrices are combined linearly (as LAS's), exact for a camera that moves without turning.
 // Switches: DM_S2NFG=1 (live): on (frame generation's pacing and display settings, DM_LSFG_MULT/TARGET, as LSFG's; no Lossless.dll needed; DM_LSFG not needed);
 // DM_S2NFG_MODE 0|1 (live); DM_S2NFG_SIZE=<w>x<h> (the network's work size, default 640x360, read once); DM_S2NFG_WEIGHTS (the trained network, default
-// <DM_VK_NDSR_NPU_DIR>/s2nfg-<title ID>.nfgw, else s2nfg.nfgw there; none: the stand-in, its output zero: the GPU's alignment alone, the NPU's cost measured);
+// <DM_VK_NDSR_NPU_DIR>/s2nfg-<title ID>.nfgw, else s2nfg.nfgw there; none: no network, the GPU's alignment alone);
 // DM_S2NFG_DUMP=<count> (live: ctl.txt "env DM_S2NFG_DUMP=<n>" starts n more where the player stands): training frames for fsr/s2nfg_train.py instead of generated ones: every real frame's picture and depth at the work size with its
 // camera, into DM_S2NFG_DUMP_DIR (default DM_TEMP/s2nfgdump) as nfg-<record>.bin (the format: s2nfg_train.py), at most <count>; run it with frame generation's
 // pacing showing every game frame (no generated ones come while it dumps).
-// DM_S2NFG_NPU=0 (live): the NPU skipped (the alignment alone, no NPU time); DM_S2NFG_STRENGTH (live, 1): the residual's weight; DM_S2NFG_HUD_MOVE (live, 2: full-size
+// DM_S2NFG_NPU=0: never the NPU (the alignment alone; live once the network runs); DM_S2NFG_STRENGTH (live, 1): the residual's weight; DM_S2NFG_HUD_MOVE (live, 2: full-size
 // pixels) and DM_S2NFG_HUD_DIFF (live, 0.02): the HUD test; DM_S2NFG_DEBUG (live): 1 the HUD mask, 2 the confidence, 3 the alignment alone, 4 the real frame again,
 // 5 the guard and the filled holes, 6 where the network shows the newest real frame in place; DM_S2NFG_GUARD (live, 1): the newest real frame
 // in place where the alignment cannot be trusted (fsr/s2nfg.comp guard_k; the network's input either way). DM_S2NFG_NEAR (live, 6; 0 off): the depth nearer than
 // this many near planes is taken from around it (fsr/s2nfg_cap.comp: the character the game hides from a close camera but leaves in the depth).
 // The log: the session and the network's build, then every 300 generated frames the NPU's time, the waits and the frames without a generated one (and why).
-// Needs a camera (the game's build in k_tsr_cam), the NPU helper (DM_VK_NDSR_NPU_SOCK: the launcher starts it where S2NSR is offered) and NX_LSFG (the pacer).
+// Needs a camera (the game's build in k_tsr_cam) and NX_LSFG (the pacer). The NPU is optional: it runs only with trained weights, or with DM_S2NFG_NPU=1 without them (the
+// stand-in, to measure its cost), through the NPU helper (DM_VK_NDSR_NPU_SOCK). Without it, or when the helper cannot run, the generated frame is the GPU's alignment with
+// the guard, on any phone: no weights better than that exist yet (2026-12-18).
 #if defined(__ANDROID__)
 #include "vka.h"
 #include "vka_npu.h"
 #include "vka_s2nfg.h"
+#include "vk_android.h"
 #include "game_profile.h"
 #include <errno.h>
 #include <math.h>
@@ -72,7 +75,7 @@ static struct {
     char fail[256];
     uint32_t ww, wh;                  // the work size (the network's)
     // the helper
-    int ctl, exe; int trained; char wfile[400];
+    int ctl, exe; int npu, trained; char wfile[400];   // npu: the network runs (else the GPU's alignment alone, in buffers of our own)
     vka_fd_memory a, b; size_t abytes, bbytes;
     // the GPU's objects
     VkDescriptorSetLayout cdsl, mdsl; VkPipelineLayout cpl, mpl; VkPipeline cap, pre, comp; VkDescriptorPool pool; VkSampler nearest, linear;
@@ -91,7 +94,10 @@ static struct {
     uint64_t did; vka_m4 dvp; int dzo, dyup, dswz;
 } S = {.mu = PTHREAD_MUTEX_INITIALIZER, .ctl = -1, .exe = -1};
 
-int vka_s2nfg_on(void) { return VKA_ENV("DM_S2NFG", 0) > 0; }
+// On: the launcher's choice made while the game runs (nxhost_framegen_s2nfg), else DM_S2NFG
+static _Atomic int g_live = -1;
+void nxhost_framegen_s2nfg(int on) { if (atomic_exchange(&g_live, on != 0) != (on != 0)) VLOG("frame generation: the generator is %s", on ? "S2NFG" : "LSFG"); }
+int vka_s2nfg_on(void) { int l = atomic_load_explicit(&g_live, memory_order_relaxed); return l >= 0 ? l : VKA_ENV("DM_S2NFG", 0) > 0; }
 
 // ---------- the helper (as vka_npu.c's: its socket, a request and its reply) ----------
 static int helper_connect(const char *name) {
@@ -243,36 +249,92 @@ static void dump_write(VkFence fence) {
 }
 
 // ---------- the build (a thread of its own: the helper compiles the network in seconds) ----------
-static int build(void) {
-    double t0 = ms_now();
-    char sock[128], v[64];
-    if (!vka_env_str("DM_VK_NDSR_NPU_SOCK", sock, sizeof sock)) { snprintf(S.fail, sizeof S.fail, "no NPU helper (DM_VK_NDSR_NPU_SOCK: the launcher starts it where S2NSR is offered for the game)"); return 0; }
-    if (V.props.limits.maxPushConstantsSize < sizeof(nfg_pc)) { snprintf(S.fail, sizeof S.fail, "the GPU's push constants hold %u bytes, the passes need %zu", V.props.limits.maxPushConstantsSize, sizeof(nfg_pc)); return 0; }
-    S.ww = 640; S.wh = 360;
-    if (vka_env_str("DM_S2NFG_SIZE", v, sizeof v)) { unsigned w = 0, h = 0; if (sscanf(v, "%ux%u", &w, &h) == 2 && w >= 64 && h >= 64 && w <= 1920 && h <= 1088) { S.ww = w; S.wh = h; } }
-    S.ww = (S.ww + 7) & ~7u; S.wh = (S.wh + 7) & ~7u;   // (two stride-2 layers and their up-adds: a multiple of 4; 8 for the GPU's groups)
+// A buffer the GPU alone uses in place of a shared one (no NPU): mapped, for its first contents
+static int own_buffer(size_t n, vka_fd_memory *m) {
+    memset(m, 0, sizeof *m); m->fd = -1;
+    VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = n, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+    VkResult r = vk.vkCreateBuffer(V.dev, &bi, NULL, &m->buf);
+    VkMemoryRequirements mr = {0}; if (!r) vk.vkGetBufferMemoryRequirements(V.dev, m->buf, &mr);
+    const VkMemoryPropertyFlags hv = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size, .memoryTypeIndex = r ? UINT32_MAX : vka_mem_type(mr.memoryTypeBits, hv | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0)};
+    if (!r && ai.memoryTypeIndex == UINT32_MAX) ai.memoryTypeIndex = vka_mem_type(mr.memoryTypeBits, hv, 0);
+    if (!r && ai.memoryTypeIndex == UINT32_MAX) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (!r) r = vk.vkAllocateMemory(V.dev, &ai, NULL, &m->mem);
+    if (!r) r = vk.vkBindBufferMemory(V.dev, m->buf, m->mem, 0);
+    if (!r) r = vk.vkMapMemory(V.dev, m->mem, 0, VK_WHOLE_SIZE, 0, &m->mapped);
+    if (!r) return 1;
+    if (m->buf) vk.vkDestroyBuffer(V.dev, m->buf, NULL);
+    if (m->mem) vk.vkFreeMemory(V.dev, m->mem, NULL);
+    memset(m, 0, sizeof *m); m->fd = -1;
+    snprintf(S.fail, sizeof S.fail, "a buffer of %zu bytes was not made (%d)", n, r);
+    return 0;
+}
+// The network on the NPU: the helper's session, the shared buffers, the graph, the exec connection. 0: S.fail says why (S.a and S.b may be made: usable without the NPU)
+static int npu_build(const char *sock, const char *libdir, double t0) {
+    char v[64];
     s2_hello hm; memset(&hm, 0, sizeof hm); hm.h.type = S2_HELLO;
-    const char *tmp = getenv("TMPDIR");
-    if (!vka_env_str("DM_VK_NDSR_NPU_DIR", hm.libdir, sizeof hm.libdir)) snprintf(hm.libdir, sizeof hm.libdir, "%s/qnn", tmp ? tmp : ".");
+    snprintf(hm.libdir, sizeof hm.libdir, "%s", libdir);
     snprintf(hm.power, sizeof hm.power, "burst"); vka_env_str("DM_VK_NDSR_NPU_POWER", hm.power, sizeof hm.power);
     hm.sharp = (float)VKA_ENVF("DM_VK_NDSR_NPU_SHARP", 0.5);
     vka_env_str("DM_VK_NDSR_NPU_WEIGHTS", hm.weights, sizeof hm.weights);   // (S2NSR's, as its own HELLO sends them: whichever session comes first sets them up)
     if (vka_env_str("DM_VK_NDSR_NPU_NET", v, sizeof v) && (v[0] == 's' || v[0] == 'm' || v[0] == 'l') && strcmp(v, "sharpen")) hm.net = v[0];
-    if (!vka_env_str("DM_S2NFG_WEIGHTS", S.wfile, sizeof S.wfile)) {
-        snprintf(S.wfile, sizeof S.wfile, "%s/s2nfg-%s.nfgw", hm.libdir, DM_GAME_ID ? DM_GAME_ID : "");
-        if (!DM_GAME_ID || access(S.wfile, R_OK)) snprintf(S.wfile, sizeof S.wfile, "%s/s2nfg.nfgw", hm.libdir);
-    }
     S.ctl = helper_connect(sock);
     if (S.ctl < 0) { snprintf(S.fail, sizeof S.fail, "the NPU helper (S2nsrService, socket %s) did not answer in 10 s", sock); return 0; }
     s2_reply hr;
     if (!helper_ask(S.ctl, &hm, sizeof hm, NULL, 0, &hr)) return 0;
     if (!hr.ok) { snprintf(S.fail, sizeof S.fail, "%s", hr.text); return 0; }
     // The buffers the GPU and the NPU share: A (8 bytes a work texel), B (4)
-    S.abytes = (size_t)S.ww * S.wh * 8; S.bbytes = (size_t)S.ww * S.wh * 4;
     vka_ahb_fns f; char why[200];
     if (!vka_ahb_load(vk.vkGetDeviceProcAddr, V.dev, &f)) { snprintf(S.fail, sizeof S.fail, "the driver gives no hardware buffer import (VK_ANDROID_external_memory_android_hardware_buffer)"); return 0; }
     if (vka_ahb_create(&f, NULL, V.pd, V.dev, S.abytes, 0, VKA_AHB_CPU_OFTEN, &S.a, why, sizeof why) || vka_ahb_create(&f, NULL, V.pd, V.dev, S.bbytes, 0, VKA_AHB_CPU_OFTEN, &S.b, why, sizeof why)) {
         snprintf(S.fail, sizeof S.fail, "a hardware buffer for the NPU: %s", why); return 0; }
+    // The helper: the buffers, the network, the exec connection
+    int fds[2] = {S.a.fd, S.b.fd};
+    s2_fg_bufs bm; memset(&bm, 0, sizeof bm); bm.h.type = S2_FG_BUFS; bm.abytes = S.abytes; bm.bbytes = S.bbytes;
+    s2_reply br;
+    if (!helper_ask(S.ctl, &bm, sizeof bm, fds, 2, &br)) return 0;
+    if (!br.ok) { snprintf(S.fail, sizeof S.fail, "%s", br.text); return 0; }
+    s2_fg_graph gm; memset(&gm, 0, sizeof gm); gm.h.type = S2_FG_GRAPH; gm.w = S.ww; gm.hgt = S.wh; snprintf(gm.weights, sizeof gm.weights, "%s", S.wfile);
+    s2_reply gr;
+    if (!helper_ask(S.ctl, &gm, sizeof gm, NULL, 0, &gr)) return 0;
+    if (!gr.ok) { snprintf(S.fail, sizeof S.fail, "the network: %s", gr.text); return 0; }
+    S.trained = gr.trained;
+    S.exe = helper_connect(sock);
+    s2_hdr am = {S2_ATTACH, S2NSR_PROTO}; s2_reply ar;
+    if (S.exe < 0 || !helper_ask(S.exe, &am, sizeof am, NULL, 0, &ar) || !ar.ok) { if (S.exe < 0) snprintf(S.fail, sizeof S.fail, "the NPU helper's exec connection was refused"); return 0; }
+    VLOG("S2NFG (DM_S2NFG=1): QNN %s API %u.%u, %s power; the network %s at %ux%u: %u layers, %u ops, %.2f GMAC, compiled on the phone in %.0f ms; ready %.0f ms after the first frame",
+         hr.provider, hr.api_major, hr.api_minor, hr.power, S.trained ? "trained" : "stand-in (no weights: its output zero, the GPU's alignment alone)", S.ww, S.wh,
+         gr.layers, gr.nops, gr.gmac, gr.ms, ms_now() - t0);
+    if (S.trained) VLOG("S2NFG: weights %s", S.wfile);
+    return 1;
+}
+static int build(void) {
+    double t0 = ms_now();
+    char sock[128] = "", libdir[400], v[64];
+    if (V.props.limits.maxPushConstantsSize < sizeof(nfg_pc)) { snprintf(S.fail, sizeof S.fail, "the GPU's push constants hold %u bytes, the passes need %zu", V.props.limits.maxPushConstantsSize, sizeof(nfg_pc)); return 0; }
+    S.ww = 640; S.wh = 360;
+    if (vka_env_str("DM_S2NFG_SIZE", v, sizeof v)) { unsigned w = 0, h = 0; if (sscanf(v, "%ux%u", &w, &h) == 2 && w >= 64 && h >= 64 && w <= 1920 && h <= 1088) { S.ww = w; S.wh = h; } }
+    S.ww = (S.ww + 7) & ~7u; S.wh = (S.wh + 7) & ~7u;   // (two stride-2 layers and their up-adds: a multiple of 4; 8 for the GPU's groups)
+    S.abytes = (size_t)S.ww * S.wh * 8; S.bbytes = (size_t)S.ww * S.wh * 4;
+    // The network: only with trained weights, or asked for without them (DM_S2NFG_NPU=1); its output would be zero otherwise, NPU time and power for nothing
+    const char *tmp = getenv("TMPDIR");
+    if (!vka_env_str("DM_VK_NDSR_NPU_DIR", libdir, sizeof libdir)) snprintf(libdir, sizeof libdir, "%s/qnn", tmp ? tmp : ".");
+    if (!vka_env_str("DM_S2NFG_WEIGHTS", S.wfile, sizeof S.wfile)) {
+        snprintf(S.wfile, sizeof S.wfile, "%s/s2nfg-%s.nfgw", libdir, DM_GAME_ID ? DM_GAME_ID : "");
+        if (!DM_GAME_ID || access(S.wfile, R_OK)) snprintf(S.wfile, sizeof S.wfile, "%s/s2nfg.nfgw", libdir);
+    }
+    int ask = VKA_ENV("DM_S2NFG_NPU", -1);
+    if (ask > 0 || (ask < 0 && !access(S.wfile, R_OK))) {
+        if (!vka_env_str("DM_VK_NDSR_NPU_SOCK", sock, sizeof sock)) snprintf(S.fail, sizeof S.fail, "no NPU helper (DM_VK_NDSR_NPU_SOCK: the launcher starts it where S2NSR is offered for the game)");
+        else S.npu = npu_build(sock, libdir, t0);
+        if (!S.npu) {
+            VRED("S2NFG: the network does not run (%s): the GPU's alignment alone", S.fail);
+            if (S.exe >= 0) { close(S.exe); S.exe = -1; }
+            if (S.ctl >= 0) { close(S.ctl); S.ctl = -1; }
+            S.fail[0] = 0; S.trained = 0;
+        }
+    }
+    if ((!S.a.buf && !own_buffer(S.abytes, &S.a)) || (!S.b.buf && !own_buffer(S.bbytes, &S.b))) return 0;
     memset(S.b.mapped, 0x80, S.bbytes);   // (a residual of zero, the blend at its prior: DM_S2NFG_NPU=0, or a run that failed)
     memset(S.a.mapped, 0, S.abytes);      // (the HUD mask starts empty: PASS 0 keeps it in A from frame to frame)
     // The descriptors and pipelines: the capture's (0 the depth, 1 the record) and the alignment's and composition's (fsr/s2nfg.comp)
@@ -317,24 +379,7 @@ static int build(void) {
     if (vk.vkCreateCommandPool(V.dev, &cpi, NULL, &S.cpool) || (cai.commandPool = S.cpool, vk.vkAllocateCommandBuffers(V.dev, &cai, S.ccb)) ||
         vk.vkCreateFence(V.dev, &fci, NULL, &S.cfence[0]) || vk.vkCreateFence(V.dev, &fci, NULL, &S.cfence[1])) { snprintf(S.fail, sizeof S.fail, "the composition's command buffers were not made"); return 0; }
     for (int p = 0; p < 2; p++) S.crec[p][0] = S.crec[p][1] = -1;
-    // The helper: the buffers, the network, the exec connection
-    int fds[2] = {S.a.fd, S.b.fd};
-    s2_fg_bufs bm; memset(&bm, 0, sizeof bm); bm.h.type = S2_FG_BUFS; bm.abytes = S.abytes; bm.bbytes = S.bbytes;
-    s2_reply br;
-    if (!helper_ask(S.ctl, &bm, sizeof bm, fds, 2, &br)) return 0;
-    if (!br.ok) { snprintf(S.fail, sizeof S.fail, "%s", br.text); return 0; }
-    s2_fg_graph gm; memset(&gm, 0, sizeof gm); gm.h.type = S2_FG_GRAPH; gm.w = S.ww; gm.hgt = S.wh; snprintf(gm.weights, sizeof gm.weights, "%s", S.wfile);
-    s2_reply gr;
-    if (!helper_ask(S.ctl, &gm, sizeof gm, NULL, 0, &gr)) return 0;
-    if (!gr.ok) { snprintf(S.fail, sizeof S.fail, "the network: %s", gr.text); return 0; }
-    S.trained = gr.trained;
-    S.exe = helper_connect(sock);
-    s2_hdr am = {S2_ATTACH, S2NSR_PROTO}; s2_reply ar;
-    if (S.exe < 0 || !helper_ask(S.exe, &am, sizeof am, NULL, 0, &ar) || !ar.ok) { if (S.exe < 0) snprintf(S.fail, sizeof S.fail, "the NPU helper's exec connection was refused"); return 0; }
-    VLOG("S2NFG (DM_S2NFG=1): QNN %s API %u.%u, %s power; the network %s at %ux%u: %u layers, %u ops, %.2f GMAC, compiled on the phone in %.0f ms; ready %.0f ms after the first frame",
-         hr.provider, hr.api_major, hr.api_minor, hr.power, S.trained ? "trained" : "stand-in (no weights: its output zero, the GPU's alignment alone)", S.ww, S.wh,
-         gr.layers, gr.nops, gr.gmac, gr.ms, ms_now() - t0);
-    if (S.trained) VLOG("S2NFG: weights %s", S.wfile);
+    if (!S.npu) VLOG("S2NFG: the GPU's alignment alone at %ux%u, no network (no trained weights%s); ready %.0f ms after the first frame", S.ww, S.wh, ask == 0 ? ", DM_S2NFG_NPU=0" : "", ms_now() - t0);
     return 1;
 }
 static void *build_thread(void *arg) {
@@ -351,7 +396,7 @@ static int ready(void) {   // the build started on the first call; 1 once it is 
         if (atomic_compare_exchange_strong(&S.state, &exp, 1)) {
             pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
             if (pthread_create(&th, &at, build_thread, NULL)) { atomic_store(&S.state, -1); VRED("S2NFG: the build thread was not started"); }
-            else { pthread_setname_np(th, "vk-nfg-build"); VLOG("S2NFG (DM_S2NFG=1): building (the NPU helper's session, the network)"); }
+            else { pthread_setname_np(th, "vk-nfg-build"); VLOG("S2NFG (DM_S2NFG=1): building"); }
         }
         return 0;
     }
@@ -544,14 +589,14 @@ int vka_s2nfg_finish(void) {
     int ok = !vka_hung();
     // The network: A into B. DM_S2NFG_NPU=0: skipped, B set to the zero residual (turned off live, it would keep the last run's)
     double npu = 0;
-    if (ok && VKA_ENV("DM_S2NFG_NPU", 1)) {
+    if (ok && S.npu && VKA_ENV("DM_S2NFG_NPU", 1)) {
         s2_hdr m = {S2_FG_EXEC, S2NSR_PROTO}; s2_reply r;
         if (!helper_ask(S.exe, &m, sizeof m, NULL, 0, &r) || !r.ok) {
             S.npu_fail++;
             if (S.npu_fail <= 4) VRED("S2NFG: the network's run failed (%s): the frame has the GPU's alignment alone", S.fail[0] ? S.fail : r.text);
             memset(S.b.mapped, 0x80, S.bbytes);
         } else npu = r.ms;
-    } else if (ok) memset(S.b.mapped, 0x80, S.bbytes);
+    } else if (ok && S.npu) memset(S.b.mapped, 0x80, S.bbytes);   // (no network at all: B is never written after the build)
     double t2 = ms_now();
     // The composition (PASS 1) at the full size into the output, on the queue behind everything before (the presents of the earlier generated frames read the output)
     int p = S.par; VkCommandBuffer cb = S.ccb[p];
@@ -587,9 +632,9 @@ int vka_s2nfg_finish(void) {
         S.gens++; S.npu_ms += npu; if (npu > S.npu_max) S.npu_max = npu; S.wait_ms += t1 - t0; S.fin_ms += t3 - t0;
         if (S.gens == 1 || S.gens % 300 == 0) {
             double n = S.gens == 1 ? 1 : 300;
-            VLOG("S2NFG: %llu generated frames (%s, %s network): the NPU %.2f ms a frame on average (%.2f at most), the wait for the GPU's alignment %.2f ms, the generated frame ready "
+            VLOG("S2NFG: %llu generated frames (%s, %s): the NPU %.2f ms a frame on average (%.2f at most), the wait for the GPU's alignment %.2f ms, the generated frame ready "
                  "%.2f ms after the real one was handed on; game frames without one since: no record %llu, no previous %llu, another size %llu, no camera %llu; %llu NPU runs failed",
-                 (unsigned long long)S.gens, S.pc.prior > 0.25f ? "interpolation" : "extrapolation", S.trained ? "trained" : "stand-in", S.npu_ms / n, S.npu_max, S.wait_ms / n, S.fin_ms / n,
+                 (unsigned long long)S.gens, S.pc.prior > 0.25f ? "interpolation" : "extrapolation", S.trained ? "trained network" : S.npu ? "stand-in network" : "no network", S.npu_ms / n, S.npu_max, S.wait_ms / n, S.fin_ms / n,
                  (unsigned long long)S.nogen[NG_NOREC], (unsigned long long)S.nogen[NG_NOPREV], (unsigned long long)S.nogen[NG_SIZE], (unsigned long long)S.nogen[NG_CAM], (unsigned long long)S.npu_fail);
             S.npu_ms = S.npu_max = S.wait_ms = S.fin_ms = 0; memset(S.nogen, 0, sizeof S.nogen);
         }

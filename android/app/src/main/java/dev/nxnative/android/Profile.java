@@ -31,6 +31,7 @@ final class Profile {
     String lowRamPart = "", lowRamImg = "";   // the low-RAM keys (build.gradle lowRamOf): low_ram_place_part_mb / low_ram_img_cache_max_mb, MiB, or "" (the pack's own); the launcher passes them as DM_VK_LOW_RAM_PART_MB / DM_VK_LOW_RAM_IMG_MAX_MB
     String fpsHold = "";   // the frame hold (build.gradle fpsHoldOf): the profile's fps_hold row, "on" / "off", or "" (the pack's own); the launcher passes it as DM_FPS_HOLD
     String fpsTarget = "";   // the frame rate cap (build.gradle fpsTargetOf): the profile's fps_target row, "0" / "30" / "60", or "" (the pack's own); the launcher passes it as DM_FPS_TARGET when the player set none
+    String s2nfg = "";   // S2NFG, our own frame generation (build.gradle s2nfgOf): the profile's s2nfg row, "on" / "off", or "" (off): the launcher offers it as the generator (Lsfg)
     String eventGate = "";   // the CPU gates (build.gradle eventGateOf): the profile's event_gate row, "on" / "off", or "" (off); the launcher passes it as DM_VK_EVENT_GATE
     String imgPark = "", imgSupersede = "";   // the image cache's give-back (build.gradle imgParkOf, imgSupersedeOf): frames, "on" / "off", or "" (the host's default, off); the launcher passes them as DM_VK_IMG_PARK / DM_VK_IMG_SUPERSEDE
     String earlyStores = "";   // early depth tests of pixel shaders that store to memory (build.gradle earlyStoresOf): the profile's early_stores row, "on" / "off", or "" (the host's default: none)
@@ -64,6 +65,8 @@ final class Profile {
         if (!d.texSoft.isEmpty()) texSoft = d.texSoft;
         if (!d.eventWait.isEmpty()) eventWait = d.eventWait;
         if (!d.earlyStores.isEmpty()) earlyStores = d.earlyStores;
+        if (!d.fpsTarget.isEmpty()) fpsTarget = d.fpsTarget;
+        if (!d.s2nfg.isEmpty()) s2nfg = d.s2nfg;
     }
 
     /** Whether Game resolution does something for this game (its profile has window_fn, res_levels or graphics_scale rows, or ue_set's scene sizes) */
@@ -234,6 +237,7 @@ final class Profile {
             p.shaderFirst = c.length > 29 && c[29].matches("[0-9]{1,6}") ? Integer.parseInt(c[29]) : 0;
             p.earlyStores = c.length > 30 && c[30].matches("on|off") ? c[30] : "";
             p.fpsTarget = c.length > 31 && c[31].matches("0|30|60") ? c[31] : "";
+            p.s2nfg = c.length > 32 && c[32].matches("on|off") ? c[32] : "";
             out.add(p);
         }
         return Collections.unmodifiableList(out);
@@ -299,7 +303,7 @@ final class Profile {
                 rows.add(c);
             }
         } catch (IOException e) { return null; }
-        String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", fpsTarget = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "", texSoft = "", eventWait = "", earlyStores = "";
+        String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", fpsTarget = "", s2nfg = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "", texSoft = "", eventWait = "", earlyStores = "";
         List<String> presets = new ArrayList<>(), foliage = new ArrayList<>(), grass = new ArrayList<>(), plants = new ArrayList<>(), effects = new ArrayList<>();
         List<String> builds = new ArrayList<>(), scale = new ArrayList<>();
         java.util.LinkedHashSet<String> ueSizes = new java.util.LinkedHashSet<>();   // ue_set rows of a scene size (DM_UE_RES_<W>X<H>), each size once
@@ -318,6 +322,7 @@ final class Profile {
             if (c[0].equals("img_supersede") && c.length > 1 && c[1].matches("on|off")) imgSupersede = c[1];
             if (c[0].equals("event_gate") && c.length > 1 && c[1].matches("on|off")) eventGate = c[1];
             if (c[0].equals("tex_soft") && c.length > 1 && c[1].matches("on|off")) texSoft = c[1];
+            if (c[0].equals("s2nfg") && c.length > 1 && c[1].matches("on|off")) s2nfg = c[1];
             if (c[0].equals("early_stores") && c.length > 1 && c[1].matches("on|off")) earlyStores = c[1];
             if (c[0].equals("event_wait") && c.length > 1 && c[1].matches("on|off")) eventWait = c[1];
             if (c[0].equals("foliage_off") && c.length > 2 && c[1].matches("[A-Za-z0-9_]+") && c[2].matches("[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*"))
@@ -352,6 +357,7 @@ final class Profile {
         p.effects = String.join("|", effects);
         p.fpsHold = fpsHold;
         p.fpsTarget = fpsTarget;
+        p.s2nfg = s2nfg;
         p.lowRamPart = lowRamPart;
         p.lowRamImg = lowRamImg;
         p.eventGate = eventGate;

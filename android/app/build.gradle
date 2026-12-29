@@ -128,6 +128,9 @@ def fpsHoldOf = { String game -> def v = tsvRows(game, 'fps_hold').collect { it[
 // no cap, for the same reason as the frame hold: Ocarina of Time's packs prepared before 2026-11-15 hold FPS_TARGET 0, so the game ran uncapped (47.8 fps in Hyrule Field)
 def fpsTargetOf = { String game -> def v = tsvRows(game, 'fps_target').collect { it[1].trim() }.find() ?: ''
     if (v && !(v in ['0', '30', '60'])) throw new GradleException("dm/games/$game/game.tsv: fps_target must be 0, 30 or 60, not $v"); v }
+// and S2NFG (Profile.s2nfg): the profile's s2nfg row, on or off, empty without one (not offered): our own frame generation was tried on the game and its scene camera is known
+def s2nfgOf = { String game -> def v = tsvRows(game, 's2nfg').collect { it[1].trim() }.find() ?: ''
+    if (v && !(v in ['on', 'off'])) throw new GradleException("dm/games/$game/game.tsv: s2nfg must be on or off, not $v"); v }
 // and the CPU gates (Profile.eventGate): the profile's event_gate row, on or off, empty without one (off). The launcher passes it as DM_VK_EVENT_GATE
 def eventGateOf = { String game -> def v = tsvRows(game, 'event_gate').collect { it[1].trim() }.find() ?: ''
     if (v && !(v in ['on', 'off'])) throw new GradleException("dm/games/$game/game.tsv: event_gate must be on or off, not $v"); v }
@@ -194,7 +197,7 @@ def nativeSceneOf = { String game -> tsvRows(game, 'native_scene_size').collect 
         if (c.size() != 2 || !(c[1] ==~ /[0-9a-f]{32}/) || !tsvRows(game, 'build').any { it.drop(3).contains("main=${c[1]}".toString()) })
             throw new GradleException("dm/games/$game/game.tsv: native_scene_size takes a known main build ID")
         c[1] }.join(',') }
-def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), ndsrOf(g), sceneOf(g), ndsrDefaultOf(g), foliageOf(g), fpsHoldOf(g), releaseOf(g), meshKeysOf(g, 'grass_mesh'), meshKeysOf(g, 'plant_mesh'), effectsOf(g), lowRamOf(g, 'low_ram_place_part_mb'), lowRamOf(g, 'low_ram_img_cache_max_mb'), eventGateOf(g), imgParkOf(g), imgSupersedeOf(g), texSoftOf(g), eventWaitOf(g), textPatchOf(g), overlayBlockOf(g), nativeSceneOf(g), shaderFirstOf(g), earlyStoresOf(g), fpsTargetOf(g)].join('\\t') }.join('\\n')
+def nxProfiles = nxGames.collect { g -> [g, nameOf(g).replaceAll(/[\t\n\\"]/, ' '), shaderTotalOf(g), shaderInputsOf(g), buildsOf(g), reqsOf(g), statusOf(g), deltaOf(g), stampOf(g), resolutionOf(g), ndsrOf(g), sceneOf(g), ndsrDefaultOf(g), foliageOf(g), fpsHoldOf(g), releaseOf(g), meshKeysOf(g, 'grass_mesh'), meshKeysOf(g, 'plant_mesh'), effectsOf(g), lowRamOf(g, 'low_ram_place_part_mb'), lowRamOf(g, 'low_ram_img_cache_max_mb'), eventGateOf(g), imgParkOf(g), imgSupersedeOf(g), texSoftOf(g), eventWaitOf(g), textPatchOf(g), overlayBlockOf(g), nativeSceneOf(g), shaderFirstOf(g), earlyStoresOf(g), fpsTargetOf(g), s2nfgOf(g)].join('\\t') }.join('\\n')
 def lockOf = { String key -> def f = new File(repo, 'dm/gfx/tools/dmsh_chain.lock'); f.isFile() ? (f.readLines().find { it.startsWith(key + '\t') }?.split('\t')?.getAt(1) ?: 'unknown') : 'unknown' }
 
 android {

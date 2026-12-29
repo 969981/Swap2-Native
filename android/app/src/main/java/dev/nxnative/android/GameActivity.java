@@ -567,7 +567,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 }
             }
             if (!overlays.isEmpty()) env.add("DM_ROMFS_OVERLAY=" + String.join(":", overlays));
-            Lsfg.env(this, env);   // frame generation: the user's Lossless.dll and the settings
+            Lsfg.env(this, id, env);   // frame generation: the user's Lossless.dll and the settings, or S2NFG
             Fsr.env(this, env);   // FSR 1 upscaling (the in-game panel)
             GameGraphics.env(this, id, env);   // per-title choices, before the player's environment overrides
             S2nsr.env(this, id, env);   // S2NSR (the Upscaler on the NPU): QNN's runtime unpacked and the game's weights, where it is offered for this game (S2nsr.available)
@@ -658,7 +658,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 android.widget.Toast.makeText(this, getString(testApp() ? R.string.s2g_ga_env_refused_test : R.string.s2g_ga_env_refused, String.join(", ", refused)), android.widget.Toast.LENGTH_LONG).show();
             }
             if (testSave != null && diagRun == null) Native.note("[nxlaunch] test app: DM_SAVE from env-" + id + ".txt: " + testSave);
-            Native.note("frame generation: " + (Lsfg.on(this) ? "on" : "off") + "; " + Lsfg.note);
+            Native.note("frame generation: " + (Lsfg.on(this) ? "on" : "off") + (Lsfg.runsS2nfg ? ", S2NFG" : ", LSFG") + "; " + Lsfg.note);
             Native.note(gpuNote + " (picked in the launcher; a DM_VK_DRIVER line in env.txt wins, the host's [vk] driver line says which ran)");
             input = Native.hasInput();
             started = true;
