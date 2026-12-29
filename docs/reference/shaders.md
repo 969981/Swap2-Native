@@ -199,6 +199,10 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Cause:** the archive has a block table after its entries. Archives with `0x40` also put a path-hash table before the block table.
 - **Fix:** `kpka_blocks` locates the block table and `kpka_data` reads block-backed entries as stored or Zstandard blocks. Ported from [Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative/commit/fb8fcd486cd22151f416d5321e4be8a47039fb94).
 - **Switch 2 shader records:** `sdf_layout` recognizes the NVN2 entry layout with either a 0x58- or 0x60-byte stage header. `ocio_shaders` reads the shader records in OpenColorIO entries.
+- **Symptom:** `[RED] …pak#…: the SDF entries fit 0 of the 3 known layouts (its shaders are left out)` for every non-empty SDF file, then `shaders: 0` and no library.
+- **Cause:** STREET FIGHTER 6 keeps Monster Hunter Rise's 0x108-byte entries from +0x10 but gives each stage record PRAGMATA's 0x58-byte header (lengths at +8); Kunitsu-Gami has PRAGMATA's 0x110-byte entries from +0x10. Neither was among the three layouts.
+- **Fix:** `SDF_LAYOUTS` has five layouts (`(0x10, 0x108, 8, 0x58)` and `(0x10, 0x110, 8, 0x58)` added, ported from upstream nxnative `kpka.py`); an offset into the entry table no longer fits, and when more than one layout fits, the one whose stage records match their entry slots (`_stage_matches`: the NVN2 control section's stage or the SPH's) is taken. Resident Evil Requiem's tables come out byte for byte as before.
+- **Found on:** [STREET FIGHTER 6](../../dm/games/040078001CCF6000/README.md): 78,835 shaders from 28 non-empty SDF files.
 - **Found on:** [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md): 63,111 shaders (30,233 vertex, 21,475 pixel, 11,271 compute, 53 geometry, 33 hull, 46 domain) and 102,345 pairs, in 5 s with 12 jobs.
 
 ### Shader records in Snowdrop SDF data slices
