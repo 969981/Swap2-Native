@@ -57,6 +57,15 @@ class TextPatch(unittest.TestCase):
         rows = [r.split('\t') for r in game.runtime(g).splitlines() if r.startswith('TEXT_PATCH\t')]
         self.assertEqual(rows[1], ['TEXT_PATCH', 'x', 'cave', BUILD, str(0x14), '0', str(0x1400103b)])
 
+    def test_nro_row(self):   # an NRO of the pack is not among the profile's modules (Mario Tennis Fever's near_shadow_half)
+        h = game.header(synthetic(f'text_patch\tx\tnro0\t{BUILD}\t0x100\t0xd503201f\t0xd503201f\n'))
+        self.assertIn('{"x", "nro0", "' + BUILD + '", 0x100, 0xd503201f, 0xd503201f}', h)
+
+    def test_every_profile_is_taken(self):   # a profile game.py refuses stops the game's preparation on the phone at its last step
+        for d in sorted((REPO / 'dm/games').glob('[0-9A-F]' * 16)):
+            with self.subTest(profile=d.name):
+                g = game.load(d.name); game.header(g); game.runtime(g)
+
     def test_without_the_key(self):
         g = synthetic('')
         self.assertIn('#define DM_GAME_NTEXT_PATCH 0', game.header(g))
@@ -64,6 +73,7 @@ class TextPatch(unittest.TestCase):
 
     def test_refused(self):
         for row in (f'x\tother\t{BUILD}\t0x100\t0xd503201f\t0xd503201f',      # not one of the profile's modules
+                    f'x\tnrox\t{BUILD}\t0x100\t0xd503201f\t0xd503201f',       # nor an NRO's name
                     f'X\tmain\t{BUILD}\t0x100\t0xd503201f\t0xd503201f',        # name: lowercase letters, digits, _
                     f'x\tmain\t{BUILD}\t0x102\t0xd503201f\t0xd503201f',        # not a word's offset
                     f'x\tmain\t{BUILD}\t0x100\t0xd50320\t0xd503201f',          # the word must be 8 hex digits
