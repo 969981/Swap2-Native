@@ -45,6 +45,7 @@ static void pause_point(void) { while (atomic_load_explicit(&g_pso_paused, memor
 static inline uint64_t fnv(const void *p, size_t n, uint64_t h) { return vka_pw_fnv(p, n, h); }
 _Static_assert(VKA_PW_TOPO_MAX == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST && VKA_PW_POLY_MAX == VK_POLYGON_MODE_POINT && VKA_PW_LOGIC_MAX == VK_LOGIC_OP_SET
                && VKA_PW_BLENDF_MAX == VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA && VKA_PW_BLENDOP_MAX == VK_BLEND_OP_MAX && VKA_PW_FS_VARIANT_MAX == VKA_FS_RETYPE, "vka_pwlist.h bounds");
+_Static_assert(VKA_GKEY_RT_STAGE_BINDINGS == DMSH_VK_STAGE_BINDINGS && VKA_GKEY_RT_RANGES == DMSH_VK_STAGE_FS + 1, "vka_gkey.h retype ranges are set 0's stage ranges");
 
 // A small map from a byte key to a value (layouts, pipelines): open addressing on the key's hash, keys copied
 typedef struct { uint64_t h; void *key; void *val; } ment;
@@ -673,11 +674,14 @@ static void fout_masks(const vka_shader *fs, const vka_gkey *k, uint32_t *um, ui
 // is the shader's only one. After Erick's Ocarina fork (f2b70e5, a52a663: the idea; the reading here is pf_pass's early-test rule, vka_spvpatch.c), for every game.
 // DM_VK_FS_ELIDE=0 (read when a pipeline is made; default 1): the pixel shader always, as before
 static _Atomic uint64_t g_fs_elided;
-static int fs_elide(vka_shader *fs, const vka_gkey *k) {
+static int fs_elide_q(vka_shader *fs, const vka_gkey *k) {   // (the question alone: vka_pso_stage_id asks it too)
     if (!fs || k->a2c || !VKA_ENV("DM_VK_FS_ELIDE", 1)) return 0;
     for (int i = 0; i < k->ncolor && i < 8; i++) if (k->att[i].mask) return 0;
     int kind = vka_shader_fs_inert(fs);
-    if (kind != 1 && !(kind == 2 && (!k->alpha_func || k->alpha_func == NVN_ALPHA_FUNC_ALWAYS))) return 0;
+    return kind == 1 || (kind == 2 && (!k->alpha_func || k->alpha_func == NVN_ALPHA_FUNC_ALWAYS));
+}
+static int fs_elide(vka_shader *fs, const vka_gkey *k) {
+    if (!fs_elide_q(fs, k)) return 0;
     uint64_t n = atomic_fetch_add(&g_fs_elided, 1) + 1;
     if (n == 1 || !(n & (n - 1))) VLOG("pixel shaders left out: %llu pipelines whose colour writes are masked and whose pixel shader does nothing else (DM_VK_FS_ELIDE=0: kept)", (unsigned long long)n);
     return 1;
@@ -690,7 +694,24 @@ static int fs_elide(vka_shader *fs, const vka_gkey *k) {
 static void gkey_blendless(vka_gkey *k) {
     for (int i = 0; i < 8; i++) { uint8_t m = k->att[i].mask ? 0xf : 0; memset(&k->att[i], 0, sizeof k->att[i]); k->att[i].mask = m; }
 }
-// 0 = a stage's module is missing (logged by vka_shader_module)
+// The module pstate_fill asks slot's shader for under key k, as its identity (what, a, b: vka_shader.c img_words), before the getter's own fallback (img_words follows
+// it): 0 = the slot is left out of the pipeline (an inert pixel shader: fs_elide). vka_draw.c gfx_retype_key asks whether that module takes the draw's retyped images,
+// so the draw binds integer views only where the pipeline's module reads them as integers. Keep it in step with pstate_fill's choice below
+int vka_pso_stage_id(vka_shader *const sh[VKA_NSTAGE], int slot, const vka_gkey *k, uint32_t *what, uint32_t *a, uint32_t *b) {
+    vka_shader *s = slot >= 0 && slot < VKA_NSTAGE ? sh[slot] : NULL;
+    *what = 16 + DMSH_VK_MOD_BASE; *a = *b = 0;
+    if (!s) return 0;
+    int fs = slot == 1;
+    if (fs && fs_elide_q(s, k)) return 0;
+    uint32_t fu = 0, fsm = 0; if (fs && k->fs_variant == VKA_FS_RETYPE) fout_masks(s, k, &fu, &fsm);
+    if (slot == 0 && (k->vin_u | k->vin_s)) { *what = 1; *a = k->vin_u; *b = k->vin_s; }
+    else if (slot == 2 && k->gs_fx) *what = 2;
+    else if (fs && k->fs_variant == VKA_FS_RETYPE && (fu | fsm)) { *what = 3; *a = fu; *b = fsm; }
+    else *what = 16 + (uint32_t)(fs && k->fs_variant != VKA_FS_RETYPE ? k->fs_variant : DMSH_VK_MOD_BASE);
+    if (fs && k->early_bounds && k->fs_variant != VKA_FS_RETYPE) { *what = 5; *a = k->fs_variant; *b = 0; }
+    return 1;
+}
+// 0 = a stage's module is missing (logged by vka_shader_module), or its retyped images' module (vka_shader_img_gfx_module)
 static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k) {
     memset(P, 0, sizeof *P);
     // Stages: vertex, tess control, tess evaluation, geometry, fragment; the GL depth constant on the last of the first four. A mesh pipeline (NVN2 task and mesh programs,
@@ -711,7 +732,7 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         }
         int fs = order[i] == 1, gl = k->gl_depth && order[i] == last_pre && (s->e->flags & DMSH_VK_F_GL_DEPTH);
         uint32_t fu = 0, fsm = 0; if (fs && k->fs_variant == VKA_FS_RETYPE) fout_masks(s, k, &fu, &fsm);
-        VkShaderModule mod; struct { const vka_shader *s; uint32_t what, a, b, late; } id = {s, 0, 0, 0, 0};   // (the caller holds the modules: vka_shader_hold)
+        VkShaderModule mod; struct { const vka_shader *s; uint32_t what, a, b, late; uint64_t ru, rs; } id = {s, 0, 0, 0, 0, 0, 0};   // (the caller holds the modules: vka_shader_hold)
         if (order[i] == 0 && (k->vin_u | k->vin_s)) { mod = vka_shader_vin_module(s, k->vin_u, k->vin_s); id.what = 1; id.a = k->vin_u; id.b = k->vin_s; }
         else if (order[i] == 2 && k->gs_fx) { mod = vka_shader_gs_module(s); id.what = 2; }
         else if (fs && k->fs_variant == VKA_FS_RETYPE && (fu | fsm)) { mod = vka_shader_fout_module(s, fu, fsm); id.what = 3; id.a = fu; id.b = fsm; }
@@ -719,6 +740,18 @@ static int pstate_fill(pstate *P, vka_shader *const sh[VKA_NSTAGE], const vka_la
         if (fs && k->early_bounds && k->fs_variant != VKA_FS_RETYPE) { VkShaderModule em = vka_shader_early_module(s, k->fs_variant); if (em) { mod = em; id.what = 5; id.a = k->fs_variant; } }
         if (!mod && order[i] == 2 && k->gs_fx) { mod = vka_shader_module(s, DMSH_VK_MOD_BASE); id.what = 16 + DMSH_VK_MOD_BASE; }   // no module with the claim (logged): the shader as it is
         if (!mod) return 0;
+        // The stage's float images bound to integer textures (the key's tex_u / tex_s, vka_draw.c img_retype_of): that module with them retyped (vka_shader_img_gfx_module).
+        // Task and mesh stages use the binding ranges of tess control and vertex (dmsh_abi_vk.h). Not made (logged): no pipeline, since the draw binds integer views
+        // there (it asked this module first: vka_pso_stage_id, vka_draw.c gfx_retype_key), which the unretyped module would read as float images (undefined)
+        int rg = s->e->stage == DMSH_VK_STAGE_TS ? DMSH_VK_STAGE_TCS : s->e->stage == DMSH_VK_STAGE_MS ? DMSH_VK_STAGE_VS : (int)s->e->stage;
+        if (rg >= 0 && rg < VKA_GKEY_RT_RANGES && (k->tex_u[rg] | k->tex_s[rg])) {
+            vka_imgrt rt; vka_gkey_rt_get(k, rg, rt.b, VKA_IMGRT_MAX);
+            if (rt.b[0]) {   // (none: every bit set in both masks, which no draw writes)
+                VkShaderModule rm = vka_shader_img_gfx_module(s, id.what, id.a, id.b, &rt);
+                if (!rm) return 0;
+                mod = rm; id.ru = k->tex_u[rg]; id.rs = k->tex_s[rg];
+            }
+        }
         // A pixel module that reports its pool reads was given early depth tests where they give the late ones' result; alpha to coverage, or its alpha test on, takes the
         // twin without them (vka_shader.c "Texture pool reads")
         if (fs) { VkShaderModule m0 = mod; mod = vka_shader_pfb_pick(mod, k->a2c, k->alpha_func); id.late = mod != m0; }
@@ -921,6 +954,8 @@ static void bb_mem(uint64_t *avail_kb, uint64_t *rss_kb) {
     fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
     if (fd >= 0) { ssize_t n = read(fd, b, 127); close(fd); if (n > 0) { b[n] = 0; char *e; strtoull(b, &e, 10); *rss_kb = strtoull(e, NULL, 10) * (uint64_t)(sysconf(_SC_PAGESIZE) / 1024); } }
 }
+// A build of the frame path's own (not a background thread's) is inside the driver now: a pool's give-back tells a long compile from a standstill by it (vka_backwait.h)
+int vka_pso_frame_building(void) { for (int i = 0; i < NBUILD; i++) if (atomic_load(&g_build[i].tid) > 0 && !atomic_load(&g_build[i].spec)) return 1; return 0; }
 static int bb_busy(void) { for (int i = 0; i < NBUILD; i++) if (atomic_load(&g_build[i].tid) > 0) return 1; return 0; }
 static void bb_tick(void) {
     bb_file *f = g_bb; if (!f) return;
@@ -1645,7 +1680,7 @@ static uint8_t *g_pw_buf; static size_t g_pw_len, g_pw_cap; static uint32_t g_pw
 static uint64_t *g_pw_set; static size_t g_pw_setcap, g_pw_setn;   // their hashes
 static uint8_t *g_pw_load; static size_t g_pw_load_len; static uint32_t g_pw_load_n;   // the loaded records, read by the prewarm threads (not changed after pw_load)
 static _Atomic uint32_t g_pw_next, g_pw_next_mesh, g_pw_tix, g_pw_done, g_pw_made, g_pw_had, g_pw_bad; static int g_pw_threads; static uint64_t g_pw_t0; static uint32_t g_pw_seed_n;
-static _Atomic uint64_t g_pw_memwait_ns, g_pw_heavywait_ns;
+static _Atomic uint64_t g_pw_memwait_ns, g_pw_heavywait_ns, g_pw_turnwait_ns;   // (turn: at g_warm_gate, warm_limit; summed over the threads)
 static size_t pw_size(const pwrec *r) { return vka_pw_size(r); }
 static int pw_set_add(uint64_t h) {   // 1 = new
     if (!h) h = 1;
@@ -2166,7 +2201,7 @@ static void *pw_main(void *a) {
         atomic_fetch_add(&g_pw_seen, 1);
         uint64_t gate_start = now_ns();
         vkc_enter(&g_warm_gate, warm_limit, NULL);
-        atomic_fetch_add(&g_pw_memwait_ns, now_ns() - gate_start);
+        atomic_fetch_add(&g_pw_turnwait_ns, now_ns() - gate_start);
         pwrec r; memcpy(&r, g_pw_load + offs[i], sizeof r);
         const uint8_t *kb = g_pw_load + offs[i] + sizeof r;
         vka_shader *sh[VKA_NSTAGE]; memset(sh, 0, sizeof sh); int bad = !vka_pw_rec_ok(&r, kb), skip = 0; uint64_t stale = 0;
@@ -2267,6 +2302,8 @@ static void *pw_main(void *a) {
         // The recorded keys done: the hold ends here, as before, unless the mesh compute prediction has programs left and its share of the hold has not passed
         // (DM_VK_MESH_PREDICT_HOLD_S from the hold's start; prep_watch ends it then)
         if (!g_mp_n || atomic_load(&g_mp_next) >= g_mp_n || atomic_load(&g_mp_full) || mp_hold_over()) prep_end("every key taken");
+        // (apart from the wait for memory below: with one compile at a time, Turnip's default, three of four threads always stand here)
+        VLOG("prewarm: the threads waited %.1f s, summed, for one of the prewarm's compiles to end (DM_VK_PREWARM_CONCURRENCY) or for a pipeline the game was waiting for", atomic_load(&g_pw_turnwait_ns) / 1e9);
         VLOG("prewarm: %u of %u pipeline keys in %.1f s on %d threads: %u made, %u already there, %u dropped; the frame path waited %.0f ms for them; threads waited %.1f s for memory, "
              "%.1f s for a long compile (DM_VK_PREWARM_HEAVY_MS), %.1f s for their turn at the gate",
              (unsigned)(atomic_load(&g_pw_made) + atomic_load(&g_pw_had) + atomic_load(&g_pw_bad)), n, (now_ns() - g_pw_t0) / 1e9, g_pw_threads, (unsigned)atomic_load(&g_pw_made),
@@ -2786,6 +2823,13 @@ static gval *cs_obtain(vka_shader *cs, const vka_layout *lay, const vka_imgrt *r
             uint32_t from = i * step; VkSpecializationMapEntry me = {VKCS_SPEC_FIRST, 0, 4}; VkSpecializationInfo si = {1, &me, 4, &from};
             if (parts > 1) ci.stage.pSpecializationInfo = &si;
             int bs = build_begin("compute pipeline", cs->key, 0); r = pc_cs(g_pc, &ci, i ? &more[i - 1] : &p); build_end(bs, r);
+            // A compiler that gives up (VK_ERROR_UNKNOWN on a valid module) is asked again without its optimisations: a slower program instead of none. Qualcomm 891.17 does it on
+            // two of Ocarina of Time's mesh programs. docs/reference/shaders.md "A compute program the driver's compiler gives up on"
+            if (r == VK_ERROR_UNKNOWN && !(ci.flags & VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT) && VKA_ENV("DM_VK_CS_NOOPT", 1)) {
+                ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;   // (the other parts of a cut workgroup too)
+                bs = build_begin("compute pipeline", cs->key, 0); r = pc_cs(g_pc, &ci, i ? &more[i - 1] : &p); build_end(bs, r);
+                static _Atomic int nn; if (atomic_fetch_add(&nn, 1) < 16) VLOG("compute pipeline %016llx: the driver's compiler gave up on it; without optimisations: %s (%d)", (unsigned long long)cs->key, r ? "not made either" : "made", r);
+            }
         }
         if (r && more) {   // a part that was not made: none of them runs
             if (p) vk.vkDestroyPipeline(V.dev, p, NULL);

@@ -43,6 +43,14 @@ from romfs import os, open
 PAK_MAGIC, ARCHIVE_VERSION = 0x5A6F12E1, 2
 JOB_MAGIC, OUT_MAGIC = 0x4a4f4d44, 0x524f4d44   # "DMOJ", "DMOR" (hle_oodle.c)
 FREQ = {0: 'vs', 1: 'hs', 2: 'ds', 3: 'ps', 4: 'gs', 5: 'cs'}   # EShaderFrequency (the archive's frequency census: 0 vertex, 3 pixel, 5 compute)
+# EShaderFrequency of the engines with NVN2 (Switch 2) archives, whose records name their stage themselves (shader_split.py ue_shaders takes the numbering all of an archive's records agree with):
+# Unreal Engine 5 (Mesh and Amplification in place of Hull and Domain: Orbitals, Yoshi and the Mysterious Book), and Unreal Engine 4.26 with Mesh and Amplification inserted after Vertex
+# (FINAL FANTASY VII REBIRTH's engine branch: 0 vertex 2,971, 1 mesh 4,104, 5 pixel 5,759, 6 geometry 34, 7 compute 14,797 shaders in its two archives)
+NVN2_FREQ = ({**FREQ, 1: 'ms', 2: 'ts'}, {0: 'vs', 1: 'ms', 2: 'ts', 3: 'hs', 4: 'ds', 5: 'ps', 6: 'gs', 7: 'cs'})
+
+def nvn2_freq(pairs):
+    """The NVN2_FREQ numbering every (frequency, stage) pair agrees with, or None"""
+    return next((n for n in NVN2_FREQ if all(n.get(f) == s for f, s in pairs)), None)
 
 _cc = None
 def aes_decrypt(key, data):

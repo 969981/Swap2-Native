@@ -5,6 +5,7 @@
 // Per-primitive fragment values duplicated by the mesh fallback's pulling vertex stage:
 // PerPrimitiveEXT becomes Flat and the mesh extension/capability are removed in place.
 int vka_spv_mesh_fragment(uint32_t *w, size_t *nw);
+uint32_t *vka_spv_mesh_primitive_id(const uint32_t *w, size_t nw, uint32_t location, size_t *on);
 uint32_t *vka_spv_nan_preserve(const uint32_t *w, size_t nw, size_t *out_nw);   // SignedZeroInfNanPreserve 32 on each entry point; NULL = unchanged (vka_dev.c host_csm)
 // The vertex module w (nw words) with the vec4 float Input variables at the locations of umask retyped as uvec4 and those of smask as ivec4, every load of them bit-cast back
 // to float: the shader then sees the integer register bits Maxwell's fetch gives an integer format. A malloc'd copy (*out_nw words), or NULL with the reason in err
@@ -21,9 +22,15 @@ uint32_t *vka_spv_gs_fill(const uint32_t *w, size_t nw, size_t *out_nw, char *er
 // A pixel shader's float colour outputs at the locations of umask / smask as unsigned / signed integers of their bits (each store bit-cast), for integer attachments: malloc'd
 // (*out_nw words), NULL with the reason in err (vka_spvpatch.c)
 uint32_t *vka_spv_fout_retype(const uint32_t *w, size_t nw, uint32_t umask, uint32_t smask, size_t *out_nw, char *err, size_t errn);
+// A pixel shader writing exactly colours 0 and 1 with its output 1 moved to Location 0, Index 1: the second source of dual-source blending (NVN's SRC1 factors read output 1;
+// Vulkan reads only Location 0 Index 1). The same edit as vk_android_spv.py dual_source, for a library built without the profile's dual_want.tsv row: malloc'd (*out_nw words),
+// NULL with the reason in err (vka_spvpatch.c)
+uint32_t *vka_spv_dual_source(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn);
 // An image to retype (vka_spv_img_retype): the variable at descriptor set / binding, its class (1 unsigned, 2 signed integer) and, for a storage image, the SPIR-V Image
-// Format to declare (0: keep Unknown; else one of that class: Rgba32i 21 ... R8i 29, Rgba32ui 30 ... R8ui 39). A sampled image takes 0 (it keeps Unknown)
-typedef struct { uint32_t set, binding; uint8_t cls, fmt; } vka_spv_imgsel;
+// Format to declare (0: keep Unknown; else one of that class: Rgba32i 21 ... R8i 29, Rgba32ui 30 ... R8ui 39). A sampled image takes 0 (it keeps Unknown).
+// nosep: refuse a filtered sample (implicit, explicit or projective; a gather and a fetch are kept) of it through OpSampledImage with a separate sampler, whose binding the
+// replay cannot give the nearest twin (it does not know which image the sampler goes with), so it may filter an integer view linearly (graphics stages set it)
+typedef struct { uint32_t set, binding; uint8_t cls, fmt, nosep; } vka_spv_imgsel;
 // The float storage images of format Unknown and the float sampled images (combined or separate; or arrays of them) at sel (nsel, at most 8) as integer images of that
 // class (and format), each read, fetch, sample and gather bit-cast back to float and each written texel bit-cast to the integer vector, for integer textures bound to
 // formatted surface operations and texture reads; a depth comparison on one is refused: malloc'd (*out_nw words), NULL with the reason in err (vka_spvpatch.c)
@@ -35,7 +42,10 @@ uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, const vka_spv_imgsel 
 // depth test after shading). alpha_spec: the SpecId of the alpha test's function (DMSH_VK_SPEC_ALPHA_FUNC). A malloc'd copy (*out_nw words; *sites the reads given code;
 // *early 0 no mode added, 1 added and right for every pipeline without alpha to coverage, 2 added and right only with the alpha test off too); NULL with err empty when
 // the module reads no pool, NULL with the reason in err when it cannot take the code (the module is then used as it is: its pool reads report nothing)
-enum { VKA_PFB_VTX_STORES = 1, VKA_PFB_EARLY = 2 };
+// VKA_PFB_EARLY_STORE (with VKA_PFB_EARLY): a pixel shader's own writes to memory do not keep its tests late either (vka_shader.c "Early depth tests for pixel shaders that
+// store"), and a module that reads no pool but has such writes is returned with the mode alone (*sites 0); *early then has
+// VKA_PFB_STORES added to its 1 or 2 when the module has such writes. VKA_PFB_NO_FB: no feedback code, only the mode
+enum { VKA_PFB_VTX_STORES = 1, VKA_PFB_EARLY = 2, VKA_PFB_EARLY_STORE = 4, VKA_PFB_NO_FB = 8, VKA_PFB_STORES = 4 };
 // Whether a pixel shader's only effect is its colour outputs: no discard, demote or terminate, no depth, sample mask or stencil export (built-in or execution mode), no
 // write to memory (buffers, images, atomics; a store through a pointer of unknown class counts). 1: always; 2: when the alpha test is off (its one discard is the module's
 // only one, under the SpecId alpha_spec constant: DMSH_VK_SPEC_ALPHA_FUNC); 0: it has another effect, or the module is not a pixel shader or cannot be read. A pipeline
@@ -85,5 +95,7 @@ uint32_t *vka_spv_early_bounds(const uint32_t *w, size_t nw, size_t *out_nw);
 uint32_t *vka_spv_local_selects(const uint32_t *w, size_t nw, size_t *out_nw);
 // A compute reduction whose lanes return between workgroup barriers, made to reach every barrier with the retired lanes' work skipped. NULL: not of that form
 uint32_t *vka_spv_reduction_barriers(const uint32_t *w, size_t nw, size_t *out_nw);
+// A compute module that asks for round-robin wave scheduling (dxil-spirv quirk 15), so the resident workgroups of a dispatch all make progress. NULL: already there
+uint32_t *vka_spv_cs_fair(const uint32_t *w, size_t nw, size_t *out_nw);
 // 1 = the module's subgroup operations are shuffles only and it reads no subgroup built-in but its lane: right at any subgroup size of 32 lanes or more
 int vka_spv_only_shuffles(const uint32_t *w, size_t nw);

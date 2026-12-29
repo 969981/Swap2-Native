@@ -464,16 +464,29 @@ def site_br_call(ins):
     return start
 
 def site_sysreg_read(ins, kind):
-    """mrs xN, tpidr_el0 / tpidrro_el0 → xN = thread slot value."""
+    """mrs xN, tpidr_el0 / tpidrro_el0 → xN = thread slot value. With N = 18 the value goes to the guest's x18, thread slot K18, which every x18 site reads (FINAL FANTASY VII REBIRTH's
+    main reads a thread-local variable through mrs x18, tpidr_el0 and ldr w9, [x18, x0]); written into the host's x18, the next x18 site read a stale slot"""
     N = ins.bytes[0] & 31
+    if N == 18: return site_x18_move(ins, kind, 'K18')
     tmp = 16 if N != 16 else 17
     start = here()
     emit(STUR(tmp, 31, -16)); emit_tp(N); emit_slot_addr(N, tmp, kind); emit(LDRX(N, N)); emit(LDUR(tmp, 31, -16))   # tmp is saved by borrowing the red zone
     emit(B(here(), ins.address + 4))
     return start
 
+def site_x18_move(ins, src, dst):
+    """thread slot dst = thread slot src, for a system register read into x18 (src: the register's slot, dst K18) or written from it (src K18, dst KTLS); x15-x17 are saved in the red zone"""
+    start = here()
+    emit(STP(16, 17, 31, -16)); emit(STUR(15, 31, -24))
+    emit_tp(16); emit_slot_addr(16, 17, src); emit(LDRX(15, 16))
+    emit_tp(16); emit_slot_addr(16, 17, dst); emit(STRX(15, 16))
+    emit(LDUR(15, 31, -24)); emit(LDP(16, 17, 31, -16))
+    emit(B(here(), ins.address + 4))
+    return start
+
 def site_tpidr_write(ins):
     N = struct.unpack('<I', ins.bytes)[0] & 31
+    if N == 18: return site_x18_move(ins, 'K18', 'KTLS')   # msr tpidr_el0, x18: the guest's x18 is its thread slot
     (T,) = pick({N}, 1)
     start = here()
     emit(0xF81F0000 | (31 << 5) | T)           # stur xT,[sp,#-16]

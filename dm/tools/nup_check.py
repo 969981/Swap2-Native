@@ -139,6 +139,7 @@ def check(a, say):
             print(f'progress {min(done[0], total)} {total} verify', flush=True)
             if a.cancel and os.path.exists(a.cancel): raise Stop
         if broke: raise broke[0]
+        print(f'progress {min(done[0], total)} {total} verify', flush=True)   # the last count: a small file is read before the loop above prints one
     except (Stop, KeyboardInterrupt):
         say(); say('RESULT: STOPPED - the check did not finish.')
         return STOPPED

@@ -84,6 +84,29 @@ int main(void) { @autoreleasepool {
         check("B handle array: sampler kind", NVN_RB_SAMPU, r.b[3].kind); check("B handle array: sampler n", 32, r.b[3].n); check("B handle array: bindless", 1, r.bindless);
         printf("%-60s %s\n", "B array of 32 handles in uniform slot 11 (texture + sampler)", fail == f1 ? "✓" : "✗");
     }
+    {   int f1 = fail;   // a texture and its sampler in two words of a game bank (FINAL FANTASY VII REBIRTH's tonemap 971bb236477c35ae_b: one sampler word at byte 64 of c[3], named first in some pairs): each entry learns the pair's other word from its name
+        NSDictionary *j = @{@"route": @"B", @"bindings": @[
+            @{@"kind": @"tex_ubo", @"reg": @0, @"off": @0, @"arg_id": @3, @"msl_name": @"fp_t_cb3_0", @"msl_type": @"texture3d<float>"},
+            @{@"kind": @"samp_ubo", @"reg": @0, @"off": @0, @"arg_id": @4, @"msl_name": @"fp_t_cb3_0Smplr", @"msl_type": @"sampler"},
+            @{@"kind": @"tex_ubo", @"reg": @0, @"off": @8, @"arg_id": @5, @"msl_name": @"fp_t_cb262147_10040002", @"msl_type": @"texture2d<float>"},
+            @{@"kind": @"samp_ubo", @"reg": @0, @"off": @64, @"arg_id": @6, @"msl_name": @"fp_t_cb262147_10040002Smplr", @"msl_type": @"sampler"},
+            @{@"kind": @"tex_ubo", @"reg": @0, @"off": @64, @"arg_id": @11, @"msl_name": @"fp_t_cb262147_10020010", @"msl_type": @"texture2d<float>"},
+            @{@"kind": @"samp_ubo", @"reg": @0, @"off": @32, @"arg_id": @12, @"msl_name": @"fp_t_cb262147_10020010Smplr", @"msl_type": @"sampler"},
+            @{@"kind": @"samp_ubo", @"reg": @0, @"off": @64, @"arg_id": @19, @"msl_name": @"fp_t_cb262147_10040002Smplr_w", @"msl_type": @"sampler", @"border_bit": @0},
+            @{@"kind": @"samp_ubo", @"reg": @0, @"off": @32, @"arg_id": @22, @"msl_name": @"fp_t_cb262147_10020010Smplr_w", @"msl_type": @"sampler", @"border_bit": @1},
+            @{@"kind": @"tex_ubo", @"reg": @1, @"off": @8, @"arg_id": @23, @"msl_name": @"fp_t_cb327683_10040002", @"msl_type": @"texture2d<float>"},        // texture word in c[3] by its name, but the entry says slot 1: not taken
+            @{@"kind": @"tex_ubo", @"reg": @0, @"off": @8, @"arg_id": @24, @"msl_name": @"fp_t_cb327683_10040002", @"msl_type": @"texture2d<float>"},        // sampler word in c[4]
+            @{@"kind": @"tex_ubo", @"reg": @0, @"off": @8, @"arg_id": @25, @"msl_name": @"fp_t_cb262147_20040002", @"msl_type": @"texture2d<float>"}]};      // handle type 2: not a pair of handles
+        check("B handle pair: conversion succeeds", 0, nvn_refl_from_json(j, &r, err, sizeof err));
+        check("B handle pair: one word, texture", 0, r.b[0].soff); check("B handle pair: one word, sampler", 0, r.b[1].soff);
+        check("B handle pair: texture at 8, other word 64", 65, r.b[2].soff); check("B handle pair: its slot", 0, r.b[2].sreg); check("B handle pair: sampler at 64, other word 8", 9, r.b[3].soff);
+        check("B handle pair: texture named at 64, other word 32", 33, r.b[4].soff); check("B handle pair: sampler named at 32, other word 64", 65, r.b[5].soff);
+        check("B handle pair: twin of the sampler at 64", 9, r.b[6].soff); check("B handle pair: twin of the sampler named at 32", 65, r.b[7].soff); check("B handle pair: the twins stay twins", 2, r.b[7].bw);
+        check("B handle pair: a name that is not the entry's word", 0, r.b[8].soff);
+        check("B handle pair: other word in another slot", 65, r.b[9].soff); check("B handle pair: that slot", 1, r.b[9].sreg);
+        check("B handle pair: another handle type", 0, r.b[10].soff);
+        printf("%-60s %s\n", "B texture + sampler in two words of a uniform buffer", fail == f1 ? "✓" : "✗");
+    }
     {   int f1 = fail;
         NSDictionary *b1 = @{@"route": @"B", @"bindings": @[@{@"kind": @"foo", @"arg_id": @0, @"msl_name": @"x", @"msl_type": @"constant _16*"}]};
         NSDictionary *b2 = @{@"route": @"B", @"bindings": @[@{@"kind": @"tex", @"reg": [NSNull null], @"arg_id": @0, @"msl_name": @"fp_t_x", @"msl_type": @"texture2d<float>"}]};

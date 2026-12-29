@@ -182,8 +182,12 @@ typedef struct { int32_t face, value_mask, mask, ref, which; } p_stencil;  // wh
 typedef struct { float factor, units, clamp; } p_poly_offset;
 // p_draw.prim of an NVN2 nvnCommandBufferDrawMeshTasks (first, count: task workgroups, or mesh workgroups for a program without a task shader): outside NVN's primitives.
 // Recorded on Android only, where the Vulkan replay draws it through a mesh pipeline (vka_draw.c); the Mac host keeps the unimplemented stub (after switch2mac, MIT).
-// ind != 0: nvnCommandBufferDrawMeshTasksIndirect, the GPU's {count, first} record (8 bytes) at that address, and the draw record's own first and count are 0
+// ind != 0: nvnCommandBufferDrawMeshTasksIndirect, the GPU's {count, first} record (8 bytes) at that address, and the draw record's own first and count are 0.
+// pad != 0 (NVN_MESH_3D): the 3D forms, VK_EXT_mesh_shader's shape. nvnCommandBufferDrawMeshTasks3D(x, y, z): first 0, count x * y * z, mdi_max x (the first
+// dimension's count, which the mesh program divides its workgroup index by: vka_bind.h VKA_C0_MESH_GROUPS_X). nvnCommandBufferDrawMeshTasks3DIndirect: ind the
+// GPU's {x, y, z} record (12 bytes). Such a record is written whole (hle_nvn.c rec_draw), as an indirect one
 #define NVN_PRIM_MESH 0x100
+#define NVN_MESH_3D 1
 typedef struct { int32_t prim, first, count, instances, base_instance; uint64_t ind; uint64_t mdi_cnt; int32_t mdi_i, pad; uint32_t mdi_max, mdi_stride; } p_draw;   // instances 0 counts as 1; ind != 0: DrawArraysIndirect, the arguments are read by the GPU from that address; mdi_cnt != 0: draw mdi_i of an indirect-count multi-draw (drawn only while mdi_i < the u32 at mdi_cnt)
 typedef struct { int32_t prim, itype, count, base_vertex, base_instance, instances; uint64_t ibuf, ind; uint64_t mdi_cnt; int32_t mdi_i, pad; uint32_t mdi_max, mdi_stride; } p_draw_idx;   // ind != 0: DrawElementsIndirect, {count, instances, first index, base vertex, base instance} read by the GPU from that address; mdi_cnt: as in p_draw
 // A draw record stops before ind unless it is an indirect draw or a multi-draw (hle_nvn.c rec_draw); read it with draw_rec / draw_idx_rec, which give the missing fields as 0.

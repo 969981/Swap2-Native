@@ -42,7 +42,7 @@ the rest after it is unambiguous. Tools take these wherever they take the matchi
   disk: in Donkey Kong Bananza the compressed files are 5.6 GiB that zstd shrinks by only 13 %, so a disk cache would give
   back what compression saved; the largest is 53 MiB and only 8 are over 16 MiB (one decompresses in tens of ms).
 - zstd: `DM_NUP_ZSTD` (android/host/CMakeLists.txt, the unit tests) links dm/third_party/zstd. The Mac and iOS hosts are
-  built without it: raw files read, a compressed file fails to open with a red line.
+  built with it too since 2026-12-23 (dm/host/Makefile ZSTD_OBJ; the iOS build takes the same compile commands).
 - Tests: `make -C dm/host/tests GAME=<id> run` (t_fs "NUP container": a .nup written in C from the spec). Against a real
   dump: `build/t_nup_dump <file>.nup:<selector>/romfs <that package's RomFS folder>` reads every file through hle_fs.c and
   compares it (DKB update 458752: 77,342 files, 8.55 GiB, all equal; base and DLC too).

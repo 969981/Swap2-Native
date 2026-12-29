@@ -85,6 +85,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_deadly
 	$(B)/t_android_meshpred
 	$(B)/t_android_rtown
+	$(B)/t_android_vpool
 	$(B)/t_android_hostmem
 	$(B)/t_android_gbar
 	$(B)/t_android_ubq
@@ -115,6 +116,21 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_lse_unaligned
 	$(B)/t_audio_instream
 	$(B)/t_sa_align
+	$(B)/t_arbitrate_lock
+	$(B)/t_android_spvpatch
+	$(B)/t_android_pend_race
+	$(B)/t_android_gwin
+	$(B)/t_android_join
+	$(B)/t_android_rb
+	$(B)/t_android_t2tpath
+	$(B)/t_android_tstick
+	$(B)/t_android_driverpath
+	$(B)/t_android_sparsebatch
+	$(B)/t_android_drawtex
+	$(B)/t_android_backwait
+	$(B)/t_android_qsched
+	$(B)/t_android_texown
+	$(B)/t_android_relist
 run: $(B)/t_nro
 run: $(B)/t_symbols
 $(B)/t_symbols: t_symbols.c ../hle.c ../loader.c ../hle.h ../dm.h $(GAME_H) | $(B)
@@ -274,7 +290,6 @@ $(B)/t_condvar: t_condvar.c t_condvar_stub.c ../hle_thread.c ../dm.h $(GAME_H) |
 $(B)/t_condvar_old: t_condvar.c t_condvar_stub.c ../hle_thread.c ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -Wno-unused-function -DDM_TEST_HOOKS -DDM_TEST_CV_OLD_ORDER -I.. $(GINC) -o $@ t_condvar.c t_condvar_stub.c ../hle_thread.c
 run: $(B)/t_arbitrate_lock
-	$(B)/t_arbitrate_lock
 $(B)/t_arbitrate_lock: t_arbitrate_lock.c t_condvar_stub.c ../hle_thread.c ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_arbitrate_lock.c t_condvar_stub.c
 $(B)/t_pollwait: t_pollwait.c t_condvar_stub.c ../hle_thread.c ../dm.h $(GAME_H) | $(B)
@@ -601,21 +616,32 @@ $(B)/t_android_tsr_cam: t_android_tsr_cam.c $(VKA)/vka_tsr_cam.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_tsr_cam.c -lm
 # The replay's SPIR-V rewrites (vka_spvpatch.c): integer-fed vertex inputs (the selftest's vertex shader), storage and sampled images bound to integer textures (t_android_spvpatch_img.h),
 # validated by spirv-val when it is on the PATH; DM_VK_SPV_DIR=<.spv folder> adds those modules
-$(B)/t_android_spvpatch: t_android_spvpatch.c t_android_spvpatch_img.h t_android_spvpatch_gs.h t_android_spvpatch_shx.h t_android_spvpatch_shh.h $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h $(VKA)/vka_selftest_spv.h | $(B)
+$(B)/t_android_spvpatch: t_android_spvpatch.c t_android_spvpatch_es.h t_android_spvpatch_img.h t_android_spvpatch_gs.h t_android_spvpatch_shx.h t_android_spvpatch_shh.h $(VKA)/vka_spvpatch.c $(VKA)/vka_spvpatch.h $(VKA)/vka_selftest_spv.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_spvpatch.c $(VKA)/vka_spvpatch.c
 # A texture copy's path: copy, blit, or a drawn depth copy where the driver cannot blit (vka_t2tpath.h, Banana Native a4a64a03); the timestamp tick measured against the
 # host clock (vka_tstick.h, Banana Native 5e4212d1; vka_exec.c tick_sample)
-run: $(B)/t_android_gwin $(B)/t_android_join $(B)/t_android_rb $(B)/t_android_t2tpath $(B)/t_android_tstick $(B)/t_android_driverpath $(B)/t_android_rtown
+run: $(B)/t_android_gwin $(B)/t_android_join $(B)/t_android_rb $(B)/t_android_t2tpath $(B)/t_android_tstick $(B)/t_android_driverpath $(B)/t_android_rtown $(B)/t_android_vpool
 $(B)/t_android_rtown: t_android_rtown.c $(VKA)/vka_rtown.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_rtown.c
 $(B)/t_android_join: t_android_join.c $(VKA)/vka_join.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_join.c
 $(B)/t_android_gwin: t_android_gwin.c $(VKA)/vka_gwin.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_gwin.c
+# NVN virtual pools' sparse buffer windows: requests cut into slices, runs, binds against the placed segments, rebinds and unbinds (vka_vpool_plan.h)
+$(B)/t_android_vpool: t_android_vpool.c $(VKA)/vka_vpool_plan.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_vpool.c
 $(B)/t_android_rb: t_android_rb.c $(VKA)/vka_rb.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -I../../third_party/vulkan-headers/include -o $@ t_android_rb.c
 $(B)/t_android_t2tpath: t_android_t2tpath.c $(VKA)/vka_t2tpath.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_t2tpath.c
+# Sparse bind batches while memory is short (vka_sparsebatch.h; vka_sparse.c, vka_dev.c kg_aux); DrawTexture's pixels and a linear texture's row stride (vka_drawtexrect.h, nvn_tex.c)
+run: $(B)/t_android_sparsebatch $(B)/t_android_drawtex $(B)/t_android_backwait
+$(B)/t_android_sparsebatch: t_android_sparsebatch.c $(VKA)/vka_sparsebatch.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_sparsebatch.c
+$(B)/t_android_backwait: t_android_backwait.c $(VKA)/vka_backwait.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_backwait.c
+$(B)/t_android_drawtex: t_android_drawtex.c $(VKA)/vka_drawtexrect.h ../../gfx/nvn/nvn_tex.c ../../gfx/nvn/nvn_tex.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_drawtex.c ../../gfx/nvn/nvn_tex.c
 $(B)/t_android_tstick: t_android_tstick.c $(VKA)/vka_tstick.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_tstick.c
 # Whether a custom GPU driver is what runs: its library's lines in /proc/self/maps (vka_driverpath.h, Banana Native v0.3.43 PR 409; vka_driver.c vka_driver_mapped)

@@ -205,12 +205,35 @@ namespace Ryujinx.Graphics.Shader.Translation
             }
         }
 
+        // nxnative: whether a Switch 2 mesh program loads from its per-vertex / per-primitive planes (Ampere 0x923 with mode 0xf800; MeshShaderInfo.PlanesRead)
+        // Whether any stage memory access (0x923 load, 0x927 store) names that mode, and whether a load does (InstEmitAmpereMesh.cs)
+        private static bool UsesStageMode(DecodedProgram program, int mode, bool loadsOnly)
+        {
+            foreach (DecodedFunction function in program)
+            {
+                foreach (Block block in function.Blocks)
+                {
+                    foreach (InstOp op in block.OpCodes)
+                    {
+                        AmpereOp x = new(op);
+
+                        if ((x.Opcode == 0x923 || (!loadsOnly && x.Opcode == 0x927)) && x.Bits(64, 96) == mode)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
         public ShaderProgram Translate(bool asCompute = false)
         {
             ResourceManager resourceManager = CreateResourceManager(asCompute);
 
             // nxnative: a Switch 2 task / mesh program's stage memories, declared before any instruction is emitted (Instructions/InstEmitAmpereMesh.cs)
-            if (MeshShaderInfo.Create(Options.Flags, GpuAccessor) is MeshShaderInfo mesh)
+            if (MeshShaderInfo.Create(Options.Flags, GpuAccessor, UsesStageMode(_program, 0xf800, loadsOnly: true), UsesStageMode(_program, 0xb800, loadsOnly: false)) is MeshShaderInfo mesh)
             {
                 resourceManager.Properties.Mesh = mesh;
                 mesh.Declare(resourceManager.Properties);
@@ -366,6 +389,8 @@ namespace Ryujinx.Graphics.Shader.Translation
 
                 funcs[i] = new Function(cfg.Blocks, $"fun{i}", false, inArgumentsCount, outArgumentsCount);
             }
+
+            resourceManager.UnifyArrayTypes(funcs);   // nxnative: a 1D / 2D handle read as an array by some instructions is one for all
 
             return Generate(
                 funcs,

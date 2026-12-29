@@ -80,6 +80,7 @@ Current, 2026-11-17 (POCO F7 Ultra, Adreno 830 target):
 
 ## Found on this game
 
+- [NVN2 compute separate textures](../../../docs/reference/shaders.md#nvn2-compute-separate-textures): one compute shader (`1002069a331ceded`) reads separate textures and samplers from its `c[0]`, which the translator mapped to the image table; where it runs in the game is not known.
 - [Pushed descriptors corrupt the driver's heap on older Qualcomm drivers](../../../docs/reference/rendering.md#pushed-descriptors-corrupt-the-drivers-heap-on-older-qualcomm-drivers-android): upstream, crashes in the opening on 512.676.
 - [Non-filterable float views in combined samplers](../../../docs/reference/rendering.md#non-filterable-float-views-in-combined-samplers-android): upstream, by the validation layer.
 - [Bindless reads whose handle phi also carries other values](../../../docs/reference/shaders.md#bindless-reads-whose-handle-phi-also-carries-other-values): open, not run on the phone (2026-12-21). 17 of the sampled shaders lost texture reads up to vk chain `ae007b6c56ae`; none does with the new translator.
@@ -99,6 +100,7 @@ Current, 2026-11-17 (POCO F7 Ultra, Adreno 830 target):
 - [Ampere texture and ALU forms from Banana Native 0.3.42](../../../docs/reference/shaders.md#ampere-texture-and-alu-forms-from-banana-native-0342): 286 shaders (TXD `0xf6c`, TLD4 `0xf63` with a depth reference, `0x925`, BMSK).
 - [Android pipelines that kill the driver while it compiles them](../../../docs/reference/shaders.md#android-pipelines-that-kill-the-driver-while-it-compiles-them) (an abort caused by the build): GitHub issue #16 (2026-12-07, Poco X7 Pro, Mali-G720 MC7, a third-party PanVK G720 0.1.0-beta.2, 0.2.3-beta, Upscaler on the game's network): the frame waited for agl's NDSR network `ddc729bcdb4c8df9` while PanVK compiled it for over 60 s (42 s in the run before), and the game's watchdog aborted it (`System vgame_out appears dead`). The same run showed the PanVK black screen: this build refused the AFBC window buffers (`invalid dmabuf size`, `vkCreateSwapchainKHR` -1000072003); [linear window buffers](../../../docs/reference/rendering.md#a-black-screen-on-panvk-the-grallocs-window-buffers-imported-as-linear-android-mali) help only if the build honours `MESA_GRALLOC_LINEAR`. Workaround for the player: Upscaler › FSR 1.
 - [An Android library build that stops on one compute shader with a very large function](../../../docs/reference/shaders.md#an-android-library-build-that-stops-on-one-compute-shader-with-a-very-large-function): compute `cc5f1d7b2c3b95fa` (16,110 blocks) held the `ae007b6c56ae` build at 1,361 of 2,856 (resolved).
+- [VOTEU writes the uniform predicate](../../../docs/reference/shaders.md#voteu-writes-the-uniform-predicate): 274 of its shaders have such a vote; not looked at in play.
 - [Compute workgroups over the device's invocations](../../../docs/reference/shaders.md#compute-workgroups-over-the-devices-invocations): on a Mali with PanVK, 1 of its compute programs runs in parts and 2 with barriers whole (from its library, not run on that phone with this change).
 
 ## Open

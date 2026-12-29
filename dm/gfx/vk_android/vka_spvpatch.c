@@ -53,6 +53,33 @@ int vka_spv_mesh_fragment(uint32_t *w, size_t *nw) {
 #include <string.h>
 #include <stdio.h>
 
+// The PrimitiveId input of a pixel shader drawn with mesh programs, in the compute fallback's pipeline: the pulling vertex stage writes the mesh program's per-primitive
+// primitive ID as a flat int at `location` (vk_android_mesh.py _vertex, DMSH_VK_MESH_PRIMITIVE_ID_LOCATION), and the hardware's own primitive ID would count the fallback
+// draw's triangles instead. Its BuiltIn decoration becomes that Location, with Flat unless it has one already. NULL: no PrimitiveId input (or a malformed module)
+uint32_t *vka_spv_mesh_primitive_id(const uint32_t *w, size_t nw, uint32_t location, size_t *on) {
+    if (!w || nw < 5 || w[0] != 0x07230203) return NULL;
+    uint32_t var = 0; int flat = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t n = w[i] >> 16; if (!n || n > nw - i) return NULL;
+        if ((w[i] & 65535) == 71 && n == 4 && w[i + 2] == 11 && w[i + 3] == 7) var = w[i + 1];
+        i += n;
+    }
+    if (!var) return NULL;
+    for (size_t i = 5; i < nw; i += w[i] >> 16) if ((w[i] & 65535) == 71 && (w[i] >> 16) == 3 && w[i + 1] == var && w[i + 2] == 14) flat = 1;
+    uint32_t *o = malloc((nw + 3) * 4); if (!o) return NULL;
+    size_t k = 0;
+    for (size_t i = 0; i < 5; i++) o[k++] = w[i];
+    for (size_t i = 5; i < nw;) {
+        uint32_t n = w[i] >> 16;
+        if ((w[i] & 65535) == 71 && n == 4 && w[i + 1] == var && w[i + 2] == 11 && w[i + 3] == 7) {
+            o[k++] = 4u << 16 | 71; o[k++] = var; o[k++] = 30; o[k++] = location;
+            if (!flat) { o[k++] = 3u << 16 | 71; o[k++] = var; o[k++] = 14; }
+        } else for (uint32_t j = 0; j < n; j++) o[k++] = w[i + j];
+        i += n;
+    }
+    *on = k; return o;
+}
+
 enum { OpExtInst = 12, OpName = 5, OpMemberName = 6, OpEntryPoint = 15, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpTypePointer = 32, OpFunction = 54,
        OpVariable = 59, OpLoad = 61, OpAccessChain = 65, OpInBoundsAccessChain = 66, OpDecorate = 71, OpMemberDecorate = 72, OpBitcast = 124,
        OpDecorateId = 332, OpDecorateString = 5632, OpMemberDecorateString = 5633 };
@@ -453,6 +480,46 @@ int vka_spv_gs_claim(const uint32_t *w, size_t nw, uint32_t binding, uint32_t **
 // through an access chain) stores the OpBitcast of its value, and each load of one is bit-cast back. The bits reach the target unchanged, as on the Switch.
 // Mario Kart World's fragment dcb0504c844f1ecc (DrivePassShaderDefault, paired with task-less mesh programs: by their shape ShadingRateWrite) writes its UINT target 0 this way
 enum { SCOutput = 3 };
+// Dual-source blending without a library variant (vka_shader.c, DMSH_VK_MOD_DUAL): the Output variables with a Location must be exactly two, at 0 and 1, and none may have an
+// Index yet; the Location 1 decoration becomes Location 0 and an Index 1 decoration follows it. Built-in outputs (gl_FragDepth, the sample mask) keep theirs
+uint32_t *vka_spv_dual_source(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn) {
+    enum { DecIndex = 32 };
+    if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    uint32_t bound = w[3]; uint8_t *out = calloc(bound ? bound : 1, 1); uint32_t *loc = calloc(bound ? bound : 1, 4); uint32_t *o = NULL;
+    if (!out || !loc) { snprintf(err, errn, "out of memory"); goto fail; }
+    for (uint32_t i = 0; i < bound; i++) loc[i] = ~0u;
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        if (!len || i + len > nw) { snprintf(err, errn, "bad instruction at word %zu", i); goto fail; }
+        if (op == OpVariable && len >= 4 && w[i + 3] == SCOutput && w[i + 2] < bound) out[w[i + 2]] = 1;
+        else if (op == OpDecorate && len >= 4 && w[i + 1] < bound && w[i + 2] == DecLocation) loc[w[i + 1]] = w[i + 3];
+        i += len;
+    }
+    uint32_t var1 = ~0u; int n0 = 0, n1 = 0, other = 0;
+    for (uint32_t id = 0; id < bound; id++) {
+        if (!out[id] || loc[id] == ~0u) continue;
+        if (loc[id] == 0) n0++; else if (loc[id] == 1) { n1++; var1 = id; } else other++;
+    }
+    if (n0 != 1 || n1 != 1 || other) { snprintf(err, errn, "the colour outputs are not exactly locations 0 and 1 (%d at 0, %d at 1, %d others)", n0, n1, other); goto fail; }
+    for (size_t i = 5; i < nw; i += w[i] >> 16)
+        if ((w[i] & 0xffff) == OpDecorate && (w[i] >> 16) >= 3 && w[i + 2] == DecIndex && w[i + 1] < bound && out[w[i + 1]]) { snprintf(err, errn, "an output already has an Index"); goto fail; }
+    if (!(o = malloc((nw + 4) * 4))) { snprintf(err, errn, "out of memory"); goto fail; }
+    size_t n = 0; int done = 0;
+    for (size_t i = 0; i < 5; i++) o[n++] = w[i];
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
+        memcpy(o + n, w + i, len * 4);
+        if (!done && op == OpDecorate && len == 4 && w[i + 1] == var1 && w[i + 2] == DecLocation) {
+            o[n + 3] = 0; n += len;
+            o[n++] = 4u << 16 | OpDecorate; o[n++] = var1; o[n++] = DecIndex; o[n++] = 1; done = 1;
+        } else n += len;
+        i += len;
+    }
+    if (!done) { snprintf(err, errn, "the Location 1 decoration was not found"); goto fail; }
+    free(out); free(loc); *out_nw = n; return o;
+fail:
+    free(out); free(loc); free(o); return NULL;
+}
 uint32_t *vka_spv_fout_retype(const uint32_t *w, size_t nw, uint32_t umask, uint32_t smask, size_t *out_nw, char *err, size_t errn) {
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
     uint32_t *cls = NULL, *loc = NULL, *ty = NULL; vec_t o = {0};   // cls[id]: 1 uint / 2 int, bit 4 the whole variable (else a component chain); ty: for each float type id its components (1..4), 0 none
@@ -576,7 +643,9 @@ fail:
 // - A sampled image (Sampled = 1: a variable of the OpTypeSampledImage of one, the translator's combined form, or of the image itself, its separate form, which
 //   OpSampledImage pairs with a sampler) keeps format Unknown; its OpTypeSampledImage is made again. Each fetch, sample and gather of it (and their sparse forms)
 //   returns the integer vector and is bit-cast back to the float result. A depth comparison (the Dref operations, which Vulkan defines on float images only) is refused.
-//   Vulkan has no linear filtering of integer formats: the replay binds the guest sampler's nearest twin over such a view (vka_tex.c sampler_of)
+//   Vulkan has no linear filtering of integer formats: the replay binds the guest sampler's nearest twin over such a view (vka_tex.c sampler_of), which it can do only
+//   for the combined form. A separate sampler's binding does not know its image, so a selection marked nosep (graphics stages) refuses a filtered sample through one
+//   (a gather, and a fetch through OpImage, do not filter); compute selections still take it (open: the guest's sampler, maybe linear, over the integer view)
 // Arrays of either are retyped as a whole. The bits are those the hardware's register holds for an integer descriptor. Size and level queries are left alone.
 // Mario Kart World's DrivePassShaderDefault compute shaders 20cedaf80534819b (R32_UINT) and 2c04affed9c64d35 (R8_UINT) bind storage images this way every frame, and
 // d57cc8d2d94e662d samples an R8_UINT texture
@@ -629,7 +698,7 @@ static int no_result(uint32_t op) {
 uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, const vka_spv_imgsel *sel, int nsel, size_t *out_nw, char *err, size_t errn) {
 #define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
     // tag[id]: selection + 1 | what the id is (a pointer to the array, to one element; an image; a sampled image)
-    enum { MAXS = 16, TG_PARR = 1 << 8, TG_PIMG = 2 << 8, TG_IMG = 3 << 8, TG_SIMG = 4 << 8 };
+    enum { MAXS = 16, TG_PARR = 1 << 8, TG_PIMG = 2 << 8, TG_IMG = 3 << 8, TG_SIMG = 4 << 8, TG_SEP = 1 << 12 };   // TG_SEP: a sampled image OpSampledImage made with a separate sampler
     uint32_t *dset = NULL, *dbind = NULL, *def = NULL, *vty = NULL, *tag = NULL; uint8_t *tk = NULL, *tn = NULL; vec_t o = {0};
     if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
     if (nsel <= 0 || nsel > MAXS) { snprintf(err, errn, "%d images to retype (1 to %d)", nsel, MAXS); return NULL; }
@@ -661,7 +730,7 @@ uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, const vka_spv_imgsel 
     for (int c = 0; c < 2; c++) t_ivec[c][1] = t_int[c];
     // The selected variables: UniformConstant pointers to a float storage image of format Unknown, a float sampled image (or the OpTypeSampledImage of one), or an array of them.
     // nimg / nsimg: the new image / sampled image type; elem: the type of one element (nsimg for the combined form, else nimg); pvar, pelem: pointers to the variable's type, to one element
-    struct { uint32_t var, img, arr, cls, fmt, nimg, nsimg, elem, narr, pvar, pelem; int smp, comb, mk_img, mk_simg; } s[MAXS];
+    struct { uint32_t var, img, arr, cls, fmt, nimg, nsimg, elem, narr, pvar, pelem; int smp, comb, mk_img, mk_simg, nosep; } s[MAXS];
     memset(s, 0, sizeof s);
     for (int k = 0; k < nsel; k++) {
         uint32_t c = sel[k].cls, f = sel[k].fmt;
@@ -682,14 +751,14 @@ uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, const vka_spv_imgsel 
         if (ti[2] >= bound || tk[ti[2]] != 1 || tn[ti[2]] != 1 || ti[8] != 0 || (comb && !smp) || (!smp && ti[7] != 2))
             FAIL("set %u binding %u is not a float storage or sampled image of format Unknown (sampled type %u, sampled %u, format %u)", sel[k].set, sel[k].binding, ti[2], ti[7], ti[8]);
         if (smp && f) FAIL("set %u binding %u: a sampled image keeps format Unknown (format %u asked)", sel[k].set, sel[k].binding, f);
-        s[k].var = v; s[k].img = t; s[k].arr = arr; s[k].cls = c; s[k].fmt = f; s[k].smp = smp; s[k].comb = (int)comb;
+        s[k].var = v; s[k].img = t; s[k].arr = arr; s[k].cls = c; s[k].fmt = f; s[k].smp = smp; s[k].comb = (int)comb; s[k].nosep = sel[k].nosep != 0;
         tag[v] = (uint32_t)(k + 1) | (arr ? TG_PARR : TG_PIMG);
     }
     // Pass 1b: the function bodies, following the variables through access chains, loads, copies, OpSampledImage and OpImage to the image operations; the integer types those need
     uint32_t need[2] = {0};                                                  // bit n: the integer type of n components
     struct { uint32_t orig, c, nid; } sp[MAXS]; int nsp = 0;                 // sparse results' structs, made again with an integer texel
     #define TAGGED(x) ((x) < bound && tag[x])
-    #define KIND(x) (tag[x] & ~0xffu)
+    #define KIND(x) (tag[x] & 0xf00u)
     for (size_t i = first_fn; i < nw; i += w[i] >> 16) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16; const uint32_t *in = w + i;
         if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4 && TAGGED(in[3])) {
@@ -705,7 +774,7 @@ uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, const vka_spv_imgsel 
         if (op == OpCopyObject && len == 4 && TAGGED(in[3])) { if (in[2] < bound) tag[in[2]] = tag[in[3]]; continue; }
         if (op == OpSampledImage && len == 5 && TAGGED(in[3])) {   // the separate form: the image with a sampler
             if (KIND(in[3]) != TG_IMG || !s[(tag[in[3]] & 0xff) - 1].smp || TAGGED(in[4])) FAIL("OpSampledImage of a retyped image that is not a sampled one");
-            if (in[2] < bound) tag[in[2]] = (tag[in[3]] & 0xff) | TG_SIMG;
+            if (in[2] < bound) tag[in[2]] = (tag[in[3]] & 0xff) | TG_SIMG | TG_SEP;
             continue;
         }
         if (op == OpImage && len == 4 && TAGGED(in[3])) {
@@ -718,6 +787,8 @@ uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, const vka_spv_imgsel 
         if (kind) {
             if (KIND(in[3]) != (simg ? TG_SIMG : TG_IMG)) FAIL("opcode %u takes a retyped image as %s", op, KIND(in[3]) == TG_SIMG || KIND(in[3]) == TG_IMG ? "the wrong kind of image" : "a pointer");
             if (kind == 3) FAIL("a depth comparison (opcode %u) on a retyped image", op);
+            if ((tag[in[3]] & TG_SEP) && s[(tag[in[3]] & 0xff) - 1].nosep && simg && op != 96 && op != 314 && kind != 4)   // (OpImageGather and its sparse form do not filter)
+                FAIL("a filtered sample (opcode %u) of a retyped image through a separate sampler, which may filter linearly (Vulkan filters no integer format)", op);
             if (kind != 4) {
                 uint32_t c = s[(tag[in[3]] & 0xff) - 1].cls - 1, rt = in[1], n;
                 if (len < 5) FAIL("opcode %u of %u words", op, len);
@@ -869,7 +940,7 @@ fail:
 // follow Anka Native's texture-use feedback (MIT, copyright 2026 seedds and 2026 EddizEge: vk_android_spv.py tex_feedback), which rewrites the library's modules at build time; here
 // the replay rewrites them at pipeline time, so no library changes. A pixel shader with a store loses its early depth test (its stores must not happen for fragments the
 // test would kill): VKA_PFB_EARLY adds EarlyFragmentTests where that gives the same result, which the module decides here (no discard, demote or terminate, no depth, sample
-// mask or stencil export, no other memory write; or one discard, the alpha test's under the alpha_spec constant, which the pipeline turns off) except for alpha to coverage
+// mask or stencil export, no other memory write unless VKA_PFB_EARLY_STORE lets those move too; or one discard, the alpha test's under the alpha_spec constant, which the pipeline turns off) except for alpha to coverage
 // and the alpha test, which the pipeline decides (vka_shader.c vka_shader_pfb_pick gives a pipeline that needs late tests the module without the mode).
 // Ported unchanged from Banana Native v0.3.11 (eden/v0.3.11 dm/gfx/vk_android/vka_spvpatch.c), with the opcode names this file lacked prefixed PF_ and upstream's wider
 // no_result as pf_no_result (this file's no_result, which vka_spv_img_retype uses, leaves out OpReturn, OpKill, OpFunctionEnd, OpNoLine, OpEmitVertex ...: taken as
@@ -911,7 +982,7 @@ static int pf_pass(const uint32_t *w, size_t nw, uint32_t set, uint32_t tex_bind
     memset(dset, 0xff, bound * 4); memset(dbind, 0xff, bound * 4);
     uint32_t t_u32 = 0, t_bool = 0, p_uni_u32 = 0, model = UINT32_MAX;
     const uint32_t scb = w[1] >= 0x10300 ? SCStorageBuffer : SCUniform, blk = w[1] >= 0x10300 ? 2u : DecBufferBlock;   // (1.3 on: StorageBuffer and Block; before: Uniform and BufferBlock)
-    int vtx = 0, kill = 0, mem_writes = 0, has_early = 0, depth_mode = 0, nsites = 0, aspec = 0;
+    int vtx = 0, kill = 0, mem_writes = 0, has_early = 0, depth_mode = 0, nsites = 0, aspec = 0; const int fb = !(flags & VKA_PFB_NO_FB);
     size_t first_fn = nw, first_annot = nw, last_ep = nw;
     for (size_t i = 5; i < nw;) {   // what the rewrite needs: types, the pool's variables, the sites, and whether a pixel shader's tests can run early
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16;
@@ -942,45 +1013,49 @@ static int pf_pass(const uint32_t *w, size_t nw, uint32_t set, uint32_t tex_bind
                 if (sc_mem(sc)) mem_writes = 1; }
             if (!pf_no_result(op) && op != OpLabel && op != OpFunction && len >= 3 && w[i + 2] < bound) rt[w[i + 2]] = w[i + 1];
             else if (op == OpFunction && len >= 3 && w[i + 2] < bound) rt[w[i + 2]] = w[i + 1];
-            int site = (op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4 && w[i + 3] < bound && pool[w[i + 3]];
+            int site = fb && (op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4 && w[i + 3] < bound && pool[w[i + 3]];
             if (site) {
                 if (len != 5) FAIL("a texture pool access chain with %u indices", len - 4);
                 uint32_t x = w[i + 4], t = x < bound ? rt[x] : 0;
                 if (!t || t >= bound || (ity[t] & 0xff) != 32) FAIL("a texture pool index that is not a 32-bit integer");
                 nsites++;
             }
-            for (uint32_t k = 1; k < len; k++) if (w[i + k] < bound && pool[w[i + k]] && !(site && k == 3) && !pf_lit(op, k)) FAIL("the texture pool used by opcode %u, not a one-index access chain", op);
+            for (uint32_t k = 1; fb && k < len; k++) if (w[i + k] < bound && pool[w[i + k]] && !(site && k == 3) && !pf_lit(op, k)) FAIL("the texture pool used by opcode %u, not a one-index access chain", op);
         }
         i += len;
     }
-    if (!nsites) { free(psc); free(rt); free(dset); free(dbind); free(ity); free(bi); free(vsc); free(pool); return 0; }
-    if (model == UINT32_MAX || first_fn == nw) FAIL("no entry point or function");
-    if (vtx && !(flags & VKA_PFB_VTX_STORES)) FAIL("a vertex-pipeline stage on a device without vertexPipelineStoresAndAtomics");
+    const int stores_ok = (flags & (VKA_PFB_EARLY | VKA_PFB_EARLY_STORE)) == (VKA_PFB_EARLY | VKA_PFB_EARLY_STORE);
+    if (!nsites && !(stores_ok && mem_writes)) goto none;
+    if (model == UINT32_MAX || first_fn == nw) { if (!nsites) goto none; FAIL("no entry point or function"); }
+    if (nsites && vtx && !(flags & VKA_PFB_VTX_STORES)) FAIL("a vertex-pipeline stage on a device without vertexPipelineStoresAndAtomics");
     int exports = depth_mode;
     for (uint32_t id = 1; id < bound; id++) if (bi[id] && vsc[id] == SCOutput + 1 && (bi[id] - 1 == PF_BIFragDepth || bi[id] - 1 == PF_BISampleMask || bi[id] - 1 == PF_BIStencilRef)) exports = 1;
     // Early tests give the result late ones do: kind 1 always, kind 2 when the alpha test is off (its one discard, under the alpha_spec constant, the only one), 0 never
-    int kind = model != PF_Fragment || has_early || exports || mem_writes ? 0 : !kill ? 1 : kill == 1 && aspec ? 2 : 0;
+    // The module's own writes to memory keep it at 0 unless the caller lets them move with the tests (VKA_PFB_EARLY_STORE)
+    int kind = model != PF_Fragment || has_early || exports || (mem_writes && !stores_ok) ? 0 : !kill ? 1 : kill == 1 && aspec ? 2 : 0;
     int add_early = (flags & VKA_PFB_EARLY) && kind;
+    if (!nsites && !add_early) goto none;
     if (first_annot > first_fn) first_annot = first_fn;
     // New ids, in the same order in both passes: missing types, the buffer's types and variable, the constants; then each site's
-    uint32_t mk_u32 = t_u32 ? 0 : nb++, mk_bool = t_bool ? 0 : nb++; if (!t_u32) t_u32 = mk_u32; if (!t_bool) t_bool = mk_bool;
-    uint32_t mk_pu = p_uni_u32 && !mk_u32 ? 0 : nb++; if (mk_pu) p_uni_u32 = mk_pu;
-    uint32_t rta = nb++, st = nb++, pst = nb++, fbv = nb++, c0 = nb++, c1 = nb++, c5 = nb++, c31 = nb++, cmask = nb++;
+    const int decl = nsites > 0;   // (no read to report: the mode alone, no buffer)
+    uint32_t mk_u32 = t_u32 || !decl ? 0 : nb++, mk_bool = t_bool || !decl ? 0 : nb++; if (!t_u32) t_u32 = mk_u32; if (!t_bool) t_bool = mk_bool;
+    uint32_t mk_pu = (p_uni_u32 && !mk_u32) || !decl ? 0 : nb++; if (mk_pu) p_uni_u32 = mk_pu;
+    uint32_t rta = nb, st = nb + 1, pst = nb + 2, fbv = nb + 3, c0 = nb + 4, c1 = nb + 5, c5 = nb + 6, c31 = nb + 7, cmask = nb + 8; if (decl) nb += 9;
     if (!put_n(o, w, 5)) FAIL("out of memory");
     uint32_t cur = 0, cur_orig = 0, done[16]; int ndone = 0, in_fn = 0;
     for (size_t i = 5; i < nw;) {
         uint32_t op = w[i] & 0xffff, len = w[i] >> 16; const uint32_t *in = w + i;
-        if (op == OpEntryPoint && w[1] >= 0x10400) {   // SPIR-V 1.4 on: every global variable the entry point uses is in its interface
+        if (op == OpEntryPoint && decl && w[1] >= 0x10400) {   // SPIR-V 1.4 on: every global variable the entry point uses is in its interface
             if (!put(o, (len + 1) << 16 | OpEntryPoint) || !put_n(o, in + 1, len - 1) || !put(o, fbv)) FAIL("out of memory");
             if (i == last_ep && add_early) { uint32_t x[] = {3u << 16 | OpExecutionMode, in[2], PF_EarlyFragmentTests}; if (!put_n(o, x, 3)) FAIL("out of memory"); }
             i += len; continue;
         }
-        if (i == first_annot) {
+        if (i == first_annot && decl) {
             uint32_t x[] = {4u << 16 | OpDecorate, rta, DecArrayStride, 4, 3u << 16 | OpDecorate, st, blk, 5u << 16 | OpMemberDecorate, st, 0, DecOffset, 0,
                             4u << 16 | OpDecorate, fbv, DecDescriptorSet, fb_set, 4u << 16 | OpDecorate, fbv, DecBinding, fb_binding};
             if (!put_n(o, x, sizeof x / 4)) FAIL("out of memory");
         }
-        if (i == first_fn) {
+        if (i == first_fn && decl) {
             if (mk_u32) { uint32_t x[] = {4u << 16 | OpTypeInt, mk_u32, 32, 0}; if (!put_n(o, x, 4)) FAIL("out of memory"); }
             if (mk_bool) { uint32_t x[] = {2u << 16 | OpTypeBool, mk_bool}; if (!put_n(o, x, 2)) FAIL("out of memory"); }
             if (mk_pu) { uint32_t x[] = {4u << 16 | OpTypePointer, mk_pu, scb, t_u32}; if (!put_n(o, x, 4)) FAIL("out of memory"); }
@@ -991,7 +1066,7 @@ static int pf_pass(const uint32_t *w, size_t nw, uint32_t set, uint32_t tex_bind
         }
         if (op == OpFunction) in_fn = 1;
         else if (op == OpFunctionEnd) in_fn = 0;
-        if (op == OpEntryPoint && i == last_ep && add_early) {   // (before 1.4: the mode after the last entry point)
+        if (op == OpEntryPoint && i == last_ep && add_early) {   // (before 1.4, or without the buffer: the mode after the last entry point)
             if (!put_n(o, in, len)) FAIL("out of memory");
             uint32_t x[] = {3u << 16 | OpExecutionMode, in[2], PF_EarlyFragmentTests}; if (!put_n(o, x, 3)) FAIL("out of memory");
             i += len; continue;
@@ -1002,7 +1077,7 @@ static int pf_pass(const uint32_t *w, size_t nw, uint32_t set, uint32_t tex_bind
             for (uint32_t k = 3; k + 1 < len; k += 2) { uint32_t par = in[k + 1]; if (!put(o, in[k]) || !put(o, par < bound && last[par] ? last[par] : par)) FAIL("out of memory"); }
             i += len; continue;
         }
-        if (in_fn && (op == OpAccessChain || op == OpInBoundsAccessChain) && len == 5 && in[3] < bound && pool[in[3]]) {
+        if (decl && in_fn && (op == OpAccessChain || op == OpInBoundsAccessChain) && len == 5 && in[3] < bound && pool[in[3]]) {
             uint32_t x = in[4]; int seen = 0;
             for (int k = 0; k < ndone; k++) if (done[k] == x) seen = 1;
             if (!seen) {
@@ -1032,9 +1107,12 @@ static int pf_pass(const uint32_t *w, size_t nw, uint32_t set, uint32_t tex_bind
     }
     (void)cur;
     o->w[3] = nb;
-    if (early) *early = add_early ? kind : 0;
+    if (early) *early = add_early ? kind | (mem_writes ? VKA_PFB_STORES : 0) : 0;
     free(psc); free(rt); free(dset); free(dbind); free(ity); free(bi); free(vsc); free(pool);
     return 1;
+none:
+    free(psc); free(rt); free(dset); free(dbind); free(ity); free(bi); free(vsc); free(pool);
+    return 0;
 fail:
     free(psc); free(rt); free(dset); free(dbind); free(ity); free(bi); free(vsc); free(pool);
     return -1;
@@ -1047,7 +1125,7 @@ uint32_t *vka_spv_pool_fb(const uint32_t *w, size_t nw, uint32_t set, uint32_t t
     uint32_t *rec = calloc(w[3], 4); vec_t o = {0};
     if (!rec) { snprintf(err, errn, "out of memory"); return NULL; }
     int r = pf_pass(w, nw, set, tex_binding, fb_set, fb_binding, flags, alpha_spec, NULL, rec, &o, sites, early, err, errn);
-    if (r <= 0) { free(rec); free(o.w); *sites = 0; return NULL; }   // (0: no pool read, err empty)
+    if (r <= 0) { free(rec); free(o.w); *sites = 0; return NULL; }   // (0: nothing to add, err empty)
     free(o.w); o = (vec_t){0}; *sites = 0;
     r = pf_pass(w, nw, set, tex_binding, fb_set, fb_binding, flags, alpha_spec, rec, NULL, &o, sites, early, err, errn);
     free(rec);
@@ -2125,4 +2203,55 @@ uint32_t *vka_spv_local_selects(const uint32_t *w, size_t nw, size_t *out_nw) {
     return out.w;
 fail:
     free(id); free(out.w); return NULL;
+}
+
+// vka_spv_cs_fair: a compute module that asks for round-robin wave scheduling. On the Switch's GPU the resident workgroups of a dispatch all make progress, and games
+// rely on it: Resident Evil Requiem's persistent queue shaders keep polling counters that the 1-2 workgroups holding an item decrement when they finish. Vulkan does
+// not promise that; Turnip gives it only to a shader that asks, with vkd3d-proton's dxil-spirv quirk 15 (DXIL_SPV_SHADER_QUIRK_NON_SEMANTIC_SIGNAL_CONCURRENT_WORKGROUP:
+// spirv_to_nir makes it occupancy_bounded_workgroup_fairness, ir3 round_robin_mode, Turnip SP_CS_CNTL_0.COMPUTERRMODEEN). Without it the polling waves kept the holders
+// from running for seconds and the GPU was reset. So the module gets OpExtension "SPV_KHR_non_semantic_info" (core in Vulkan 1.3), the import
+// "NonSemantic.dxil-spirv.quirks" and, before its first function, OpExtInst %void %quirks 15. Other drivers ignore a non-semantic instruction.
+// NULL: already there, or not a module this can extend (no OpTypeVoid or no function)
+static int lit_is(const uint32_t *x, size_t n, const char *s) {
+    size_t l = strlen(s); if (n * 4 < l + 1) return 0;
+    const unsigned char *b = (const unsigned char *)x;   // (literal strings are packed low byte first, as the words are in memory on a little-endian host)
+    return !memcmp(b, s, l) && b[l] == 0;
+}
+static int put_lit(vec_t *v, uint32_t head_op, const uint32_t *pre, size_t npre, const char *s) {
+    size_t l = strlen(s), nw = l / 4 + 1; uint32_t lit[16] = {0};
+    if (nw > 16) return 0;
+    memcpy(lit, s, l);
+    return put(v, (uint32_t)(1 + npre + nw) << 16 | head_op) && put_n(v, pre, npre) && put_n(v, lit, nw);
+}
+uint32_t *vka_spv_cs_fair(const uint32_t *w, size_t nw, size_t *out_nw) {
+    static const char ext[] = "SPV_KHR_non_semantic_info", set[] = "NonSemantic.dxil-spirv.quirks";
+    *out_nw = 0;
+    if (!w || nw < 5 || w[0] != 0x07230203) return NULL;
+    size_t cap_end = 0, ext_end = 0, imp_end = 0, first_fn = 0; uint32_t tvoid = 0; int has_ext = 0;
+    for (size_t i = 5; i < nw;) {
+        uint32_t n = w[i] >> 16, op = w[i] & 65535;
+        if (!n || n > nw - i) return NULL;
+        if (op == 17) cap_end = i + n;                                                   // OpCapability
+        else if (op == 10) { ext_end = i + n; has_ext |= lit_is(w + i + 1, n - 1, ext); }  // OpExtension
+        else if (op == 11) { imp_end = i + n; if (lit_is(w + i + 2, n - 2, set)) return NULL; }   // OpExtInstImport (already asked)
+        else if (op == 19 && n == 2 && !tvoid) tvoid = w[i + 1];                         // OpTypeVoid
+        else if (op == 54) { first_fn = i; break; }                                      // OpFunction
+        i += n;
+    }
+    if (!cap_end || !tvoid || !first_fn) return NULL;
+    size_t at_ext = ext_end ? ext_end : cap_end, at_imp = imp_end ? imp_end : at_ext;
+    uint32_t id_set = w[3], id_inst = w[3] + 1;
+    vec_t o = {0};
+    const uint32_t hdr[5] = {w[0], w[1], w[2], w[3] + 2, w[4]};
+    const uint32_t inst[5] = {5u << 16 | 12, tvoid, id_inst, id_set, 15};             // OpExtInst %void %quirks 15
+    int ok = put_n(&o, hdr, 5) && put_n(&o, w + 5, at_ext - 5)
+          && (has_ext || put_lit(&o, 10, NULL, 0, ext))
+          && put_n(&o, w + at_ext, at_imp - at_ext)
+          && put_lit(&o, 11, &id_set, 1, set)
+          && put_n(&o, w + at_imp, first_fn - at_imp)
+          && put_n(&o, inst, 5)
+          && put_n(&o, w + first_fn, nw - first_fn);
+    if (!ok) { free(o.w); return NULL; }
+    *out_nw = o.n;
+    return o.w;
 }

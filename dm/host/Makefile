@@ -32,6 +32,13 @@ gen/vpx/%.o: $(VPX)/%.c $(wildcard $(VPX)/config/*.h) ../mac/min_os.mk
 	clang -O2 -g -mmacosx-version-min=$(MACOS_MIN) -I$(VPX) -I$(VPX)/config -c $< -o $@
 $(VPX_LIB): $(VPX_OBJ)
 	rm -f $@; ar rcs $@ $^
+# zstd's decompressor (one file, dm/third_party/zstd): compressed files of a NUP container (nup_image.h, DM_NUP_ZSTD), as in the Android host. Without it a game whose NUP
+# holds a zstd file (Resident Evil Requiem's natives/NSW2/runtime.args) stops at that file on the Mac. Built apart, as libvpx is, so host changes do not recompile it
+ZSTD=../third_party/zstd
+ZSTD_OBJ=gen/zstd/zstddeclib.o
+$(ZSTD_OBJ): $(ZSTD)/zstddeclib.c ../mac/min_os.mk
+	@mkdir -p $(dir $@)
+	clang -O2 -g -w -mmacosx-version-min=$(MACOS_MIN) -c $< -o $@
 # dav1d (AV1 movies, hle_movie_av1.c), the files dm/third_party/dav1d/README.md lists: src/*.c but the templates, each template once per bit depth through config/tmpl/, src/arm/cpu.c
 # and the arm64 assembly but the files other assembly includes. Built into a static library as libvpx is; the iOS build compiles the same files (gen_build.py reads these commands)
 DAV1D=../third_party/dav1d
@@ -78,8 +85,8 @@ endif
 endif
 .PHONY: FORCE
 FORCE:
-dmhost: $(SRC) $(GFX) ../third_party/stb_vorbis/stb_vorbis.c dm.h plat/plat.h plat/plat_apple.h hle.h romfs_image.h save_sync.h dm_input.h pad_slots.h hle_haptics.h haptics_apple.h motion_fusion.h motion_apple.h motion_pro.h motion_pro_mac.h pad_apple.h pad_hid.h pad_hid_mac.h front.h $(GFX_H) $(GAME_H) $(GAME_STAMP) $(VPX_LIB) $(DAV1D_LIB) $(MSL_H)
-	clang $(CFLAGS) -I../gfx/nvn/include -I$(dir $(MSL_H)) -I../third_party/vulkan-headers/include -I$(dir $(GAME_H)) -I$(VPX) -I../third_party/stb_vorbis -I$(DAV1D)/include -fobjc-arc -o $@ $(SRC) $(GFX) $(VPX_LIB) $(DAV1D_LIB) -framework Cocoa -framework QuartzCore -framework Metal -framework MetalFX -framework GameController -framework CoreHaptics -framework IOKit -framework AudioToolbox -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework ImageIO -framework UniformTypeIdentifiers
+dmhost: $(SRC) $(GFX) ../third_party/stb_vorbis/stb_vorbis.c dm.h plat/plat.h plat/plat_apple.h hle.h romfs_image.h save_sync.h dm_input.h pad_slots.h hle_haptics.h haptics_apple.h motion_fusion.h motion_apple.h motion_pro.h motion_pro_mac.h pad_apple.h pad_hid.h pad_hid_mac.h front.h $(GFX_H) $(GAME_H) $(GAME_STAMP) $(VPX_LIB) $(DAV1D_LIB) $(ZSTD_OBJ) $(MSL_H)
+	clang $(CFLAGS) -DDM_NUP_ZSTD -I../gfx/nvn/include -I$(dir $(MSL_H)) -I../third_party/vulkan-headers/include -I$(dir $(GAME_H)) -I$(VPX) -I../third_party/stb_vorbis -I$(DAV1D)/include -fobjc-arc -o $@ $(SRC) $(GFX) $(VPX_LIB) $(DAV1D_LIB) $(ZSTD_OBJ) -framework Cocoa -framework QuartzCore -framework Metal -framework MetalFX -framework GameController -framework CoreHaptics -framework IOKit -framework AudioToolbox -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework ImageIO -framework UniformTypeIdentifiers
 clean:   # the host and everything make generates for it (gen/: the profile headers, the game stamp and the libvpx build; dmhost_* and *.dSYM beside them, as in .gitignore)
 	rm -rf gen dmhost dmhost_* *.dSYM
 .PHONY: clean

@@ -59,6 +59,15 @@ class Abi(unittest.TestCase):
         v = vk_values()
         self.assertLessEqual(max(v['STAGE_VS'], v['STAGE_TCS'], v['STAGE_TES'], v['STAGE_GS'], v['STAGE_FS']) * v['STAGE_BINDINGS'] + v['STAGE_BINDINGS'], 0x10000)
 
+    def test_mesh_fallback_bindings_outside_the_ranges_it_meets(self):
+        # The task / mesh fallback's own storage buffers share set 0 with the guest's bindings of a mesh pipeline (task: TCS range, mesh: VS range, fragment) and of its
+        # compute form (range 0): they must lie in none of those ranges, and not on the geometry claim binding
+        v = vk_values(); sb = v['STAGE_BINDINGS']
+        aux = [v['MESH_' + n] for n in ('OUT', 'PAYLOAD', 'OFFSETS', 'INFO', 'SOURCE')]
+        for st in ('STAGE_VS', 'STAGE_TCS', 'STAGE_FS'):
+            self.assertFalse([b for b in aux if v[st] * sb <= b < (v[st] + 1) * sb], st)
+        self.assertNotIn(v['STAGE_GS'] * sb + sb - 1, aux)
+
     def test_version_header_current(self):
         r = subprocess.run([sys.executable, str(TOOLS / 'vk_android_build.py'), '--version'], capture_output=True, text=True, check=True)
         self.assertIn(f'"{r.stdout.strip()}"', (REPO / 'dm/gfx/nvn/dmsh_chain_vk.h').read_text(),

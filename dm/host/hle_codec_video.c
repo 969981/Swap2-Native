@@ -2,15 +2,22 @@
 // does not serve: nn::codec::video::Initialize crashed in it (Donkey Kong Bananza, sdk+0x2de99c, after its first punch, when the guide movie starts). The SDK's protocol, read from
 // its implementation (sdk 20.5.19 Ounce):
 //   - the client makes one image pool per output picture (MakeDecodeImagePreference → CalculateDecoderImagePoolBuffer → InitializeDecoderImagePool) and registers each with the
-//     decoder under an index (RegisterVp9DecoderBuffer). Registering puts the index in the decoder's queue of acquirable buffers (8 deep), with a sync handle already signalled.
-//   - Acquire takes the oldest index and its sync handle (description 3604 when the queue is empty); ReleaseVp9DecoderOutputBuffer gives the buffer to the decoder to fill and puts
-//     it back in the queue at once, with a new sync handle that signals when the decoder has written a picture into it. The client polls nn::gs::TryWaitNativeSync on that handle,
-//     then reads the picture's properties (description 3604 until it is filled) and the picture (ReadDecoderOutputImageRgba / Nv12, the CPU route; Bananza's player takes that one)
+//     decoder under an index (RegisterVp9DecoderBuffer). Registering gives the buffer to the decoder to fill, as a release does: the service answers both with the sync handle
+//     Acquire returns, and the index goes into the decoder's queue of acquirable buffers (8 deep). That handle signals when the decoder has written a picture into the buffer,
+//     not before: NintendoSDK_movie 21 (movie::VideoDecoder, subsdk) registers, acquires at once and waits for the handle, and once the decoder is started it takes a signalled
+//     handle whose buffer has no properties for a decoder error and drops the buffer for good. The host's registered handles used to read as signalled: FINAL FANTASY VII REBIRTH
+//     calls Start() right after RegisterVideoFrame(), so its four buffers were all dropped at once, none was ever released and no picture was shown (cv_give)
+//   - Acquire takes the oldest index and its sync handle (description 3604 when the queue is empty); ReleaseVp9DecoderOutputBuffer gives the buffer back to the decoder and puts
+//     it in the queue at once, with a new sync handle that signals when the decoder has written the next picture into it. The client polls nn::gs::TryWaitNativeSync on that
+//     handle or waits for it with a sync point event, then reads the picture's properties (description 3604 until it is filled) and the picture (ReadDecoderOutputImageRgba /
+//     Nv12, the CPU route; Bananza's player takes that one)
 //   - SubmitVp9DecoderInputBuffer takes one packet with its time and an end-of-stream flag; description 3603 when the decoder cannot take more (the client retries after the
 //     submission-ready event).
-// Pictures go into the released buffers in release order. Packets decode on the submitting thread; pictures with no released buffer to go into wait in a short queue, and a full
+// Pictures go into the buffers given to the decoder (registered or released) in the order they were given. Packets decode on the submitting thread; pictures with no buffer to go into wait in a short queue, and a full
 // queue refuses packets. The SDK's opaque types hold a host pointer at +0 (pool: 0x20 bytes are the SDK's; decoder: 0x400, 0x260 in SDK 21), the decoder's event lives in its type at +0x100.
-// VP8, VP9, H.264 and AV1 decoders share it all (cv_dec_*). Not served: AV1 on Apple (no decoder there yet), encrypted input, native image handles (the GPU route) and alias pools.
+// VP8, VP9, H.264 and AV1 decoders share it all (cv_dec_*). Not served: AV1 on Apple (no decoder there yet), encrypted input and alias pools.
+// Native image handles (the GPU route, upstream nxnative's): GetDecoderImagePoolNativeImageHandle's handle goes through nvnNativeImage to an RGBA texture (hle_nvn.c "Native images"),
+// so a pool whose handle was asked for keeps each picture as RGBA in the pool's own memory, which the texture is made over (Resident Evil Requiem's movies)
 // The movie clock (cv_clk_*): a buffer the game has not acquired yet gets no picture, and a picture a later one has overtaken in real time is dropped before it is delivered, so a
 // movie keeps its audio's pace when the game draws fewer frames than the movie has (DM_MOVIE_DROP=0 turns both off; DM_MOVIE_RATE=<s> sets the rate line's period, 0 none)
 #include "hle.h"
@@ -34,7 +41,22 @@
 #define CV_NONE CV_R(3604)          // no buffer to acquire / no picture in the buffer yet
 
 typedef struct { uint16_t w, h; uint32_t fmt, mode, magic; uint32_t pad[2]; } cv_pref;   // VideoDecoderImagePreference as the host fills it (returned in x8)
-typedef struct { uint32_t magic; uint16_t w, h; uint32_t fmt, count; vpx_image_t **img; } cv_pool;
+typedef struct { uint32_t magic; uint16_t w, h; uint32_t fmt, count; vpx_image_t **img; uint8_t *mem; uint64_t size; int slot; _Atomic int native; } cv_pool;   // mem, size: the game's pool memory;
+// native: a native image handle was asked for (each picture is also kept as RGBA in mem); slot: its place in g_cv_pools, which handles name
+// A native image (the GPU route, upstream nxnative's): one picture's RGBA in the pool's memory, rows on the 64-byte stride NVN's linear textures take, each picture on its own 16 KB
+// page (a Metal buffer or a placed Vulkan pool over it needs whole pages)
+#define CV_NATIVE_ALIGN 0x4000ull
+static uint32_t native_stride(uint32_t w) { return (w * 4 + 63) & ~63u; }
+static uint64_t native_size(uint32_t w, uint32_t h) { return ((uint64_t)native_stride(w) * h + CV_NATIVE_ALIGN - 1) & ~(CV_NATIVE_ALIGN - 1); }
+static void pool_native_write(cv_pool *p, uint32_t i, const vpx_image_t *im) {
+    if (!p->native || !p->mem || (uint64_t)(i + 1) * native_size(p->w, p->h) > p->size || im->d_w != p->w || im->d_h != p->h) return;
+    uint8_t *dst = p->mem + i * native_size(p->w, p->h); uint32_t stride = native_stride(p->w);
+    if (stride == (uint32_t)p->w * 4) { md_rgba(im, dst, p->w, p->h); return; }
+    uint8_t *tmp = malloc((size_t)p->w * p->h * 4); if (!tmp) return;
+    md_rgba(im, tmp, p->w, p->h);
+    for (uint32_t y = 0; y < p->h; y++) memcpy(dst + (size_t)y * stride, tmp + (size_t)y * p->w * 4, (size_t)p->w * 4);
+    free(tmp);
+}
 typedef struct { uint32_t magic, dec, idx, gen; } cv_sync;   // nn::gs::NativeSyncHandle (16 bytes)
 enum { CV_VP8, CV_VP9, CV_H264, CV_AV1 };
 static const char *const k_cv_name[] = {"VP8", "VP9", "H.264", "AV1"};
@@ -43,9 +65,9 @@ typedef struct { vpx_image_t *im; uint8_t *nv12; int64_t ts; uint8_t eos; } cv_p
 typedef struct {
     uint32_t magic, id; pthread_mutex_t mu; vpx_codec_ctx_t vpx; int vpx_ok; void *event; uint64_t submits, pictures;
     int codec; uint16_t w, h; mavc *avc; uint8_t *csd; size_t csd_n;   // H.264: VideoToolbox and the parameter sets Initialize gave
-    struct { cv_pool *pool; uint32_t pidx; int reg, filled, queued; uint32_t gen, filled_gen; uint16_t w, h; int64_t ts; uint8_t eos; } buf[CV_BUFS];   // queued: in fifo
+    struct { cv_pool *pool; uint32_t pidx; int reg, filled, queued, pending; uint32_t gen, filled_gen; uint16_t w, h; int64_t ts; uint8_t eos; } buf[CV_BUFS];   // queued: in fifo; pending: in pend
     uint32_t fifo[8], fhead, fcount;          // acquirable indices
-    uint32_t pend[CV_BUFS], phead, pcount;    // released, waiting for a picture
+    uint32_t pend[CV_BUFS], phead, pcount;    // given to the decoder (registered or released), waiting for a picture
     cv_pic held[CV_HOLD]; int nheld;
     int ev_low;              // the submission-ready event was cleared for a full queue: it rises again when room comes back (drain)
     int64_t eos_ts, last_ts;      // the time of the end-of-stream packet, and of the last picture given to a buffer
@@ -135,14 +157,14 @@ static void drain(cv_dec *d, int took) {   // took: called right after a packet 
     if (d->eos_drain) cv_take_mc(d, true);
     while (d->pcount && (d->nheld || d->eos_pending) && !(cv_clk_enabled() && d->buf[d->pend[d->phead]].queued)) {
         uint32_t i = d->pend[d->phead]; d->phead = (d->phead + 1) % CV_BUFS; d->pcount--;
-        typeof(d->buf[0]) *b = &d->buf[i];
+        typeof(d->buf[0]) *b = &d->buf[i]; b->pending = 0;
         if (d->nheld) {
             cv_clk_skip(d, now);
             cv_pic p = held_pop(d);
             vpx_image_t *im = p.im ? p.im : nv12_to_i420(p.nv12, d->w, d->h); free(p.nv12);
             if (!im) { static int n; if (n++ < 4) LOG("[RED] nn::codec %s: out of memory for a picture: its buffer keeps the last one", k_cv_name[d->codec]); }
             b->w = im ? (uint16_t)im->d_w : d->w; b->h = im ? (uint16_t)im->d_h : d->h; b->ts = d->last_ts = p.ts; b->eos = p.eos;
-            if (!im) {} else if (b->pool && b->pidx < b->pool->count) { if (b->pool->img[b->pidx]) vpx_img_free(b->pool->img[b->pidx]); b->pool->img[b->pidx] = im; } else vpx_img_free(im);
+            if (!im) {} else if (b->pool && b->pidx < b->pool->count) { pool_native_write(b->pool, b->pidx, im); if (b->pool->img[b->pidx]) vpx_img_free(b->pool->img[b->pidx]); b->pool->img[b->pidx] = im; } else vpx_img_free(im);
             cv_clk_shown(d, p.ts, now);
             if (d->eos_drain) cv_take_mc(d, true);
             if (!d->pictures++) LOG("[codec] %s decoder %u: first picture %ux%u into buffer %u", k_cv_name[d->codec], d->id, b->w, b->h, i);
@@ -169,31 +191,49 @@ HLE_FORCE("_ZN2nn5codec25MakeDecodeImagePreferenceEttNS0_24VideoDecoderOutputFor
           cv_pref, h_cv_pref, uint16_t w, uint16_t h, uint32_t fmt, uint32_t mode) {
     return (cv_pref){w, h, fmt, mode, CV_MAGIC, {0, 0}};
 }
-HLE_FORCE("_ZN2nn5codec31CalculateDecoderImagePoolBufferEPmS1_RKNS0_27VideoDecoderImagePreferenceEj", "pool memory: room for RGBA pictures (the host keeps its own copies)",
+HLE_FORCE("_ZN2nn5codec31CalculateDecoderImagePoolBufferEPmS1_RKNS0_27VideoDecoderImagePreferenceEj", "pool memory: room for RGBA pictures (a native image's texture is made over it; otherwise the host keeps its own copies)",
           Result, h_cv_poolsize, uint64_t *size, uint64_t *align, const cv_pref *p, uint32_t n) {
-    *size = (((uint64_t)p->w * p->h * 4 * (n ? n : 1)) + 0xfff) & ~0xfffull; *align = 0x1000;
+    *size = native_size(p->w, p->h) * (n ? n : 1); *align = CV_NATIVE_ALIGN;
     return 0;
 }
 HLE_FORCE("_ZN2nn5codec26InitializeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTypeEPvmRKNS0_27VideoDecoderImagePreferenceEjNS0_9CodecModeE", "a host pool of decoded pictures",
           Result, h_cv_pool, void *t, void *mem, uint64_t size, const cv_pref *p, uint32_t n, uint32_t mode) {
-    (void)mem; (void)size; (void)mode;
-    cv_pool *o = calloc(1, sizeof *o); o->magic = CV_MAGIC; o->w = p->w; o->h = p->h; o->fmt = p->fmt; o->count = n ? n : 1; o->img = calloc(o->count, sizeof *o->img);
+    (void)mode;
+    cv_pool *o = calloc(1, sizeof *o); o->magic = CV_MAGIC; o->w = p->w; o->h = p->h; o->fmt = p->fmt; o->count = n ? n : 1; o->img = calloc(o->count, sizeof *o->img); o->mem = mem; o->size = size;
     *(cv_pool **)t = o;
     static int once; if (!once++) LOG("[codec] image pool %ux%u format %u, %u picture(s): the host keeps the decoded pictures", p->w, p->h, p->fmt, o->count);
     return 0;
 }
+static cv_pool *g_cv_pools[256];   // what a native image handle names (g_cv_mu): (slot + 1) << 8 | picture
 HLE_FORCE("_ZN2nn5codec24FinalizeDecoderImagePoolEPNS0_25VideoDecoderImagePoolTypeE", "frees the host pool", void, h_cv_poolfin, void *t) {
     cv_pool *p = pool_of(t); if (!p) return;
     pthread_mutex_lock(&g_cv_mu);   // a decoder still holding a buffer of this pool keeps it, with no pool to write its picture into
     for (int k = 0; k < 16; k++) if (g_cv[k]) { pthread_mutex_lock(&g_cv[k]->mu); for (int i = 0; i < CV_BUFS; i++) if (g_cv[k]->buf[i].pool == p) g_cv[k]->buf[i].pool = NULL; pthread_mutex_unlock(&g_cv[k]->mu); }
+    if (p->slot) g_cv_pools[p->slot - 1] = NULL;
     pthread_mutex_unlock(&g_cv_mu);
     for (uint32_t i = 0; i < p->count; i++) if (p->img[i]) vpx_img_free(p->img[i]);
     free(p->img); p->magic = 0; free(p); *(cv_pool **)t = NULL;
 }
-HLE_FORCE("_ZN2nn5codec36GetDecoderImagePoolNativeImageHandleEPKNS0_25VideoDecoderImagePoolTypeEj", "native image handles (the GPU route) are not served",
-          uint32_t, h_cv_native, const void *t, uint32_t i) {
-    (void)t; (void)i; static int once; if (!once++) LOG("[RED] nn::codec::GetDecoderImagePoolNativeImageHandle: the GPU route of decoded pictures is not served (0)");
-    return 0;
+HLE_FORCE("_ZN2nn5codec36GetDecoderImagePoolNativeImageHandleEPKNS0_25VideoDecoderImagePoolTypeEj", "a handle the host's nvnNativeImage knows; the pool keeps its pictures as RGBA from now on",
+          uint32_t, h_cv_native, const void *t, uint32_t i) {   // Resident Evil Requiem's movies, Fire Emblem Fortune's Weave's (upstream): nvnTextureInitializeFromNativeImage (hle_nvn.c)
+    cv_pool *p = pool_of(t); if (!p || i >= p->count) return 0;
+    pthread_mutex_lock(&g_cv_mu);
+    if (!p->slot) for (int k = 0; k < 256; k++) if (!g_cv_pools[k]) { g_cv_pools[k] = p; p->slot = k + 1; break; }
+    pthread_mutex_unlock(&g_cv_mu);
+    if (!p->slot) { static int once; if (!once++) LOG("[RED] nn::codec: more than 256 pools with native images"); return 0; }
+    if (!p->native++) LOG("[codec] image pool %ux%u: native image handles asked for: its pictures are kept as RGBA in its memory", p->w, p->h);
+    return (uint32_t)p->slot << 8 | i;
+}
+// A native image handle's picture for hle_nvn.c: 1 and its memory, size and layout; 0 for a handle no pool holds (GameChat's camera pictures are hle_misc.c's)
+int dm_native_image(uint32_t handle, uint8_t **mem, uint64_t *size, uint32_t *w, uint32_t *h, uint32_t *stride) {
+    uint32_t slot = handle >> 8, i = handle & 0xff; int ok = 0;
+    pthread_mutex_lock(&g_cv_mu);
+    cv_pool *p = slot && slot <= 256 ? g_cv_pools[slot - 1] : NULL;
+    if (p && p->mem && i < p->count && (uint64_t)(i + 1) * native_size(p->w, p->h) <= p->size) {
+        *mem = p->mem + i * native_size(p->w, p->h); *size = native_size(p->w, p->h); *w = p->w; *h = p->h; *stride = native_stride(p->w); ok = 1;
+    }
+    pthread_mutex_unlock(&g_cv_mu);
+    return ok;
 }
 // The picture of pool image i (the region x, y, w, h; Bananza reads it whole) as RGBA or as NV12
 HLE_FORCE("_ZN2nn5codec26ReadDecoderOutputImageRgbaEPKNS0_25VideoDecoderImagePoolTypeEjttttPvmm", "converts the host's picture (md_rgba)",
@@ -262,11 +302,24 @@ static Result cv_dec_fin(void *t) {
     pthread_mutex_destroy(&d->mu); free(d); *(cv_dec **)t = NULL;
     return 0;
 }
+static void cv_drop_index(uint32_t *q, uint32_t *head, uint32_t *count, uint32_t cap, uint32_t i);
+// Buffer i is the decoder's to fill and acquirable (Register and Release; decoder lock held). Its handles get a new generation, which signals when the next picture is in
+// it: no handle of a buffer the decoder holds reads as signalled before that. A buffer given again before it was filled (a client that acquires and releases it with no
+// picture in it) keeps its place in the order
+static void cv_give(cv_dec *d, uint32_t i, const char *what) {
+    typeof(d->buf[0]) *b = &d->buf[i];
+    b->gen++; b->filled = 0;
+    if (!b->pending && d->pcount < CV_BUFS) { d->pend[(d->phead + d->pcount) % CV_BUFS] = i; d->pcount++; b->pending = 1; }
+    if (b->queued) return;   // given twice without an acquire in between: still acquirable once
+    if (d->fcount < 8) { d->fifo[(d->fhead + d->fcount) % 8] = i; d->fcount++; b->queued = 1; } else LOG("[RED] nn::codec: acquirable queue full at %s %u", what, i);
+}
 static Result cv_dec_reg(void *t, uint32_t i, void *pool, uint32_t pidx) {
     cv_dec *d = cv_of(t); if (!d || i >= CV_BUFS) { LOG("[RED] nn::codec::Register…DecoderBuffer index %u", i); return CV_R(2004); }
     pthread_mutex_lock(&d->mu);
-    d->buf[i].pool = pool_of(pool); d->buf[i].pidx = pidx; d->buf[i].reg = 1; d->buf[i].filled = 0; d->buf[i].gen = 0; d->buf[i].filled_gen = 0; d->buf[i].queued = 0;
-    if (d->fcount < 8) { d->fifo[(d->fhead + d->fcount) % 8] = i; d->fcount++; d->buf[i].queued = 1; } else LOG("[RED] nn::codec: acquirable queue full at register %u", i);
+    if (d->buf[i].reg) { cv_drop_index(d->fifo, &d->fhead, &d->fcount, 8, i); cv_drop_index(d->pend, &d->phead, &d->pcount, CV_BUFS, i); }   // registered again (the SDK refuses it)
+    d->buf[i].pool = pool_of(pool); d->buf[i].pidx = pidx; d->buf[i].reg = 1; d->buf[i].filled = 0; d->buf[i].gen = 0; d->buf[i].filled_gen = 0; d->buf[i].queued = 0; d->buf[i].pending = 0;
+    cv_give(d, i, "register");   // generation 1: the handle of its first acquire waits for its first picture
+    drain(d, 0);                 // a picture that waited for a buffer (without the movie clock: with it, once acquired)
     pthread_mutex_unlock(&d->mu);
     return 0;
 }
@@ -279,7 +332,7 @@ static void cv_drop_index(uint32_t *q, uint32_t *head, uint32_t *count, uint32_t
 static Result cv_dec_unreg(void *t, uint32_t i) {   // the buffer leaves the decoder: no longer acquirable, filled or waited for
     cv_dec *d = cv_of(t); if (!d || i >= CV_BUFS) return CV_R(2004);
     pthread_mutex_lock(&d->mu);
-    d->buf[i].reg = 0; d->buf[i].filled = 0; d->buf[i].queued = 0; d->buf[i].pool = NULL; d->buf[i].gen++;
+    d->buf[i].reg = 0; d->buf[i].filled = 0; d->buf[i].queued = 0; d->buf[i].pending = 0; d->buf[i].pool = NULL; d->buf[i].gen++;
     cv_drop_index(d->fifo, &d->fhead, &d->fcount, 8, i); cv_drop_index(d->pend, &d->phead, &d->pcount, CV_BUFS, i);
     pthread_mutex_unlock(&d->mu);
     return 0;
@@ -370,9 +423,7 @@ static Result cv_dec_acq(uint32_t *idx, cv_sync *sync, void *t) {
 static void cv_dec_rel(void *t, uint32_t i, cv_sync sync) {
     (void)sync; cv_dec *d = cv_of(t); if (!d || i >= CV_BUFS || !d->buf[i].reg) { LOG("[RED] nn::codec::Release…DecoderOutputBuffer index %u", i); return; }
     pthread_mutex_lock(&d->mu);
-    d->buf[i].gen++; d->buf[i].filled = 0;
-    if (d->pcount < CV_BUFS) { d->pend[(d->phead + d->pcount) % CV_BUFS] = i; d->pcount++; }
-    if (d->fcount < 8) { d->fifo[(d->fhead + d->fcount) % 8] = i; d->fcount++; d->buf[i].queued = 1; } else LOG("[RED] nn::codec: acquirable queue full at release %u", i);
+    cv_give(d, i, "release");
     drain(d, 0);
     pthread_mutex_unlock(&d->mu);
 }
@@ -385,13 +436,16 @@ static Result cv_dec_props(uint16_t *w, uint16_t *h, uint16_t *cw, uint16_t *ch,
     return ok ? 0 : CV_NONE;
 }
 static Result cv_dec_encrypted(void) { static int once; if (!once++) LOG("[RED] nn::codec: an encrypted input buffer: protected streams are not served"); return CV_R(2004); }
-// Each decoder type's entry points, by their names in the SDK (the work buffer, the two Initialize overloads without the H.264 parameter sets, …)
+// Each decoder type's entry points, by their names in the SDK (the work buffer, the two Initialize overloads, …). H.264's two overloads also take the stream's parameter sets
+// (SPS / PPS: a pointer and a size after the output format), which the stream itself need not repeat: Resident Evil Requiem's opening movie (SDK 20.5) starts with SEI and an IDR
+// slice only, so dropping them left VideoToolbox / MediaCodec without SPS / PPS and the game waiting on a black movie. The handlers declare them for every codec (the 9th argument
+// on, in 8-byte stack slots: uint64_t so that Apple's arm64 ABI reads them where the guest put them) and take them only for H.264; for the others they are not arguments
 #define CV_FAMILY(tag, codec, s_work, s_init, s_init2, s_fin, s_reg, s_unreg, s_start, s_stop, s_flush, s_ev, s_sub, s_enc, s_acq, s_rel, s_props) \
     HLE_FORCE(s_work, "the host decoder needs no work memory", Result, h_cv_##tag##work, uint64_t *size, uint64_t *align, uint64_t bs, uint16_t w, uint16_t h) { (void)bs; (void)w; (void)h; *size = 0x1000; *align = 0x1000; return 0; } \
-    HLE_FORCE(s_init, "decoded on the host", Result, h_cv_##tag##init, void *t, void *work, uint64_t wsize, uint64_t bs, uint16_t w, uint16_t h, uint32_t refs, uint32_t in, uint32_t out) { (void)work; (void)wsize; (void)bs; (void)refs; return cv_dec_init(t, codec, w, h, in, out, NULL, 0); } \
-    HLE_FORCE(s_init2, "decoded on the host", Result, h_cv_##tag##init2, void *t, uint64_t bs, uint16_t w, uint16_t h, uint32_t refs, uint32_t in, uint32_t out) { (void)bs; (void)refs; return cv_dec_init(t, codec, w, h, in, out, NULL, 0); } \
+    HLE_FORCE(s_init, "decoded on the host", Result, h_cv_##tag##init, void *t, void *work, uint64_t wsize, uint64_t bs, uint16_t w, uint16_t h, uint32_t refs, uint32_t in, uint64_t out, uint64_t csd, uint64_t csd_n) { (void)work; (void)wsize; (void)bs; (void)refs; return cv_dec_init(t, codec, w, h, in, (uint32_t)out, codec == CV_H264 ? (const void *)(uintptr_t)csd : NULL, codec == CV_H264 ? csd_n : 0); } \
+    HLE_FORCE(s_init2, "decoded on the host", Result, h_cv_##tag##init2, void *t, uint64_t bs, uint16_t w, uint16_t h, uint32_t refs, uint32_t in, uint32_t out, const void *csd, uint64_t csd_n) { (void)bs; (void)refs; return cv_dec_init(t, codec, w, h, in, out, codec == CV_H264 ? csd : NULL, codec == CV_H264 ? csd_n : 0); } \
     HLE_FORCE(s_fin, "frees the host decoder", Result, h_cv_##tag##fin, void *t) { return cv_dec_fin(t); } \
-    HLE_FORCE(s_reg, "a buffer of the host decoder, acquirable at once", Result, h_cv_##tag##reg, void *t, uint32_t i, void *pool, uint32_t pidx) { return cv_dec_reg(t, i, pool, pidx); } \
+    HLE_FORCE(s_reg, "a buffer of the host decoder: the decoder's to fill and acquirable at once", Result, h_cv_##tag##reg, void *t, uint32_t i, void *pool, uint32_t pidx) { return cv_dec_reg(t, i, pool, pidx); } \
     HLE_FORCE(s_unreg, "the buffer leaves the host decoder", Result, h_cv_##tag##unreg, void *t, uint32_t i) { return cv_dec_unreg(t, i); } \
     HLE_FORCE(s_start, "the host decoder decodes on submission; a started decoder with room signals", Result, h_cv_##tag##start, void *t) { return cv_dec_start(t); } \
     HLE_FORCE(s_stop, "drops undelivered pictures", Result, h_cv_##tag##stop, void *t) { return cv_dec_reset(t, 1); } \
@@ -515,11 +569,11 @@ HLE_FORCE("_ZN2nn5codec34ReadDecoderOutputImageRgbaHdrFloatEPKNS0_25VideoDecoder
           const void *t, uint32_t i, uint16_t x, uint16_t y, uint16_t w, uint16_t h, void *dst, uint64_t stride, uint64_t size) {
     (void)t; (void)i; (void)x; (void)y; (void)w; (void)h; (void)stride; return cv_hdr("ReadDecoderOutputImageRgbaHdrFloat", dst, size);
 }
-// The host's sync handles signal when their buffer holds the picture of that release (GameChat's never: DM_SYNC_NEVER); a handle the host did not make (another nn::gs user) reads as signalled
+// The host's sync handles signal when their buffer holds the picture of that register or release (GameChat's never: DM_SYNC_NEVER); a handle the host did not make (another nn::gs user) reads as signalled
 static bool sync_reached(const cv_sync *s) {
     if (s->magic == DM_SYNC_NEVER) return false;   // GameChat's camera pictures: no camera (hle_misc.c)
     if (s->magic != CV_SYNC) { static int once; if (!once++ && (s->magic || s->dec)) LOG("[RED] nn::codec: a sync handle the host did not make (%#x): signalled", s->magic); return true; }
-    if (!s->gen) return true;
+    if (!s->gen) return true;   // not a handle Acquire gave (those start at generation 1, cv_give)
     pthread_mutex_lock(&g_cv_mu);   // held until the decoder's lock is: FinalizeVp9Decoder cannot free it in between
     cv_dec *d = s->dec && s->dec <= 16 ? g_cv[s->dec - 1] : NULL;
     bool r = true;

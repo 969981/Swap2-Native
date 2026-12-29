@@ -9,7 +9,7 @@
 
 static void *(*jobs[32])(void *);
 static void *args[32];
-static int njobs, sleeps, observed_signal;
+static int njobs, sleeps, midway, observed_signal;   // sleeps: the ticks slept for; midway: inside one tick's shrinking sleeps
 static uint64_t clock_ns;
 typedef struct { uint32_t wh, rh; } test_event;
 static test_event *observe;
@@ -21,6 +21,9 @@ static int test_create(pthread_t *th, const pthread_attr_t *attr, void *(*fn)(vo
 static int test_detach(pthread_t th) { (void)th; return 0; }
 static int test_sleep(const struct timespec *ts, struct timespec *left) {
     (void)left;
+    uint64_t ns = (uint64_t)ts->tv_sec * 1000000000ull + ts->tv_nsec; clock_ns += ns;
+    // The host sleeps to a tick in shrinking steps, the last one under 0.1 ms (vsync_sleep_until): what follows is once a tick
+    int first = !midway; midway = ns >= 100000; if (!first) return 0;
     // Bound an old worker that incorrectly follows a replacement event: inspect
     // its first tick, then destroy the replacement so even that worker can exit.
     if (sleeps++ && observe && observe->wh) {
@@ -28,7 +31,6 @@ static int test_sleep(const struct timespec *ts, struct timespec *left) {
         destroy_event(observe);
     }
     assert(sleeps < 4);
-    clock_ns += (uint64_t)ts->tv_sec * 1000000000ull + ts->tv_nsec;
     return 0;
 }
 #define pthread_create test_create
@@ -83,7 +85,7 @@ static int signalled(test_event *ev) {
 }
 static void run_job(int i) {
     void *guest = pthread_getspecific(g_keythr); pthread_setspecific(g_keythr, NULL);
-    sleeps = 0; jobs[i](args[i]);
+    sleeps = midway = 0; jobs[i](args[i]);
     pthread_setspecific(g_keythr, guest);
 }
 static void duplicate(void) {

@@ -83,7 +83,41 @@ static void sparse_copies(void) {
     h_nvnMemoryPoolFinalize((NVNmemoryPool *)&sparse); h_nvnMemoryPoolFinalize((NVNmemoryPool *)&physical); mtl_pool_del(io);
     defer_drain(); munmap(mem, len); munmap(io, len);
 }
+// A virtual pool's address is fixed once the game has it: a pool whose address was taken before its first mapping keeps its range when that mapping covers the whole pool
+// (FINAL FANTASY VII REBIRTH's vertex and index buffers of one 64 KB page), and the address reaches the physical pool's bytes; one whose address nobody took is still
+// moved onto the physical pool (Mario's pool)
+static void virtual_pool_address(void) {
+    const size_t len = 4 * getpagesize();
+    uint8_t *mem = mmap(NULL, 2 * len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    CHECK(mem != MAP_FAILED, "virtual pool test storage allocated");
+    if (mem == MAP_FAILED) abort();
+    pool_t pa, pb, taken, moved;
+    pool_builder_t b = {.mem=mem, .size=len, .flags=0x10c};
+    CHECK(h_nvnMemoryPoolInitialize((NVNmemoryPool *)&pa, (const NVNmemoryPoolBuilder *)&b), "first physical pool initialized");
+    b.mem = mem + len;
+    CHECK(h_nvnMemoryPoolInitialize((NVNmemoryPool *)&pb, (const NVNmemoryPoolBuilder *)&b), "second physical pool initialized");
+    b = (pool_builder_t){.size=len, .flags=0x221};
+    CHECK(h_nvnMemoryPoolInitialize((NVNmemoryPool *)&taken, (const NVNmemoryPoolBuilder *)&b), "virtual pool initialized");
+    CHECK(h_nvnMemoryPoolInitialize((NVNmemoryPool *)&moved, (const NVNmemoryPoolBuilder *)&b), "second virtual pool initialized");
+    uint64_t addr = (uint64_t)h_nvnMemoryPoolGetBufferAddress((const NVNmemoryPool *)&taken);
+    CHECK(addr && addr != (uint64_t)(uintptr_t)mem, "an unmapped virtual pool has an address of its own");
+    map_req whole = {.phys=(NVNmemoryPool *)&pa, .size=len};
+    CHECK(h_nvnMemoryPoolMapVirtual((NVNmemoryPool *)&taken, 1, (const NVNmappingRequest *)&whole), "whole pool mapped after its address was taken");
+    CHECK((uint64_t)h_nvnMemoryPoolGetBufferAddress((const NVNmemoryPool *)&taken) == addr, "the address taken before the mapping is still the pool's");
+    uint64_t physical = 0;
+    CHECK(nvn_sparse_run(addr, len, &physical) == len && physical == (uint64_t)(uintptr_t)mem, "the address resolves to the physical pool through the page table");
+    CHECK(mtl_addr_known(addr + 5, 1) && mtl_addr_known(addr, len), "the address taken before the mapping is in a registered pool");
+    mem[5] = 0x5a;   // (read only when the range is still mapped: given back, the read would fault)
+    CHECK(mtl_addr_known(addr, len) && ((const uint8_t *)(uintptr_t)addr)[5] == 0x5a, "the address taken before the mapping reads the physical bytes");
+    whole.phys = (NVNmemoryPool *)&pb;
+    CHECK(h_nvnMemoryPoolMapVirtual((NVNmemoryPool *)&moved, 1, (const NVNmappingRequest *)&whole), "whole pool mapped, its address never taken");
+    CHECK((uint64_t)h_nvnMemoryPoolGetBufferAddress((const NVNmemoryPool *)&moved) == (uint64_t)(uintptr_t)(mem + len), "a pool whose address nobody took points at the physical pool");
+    h_nvnMemoryPoolFinalize((NVNmemoryPool *)&taken); h_nvnMemoryPoolFinalize((NVNmemoryPool *)&moved);
+    CHECK(!mtl_addr_known(addr, 1), "the finalized pool's range is in no pool");
+    h_nvnMemoryPoolFinalize((NVNmemoryPool *)&pa); h_nvnMemoryPoolFinalize((NVNmemoryPool *)&pb);
+    defer_drain(); munmap(mem, 2 * len);
+}
 int main(void) { @autoreleasepool {
-    mtl_init(); separate_buffers(); sparse_copies();
+    mtl_init(); separate_buffers(); sparse_copies(); virtual_pool_address();
     printf("t_copy_alias: %d checks, %d failed\n", checks, failed); return failed != 0;
 } }

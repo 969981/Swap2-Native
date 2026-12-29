@@ -447,6 +447,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** every menu, the cards, the map's drag and flick worked by touch with it. `DM_TOUCH_LOG=1` logs each gesture entry, and a `DM_CTL` line `drag <x0> <y0> <x1> <y1> [seconds]` moves a finger for testing pans and swipes on the Mac.
 - **Found on:** [Taiko Risshiden V DX](../../dm/games/0100346017304000/README.md) (SDK 12.3.3, Koei Tecmo's KTGL).
 
+### Gesture initialization with a logical size
+
+- **Symptom:** `[RED] sf: the game connects to service hid itself` and aborts with Result `0xe15` during `nn::hid::InitializeGesture(int, int)`.
+- **Cause:** the two-argument SDK export was missing from the host's forced HID hooks. The SDK therefore went through the HID service to configure its recognizer.
+- **Fix:** hook the sized export and report the existing touch recognizer's positions, deltas and velocities in the requested coordinate space. Detection still uses the panel's coordinates, and the no-argument hook retains the host's 1280×720 default.
+- **Found on:** Resident Evil Requiem 1.3.1 (SDK 20.5.15), which requests 1920×1080.
+
 ### Mac pointer stays over the game
 
 - **Symptom:** on the Mac, the mouse pointer stays over the game picture while playing with a controller or the keyboard, in a window and in fullscreen ([issue #675](https://github.com/seedds/nxnative/issues/675)).

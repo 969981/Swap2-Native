@@ -19,9 +19,16 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
     //     indices (each clamped below max vertices) for t below the primitive count (byte 3); from there to max primitives a triangle is (0, 0, 0), degenerate,
     //     and a point (which cannot be degenerate) is index 0 with CullPrimitiveEXT set (MeshShaderInfo.PrimitiveVertices: 1 points, 3 triangles);
     //     with a GL depth constant (MeshShaderInfo.GlDepthSpecId), z' = z / 2 + w / 2 of every vertex when it is true, as vk_android_spv.gl_depth does a vertex shader's
-    // Outputs: the position in a per-vertex block array (BuiltIn Position, then BuiltIn PointSize when the planes have the point size), one vec4 array per per-vertex generic location at Location g (as this translator's vertex
-    // shaders number theirs), one vec4 array per per-primitive location at Location g decorated PerPrimitiveEXT, PrimitiveTriangleIndicesEXT uvec3[max primitives]
-    // (points: PrimitivePointIndicesEXT uint[max primitives] and CullPrimitiveEXT bool[max primitives]).
+    //     with cull distances (MeshShaderInfo.CullSlots), a primitive is culled when one of its cull distances is negative at all of its corners (Vulkan's rule,
+    //     FOrdLessThan: -0.0 and NaN are not negative), tested here from a workgroup copy of the cull distance planes (mesh_cull_distance, starting as 0) through the same
+    //     clamped indices, and the result goes to CullPrimitiveEXT: no BuiltIn CullDistance, which Metal does not have (SPIRV-Cross drops gl_CullDistance from the
+    //     per-vertex struct and keeps its stores) and a Vulkan device may lack (shaderCullDistance; PanVK)
+    // Outputs: the position in a per-vertex block array (BuiltIn Position, then BuiltIn PointSize when the planes have the point size, then BuiltIn ClipDistance float[clip slots]
+    // when the planes have them, starting as 0: a distance the program does not write does not clip), one vec4 array per per-vertex generic location at Location g (as this translator's vertex
+    // shaders number theirs), one vec4 array per per-primitive location at Location g decorated PerPrimitiveEXT, the primitive ID (BuiltIn PrimitiveId, PerPrimitiveEXT int[max primitives]) when the layout has its plane, PrimitiveTriangleIndicesEXT uvec3[max primitives]
+    // (points: PrimitivePointIndicesEXT uint[max primitives]), and CullPrimitiveEXT bool[max primitives] for points, for a layout with the viewport mask (starting as
+    // false; the mask's plane store sets it to (mask & 1) == 0, MeshShaderInfo.ViewportMaskPlane; with cull distances too, the mask goes to a workgroup copy,
+    // mesh_viewport_mask, starting as 1, and the epilogue sets the flag from both) and for a layout with cull distances.
     // SPIR-V 1.4: the entry point lists every global variable.
     // Dropped from switch2mac's Metal path: the per-vertex outputs at every location 0-5 whether written or not (Metal refused a mesh pipeline missing a fragment
     // input; here only the layout's padded locations are added), the 1024 mesh workgroup bound of a Metal object function (here 65535, Vulkan's
@@ -52,14 +59,31 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             SpvInstruction pWg = context.TypePointer(StorageClass.Workgroup, tU32);
             SpvInstruction pOutF32 = context.TypePointer(StorageClass.Output, tF32), pOutVec4 = context.TypePointer(StorageClass.Output, tVec4);
 
-            SpvInstruction posVar = null, idxVar = null, cullVar = null;
+            SpvInstruction posVar = null, idxVar = null, cullVar = null, primIdVar = null;
             bool points = mesh.IsMesh && mesh.PrimitiveVertices == 1;
             bool pointSize = mesh.IsMesh && mesh.Planes.Contains(MeshShaderInfo.PointSizePlane);
+            bool viewportMask = mesh.IsMesh && mesh.PrimitivePlanes.Contains(MeshShaderInfo.ViewportMaskPlane);
+            int nClip = mesh.IsMesh ? mesh.ClipSlots.Length : 0, nCull = mesh.IsMesh ? mesh.CullSlots.Length : 0;
+            // The per-vertex block's members: Position, then PointSize and ClipDistance when present
+            int clipMember = pointSize ? 2 : 1;
             Dictionary<int, SpvInstruction> generics = new(), primGenerics = new();
 
             if (mesh.IsMesh)
             {
-                SpvInstruction perVertex = pointSize ? context.TypeStruct(true, tVec4, tF32) : context.TypeStruct(true, tVec4);
+                List<SpvInstruction> members = new() { tVec4 };
+                if (pointSize)
+                {
+                    members.Add(tF32);
+                }
+
+                // Arrays of their own (no layout decoration another use of the same type could bring onto an output)
+                if (nClip != 0)
+                {
+                    context.AddCapability(Capability.ClipDistance);
+                    members.Add(context.TypeArray(tF32, U((uint)nClip), true));
+                }
+
+                SpvInstruction perVertex = context.TypeStruct(true, members.ToArray());
                 context.Decorate(perVertex, Decoration.Block);
                 // Invariant position under relaxed precision, as the vertex stages' gl_Position (Declarations.cs): a draw with a depth pre-pass and then EQUAL (foliage drawn
                 // by mesh programs) must compute the same position in both programs, which relaxed precision (no NoContraction) does not promise otherwise
@@ -72,6 +96,10 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 if (pointSize)
                 {
                     context.MemberDecorate(perVertex, 1, Decoration.BuiltIn, (SpvLiteralInteger)BuiltIn.PointSize);
+                }
+                if (nClip != 0)
+                {
+                    context.MemberDecorate(perVertex, clipMember, Decoration.BuiltIn, (SpvLiteralInteger)BuiltIn.ClipDistance);
                 }
                 posVar = context.Variable(context.TypePointer(StorageClass.Output, context.TypeArray(perVertex, U((uint)mesh.MaxVertices))), StorageClass.Output);
                 context.Name(posVar, "mesh_position");
@@ -99,12 +127,22 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                     io.Add(v);
                 }
 
+                if (mesh.PrimitivePlanes.Contains(MeshShaderInfo.PrimitiveIdPlane))
+                {
+                    primIdVar = context.Variable(context.TypePointer(StorageClass.Output, context.TypeArray(context.TypeS32(), U((uint)mesh.MaxPrimitives))), StorageClass.Output);
+                    context.Decorate(primIdVar, Decoration.BuiltIn, (SpvLiteralInteger)BuiltIn.PrimitiveId);
+                    context.Decorate(primIdVar, Decoration.PerPrimitiveEXT);
+                    context.Name(primIdVar, "mesh_primitive_id");
+                    context.AddGlobalVariable(primIdVar);
+                    io.Add(primIdVar);
+                }
+
                 idxVar = context.Variable(context.TypePointer(StorageClass.Output, context.TypeArray(points ? tU32 : tUVec3, U((uint)mesh.MaxPrimitives))), StorageClass.Output);
                 context.Decorate(idxVar, Decoration.BuiltIn, (SpvLiteralInteger)(points ? BuiltIn.PrimitivePointIndicesEXT : BuiltIn.PrimitiveTriangleIndicesEXT));
                 context.AddGlobalVariable(idxVar);
                 io.Add(idxVar);
 
-                if (points)
+                if (points || viewportMask || nCull != 0)
                 {
                     cullVar = context.Variable(context.TypePointer(StorageClass.Output, context.TypeArray(tBool, U((uint)mesh.MaxPrimitives))), StorageClass.Output);
                     context.Decorate(cullVar, Decoration.BuiltIn, (SpvLiteralInteger)BuiltIn.CullPrimitiveEXT);
@@ -130,6 +168,22 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 zw = context.Variable(context.TypePointer(StorageClass.Workgroup, context.TypeArray(tU32, U((uint)mesh.MaxVertices * 2))), StorageClass.Workgroup);
                 context.Name(zw, "mesh_position_zw");
                 context.AddGlobalVariable(zw);
+            }
+
+            // The cull distances (the epilogue tests them per primitive): their plane stores go to a workgroup copy, slot n of vertex v at v x cull slots + n, starting as 0.
+            // With the viewport mask too, the mask's stores go to a workgroup copy (one word per primitive, starting as 1) that the epilogue joins with the distances
+            SpvInstruction cullDist = null, maskWg = null;
+            if (nCull != 0)
+            {
+                cullDist = context.Variable(context.TypePointer(StorageClass.Workgroup, context.TypeArray(tU32, U((uint)(mesh.MaxVertices * nCull)))), StorageClass.Workgroup);
+                context.Name(cullDist, "mesh_cull_distance");
+                context.AddGlobalVariable(cullDist);
+                if (viewportMask)
+                {
+                    maskWg = context.Variable(context.TypePointer(StorageClass.Workgroup, context.TypeArray(tU32, U((uint)mesh.MaxPrimitives))), StorageClass.Workgroup);
+                    context.Name(maskWg, "mesh_viewport_mask");
+                    context.AddGlobalVariable(maskWg);
+                }
             }
 
             (_, SpvInstruction body) = context.GetFunction(0);
@@ -187,7 +241,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 // position and the generic locations whose components the planes do not all name, and every per-primitive location
                 bool posFull = Enumerable.Range(0, 4).All(c => mesh.Planes.Contains(c));
                 List<SpvInstruction> vertexInit = generics.Where(kv => !Enumerable.Range(0, 4).All(c => mesh.Planes.Contains(4 + 4 * kv.Key + c))).Select(kv => kv.Value).ToList();
-                if (vertexInit.Count != 0 || !posFull)
+                if (vertexInit.Count != 0 || !posFull || nClip + nCull != 0)
                 {
                     ForEach(lid, mesh.MaxVertices, v =>
                     {
@@ -199,6 +253,17 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                         foreach (SpvInstruction g in vertexInit)
                         {
                             context.Store(context.AccessChain(pOutVec4, g, v), init);
+                        }
+
+                        // The distances start as 0: a vertex whose distance the program does not write is neither clipped nor culled
+                        for (int n = 0; n < nClip; n++)
+                        {
+                            context.Store(context.AccessChain(pOutF32, posVar, v, U((uint)clipMember), U((uint)n)), context.Constant(tF32, 0f));
+                        }
+
+                        for (int n = 0; n < nCull; n++)
+                        {
+                            context.Store(context.AccessChain(pWg, cullDist, n == 0 && nCull == 1 ? v : context.IAdd(tU32, context.IMul(tU32, v, U((uint)nCull)), U((uint)n))), U(0));
                         }
                     });
                 }
@@ -213,13 +278,27 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                     });
                 }
 
-                if (primGenerics.Count != 0)
+                if (primGenerics.Count != 0 || primIdVar != null || viewportMask)
                 {
                     ForEach(lid, mesh.MaxPrimitives, t =>
                     {
                         foreach (SpvInstruction g in primGenerics.Values)
                         {
                             context.Store(context.AccessChain(pOutVec4, g, t), init);
+                        }
+
+                        if (primIdVar != null)   // a primitive whose ID the program does not write reads 0, not an undefined value
+                        {
+                            context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, context.TypeS32()), primIdVar, t), context.Constant(context.TypeS32(), 0));
+                        }
+
+                        if (viewportMask && maskWg == null)   // a primitive whose mask the program does not write is drawn (NAK's default mask is 1)
+                        {
+                            context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, tBool), cullVar, t), context.ConstantFalse(tBool));
+                        }
+                        else if (maskWg != null)
+                        {
+                            context.Store(context.AccessChain(pWg, maskWg, t), U(1));
                         }
                     });
                 }
@@ -249,6 +328,26 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                     return context.Select(tU32, context.ULessThan(tBool, b, U((uint)mesh.MaxVertices)), b, lastVertex);
                 }
 
+                // Culled by its cull distances: one slot negative (FOrdLessThan, so -0.0 and NaN are not) at every one of the corners
+                SpvInstruction DistanceCulled(SpvInstruction[] corners)
+                {
+                    SpvInstruction culled = null;
+                    for (int n = 0; n < nCull; n++)
+                    {
+                        SpvInstruction all = null;
+                        foreach (SpvInstruction c in corners)
+                        {
+                            SpvInstruction e = nCull == 1 ? c : context.IAdd(tU32, context.IMul(tU32, c, U((uint)nCull)), U((uint)n));
+                            SpvInstruction neg = context.FOrdLessThan(tBool, context.Bitcast(tF32, context.Load(tU32, context.AccessChain(pWg, cullDist, e))), context.Constant(tF32, 0f));
+                            all = all == null ? neg : context.LogicalAnd(tBool, all, neg);
+                        }
+
+                        culled = culled == null ? all : context.LogicalOr(tBool, culled, all);
+                    }
+
+                    return culled;
+                }
+
                 ForEach(lid, mesh.MaxPrimitives, t =>
                 {
                     if (points)
@@ -257,14 +356,32 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                         SpvInstruction live = context.ULessThan(tBool, t, primCount);
                         SpvInstruction point = context.Select(tU32, live, Index(context.IAdd(tU32, t, U(4))), U(0));
                         context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, tU32), idxVar, t), point);
-                        context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, tBool), cullVar, t), context.LogicalNot(tBool, live));
+                        if (nCull == 0)
+                        {
+                            context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, tBool), cullVar, t), context.LogicalNot(tBool, live));
+                            return;
+                        }
+
+                        SpvInstruction dead = context.LogicalOr(tBool, context.LogicalNot(tBool, live), DistanceCulled(new[] { point }));
+                        context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, tBool), cullVar, t), dead);
                         return;
                     }
 
                     SpvInstruction a = context.IAdd(tU32, context.IMul(tU32, t, U(3)), U(4));
-                    SpvInstruction tri = context.CompositeConstruct(tUVec3, Index(a), Index(context.IAdd(tU32, a, U(1))), Index(context.IAdd(tU32, a, U(2))));
+                    SpvInstruction i0 = Index(a), i1 = Index(context.IAdd(tU32, a, U(1))), i2 = Index(context.IAdd(tU32, a, U(2)));
+                    SpvInstruction tri = context.CompositeConstruct(tUVec3, i0, i1, i2);
                     tri = context.Select(tUVec3, context.ULessThan(tBool, t, primCount), tri, context.ConstantComposite(tUVec3, U(0), U(0), U(0)));
                     context.Store(context.AccessChain(pOutUVec3, idxVar, t), tri);
+                    if (nCull != 0)   // (past the count the triangle is degenerate whatever the flag)
+                    {
+                        SpvInstruction culled = DistanceCulled(new[] { i0, i1, i2 });
+                        if (maskWg != null)
+                        {
+                            culled = context.LogicalOr(tBool, culled, context.IEqual(tBool, context.BitwiseAnd(tU32, context.Load(tU32, context.AccessChain(pWg, maskWg, t)), U(1)), U(0)));
+                        }
+
+                        context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, tBool), cullVar, t), culled);
+                    }
                 });
 
                 // The GL depth convention (vk_android_spv.gl_depth's arithmetic for a vertex shader): z' = fma(z, 0.5, w * 0.5) when the constant is true
@@ -319,8 +436,17 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 SpvInstruction isVertex = context.ULessThan(tBool, word, U((uint)mesh.PrimitiveBaseWord));
                 Guarded(isVertex, () => Scatter(word, mesh.VertexChunkWords, mesh.MaxVertices, mesh.Planes, (v, plane) =>
                 {
+                    if (plane >= MeshShaderInfo.CullDistancePlane)   // (no output: the epilogue's test reads the copy)
+                    {
+                        int n = Array.IndexOf(mesh.CullSlots, plane - MeshShaderInfo.CullDistancePlane);
+                        context.Store(context.AccessChain(pWg, cullDist, nCull == 1 ? v : context.IAdd(tU32, context.IMul(tU32, v, U((uint)nCull)), U((uint)n))), value);
+                        return;
+                    }
+
                     context.Store(plane == MeshShaderInfo.PointSizePlane
                         ? context.AccessChain(pOutF32, posVar, v, U(1))
+                        : plane >= MeshShaderInfo.ClipDistancePlane
+                        ? context.AccessChain(pOutF32, posVar, v, U((uint)clipMember), U((uint)Array.IndexOf(mesh.ClipSlots, plane - MeshShaderInfo.ClipDistancePlane)))
                         : plane < 4
                         ? context.AccessChain(pOutF32, posVar, v, U(0), U((uint)plane))
                         : context.AccessChain(pOutF32, generics[(plane - 4) >> 2], v, U((uint)(plane & 3))), f);
@@ -335,7 +461,19 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                     Guarded(context.LogicalNot(tBool, isVertex), () => Scatter(context.ISub(tU32, word, U((uint)mesh.PrimitiveBaseWord)), mesh.PrimitiveChunkWords, mesh.MaxPrimitives,
                         mesh.PrimitivePlanes, (t, plane) =>
                         {
-                            if (plane != MeshShaderInfo.NoOutput)
+                            if (plane == MeshShaderInfo.PrimitiveIdPlane)
+                            {
+                                context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, context.TypeS32()), primIdVar, t), context.Bitcast(context.TypeS32(), value));
+                            }
+                            else if (plane == MeshShaderInfo.ViewportMaskPlane && maskWg != null)   // (with cull distances: the epilogue joins the two)
+                            {
+                                context.Store(context.AccessChain(pWg, maskWg, t), value);
+                            }
+                            else if (plane == MeshShaderInfo.ViewportMaskPlane)   // not drawn in viewport 0, the only one the host draws: culled
+                            {
+                                context.Store(context.AccessChain(context.TypePointer(StorageClass.Output, tBool), cullVar, t), context.IEqual(tBool, context.BitwiseAnd(tU32, value, U(1)), U(0)));
+                            }
+                            else if (plane != MeshShaderInfo.NoOutput)
                             {
                                 context.Store(context.AccessChain(pOutF32, primGenerics[(plane - 4) >> 2], t, U((uint)(plane & 3))), f);
                             }

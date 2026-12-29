@@ -286,6 +286,31 @@ A decoder hands out as many outputs as it has slots, and while every slot is tak
 - **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md) 1.8.0, a user session on the phone (2026-11-03): the abort at a teleport on the map.
 - **Open:** the teleport itself not yet replayed with the fix (the scripted runs do not reach it); HDR reads and alias pools.
 
+### A registered buffer is the client's until it is filled
+
+- **Symptom:** a Switch 2 movie played through `nn::codec` stays black from its first frame, though its packets are decoded: no `[codec] first picture` line, and the game goes on to the next scene after the movie's length (FINAL FANTASY VII REBIRTH's opening, `MV_MIDGR_0010_US_Switch2.webm`, VP9 1920×1080, after New Game; black at 24-30 fps on the phone).
+- **Cause:** NintendoSDK_movie 21's `movie::VideoDecoder` registers its 4 output buffers, acquires each at once, arms the sync point event and only then starts; once started, its fence callback reads the buffer's properties and drops a buffer whose read fails, for good. The real client treats Register like Release (both store the buffer's handle and queue its index to be filled), so a registered buffer is the client's to wait on until a picture is in it. The host answered a handle acquired right after Register as already signalled (generation 0): the callback found nothing in each buffer, all 4 were dropped, and no picture was ever shown.
+- **Fix:** `dm/host/hle_codec_video.c` gives a registered buffer to the decoder as a released one is (`cv_give`: a new generation, not filled, queued for a picture once), so its handle signals when the first picture is in it; a buffer registered again is dropped from the queues first.
+- **Check:** `t_codec_video`: the first handle acquired after Register is generation 1 and not signalled until a picture is decoded into it.
+- **Found on:** [FINAL FANTASY VII REBIRTH](../../dm/games/04008BE0262BC000/README.md) (2026-12-22): on the Mac the opening shows (`first picture 1920x1080 into buffer 0`, 30 pictures a second, none dropped).
+- **Open:** the other `nn::codec` games (Donkey Kong Bananza's guide movies, Mario Kart World's teleport movie, Hyrule Warriors: Age of Imprisonment's opening, Zelda: Ocarina of Time's AV1 opening) are not rerun with this change: their players may register and acquire in another order.
+
+### H.264 parameter sets given to `nn::codec`'s Initialize
+
+- **Symptom:** a Switch 2 movie played through `nn::codec`'s H.264 decoder stays black and the game waits behind it: `[codec] H.264 decoder 1: 1920x1080, input format 3, output format 2` without `, with parameter sets`, then `[RED] movie: AVC has no SPS / PPS, outputting black frames` (`no pictures` on Android) and `[RED] nn::codec H.264: the host decoder could not decode a packet`.
+- **Cause:** H.264's two SDK 20 Initialize overloads (`InitializeH264Decoder` with and without a work buffer) take the stream's SPS / PPS after the output format, a pointer and a size. The host took them over with the generic handlers of its VP8 / VP9 / AV1 families, which pass no parameter sets, so only the overload with an output mode (and SDK 21's) kept them. A stream that does not repeat them in its packets (the first packet: SEI, SEI, an IDR slice) gave the platform decoder nothing to start from.
+- **Fix:** `dm/host/hle_codec_video.c`'s family handlers declare the two arguments for every codec (the work-buffer overload's in 8-byte stack slots, as `uint64_t`, so that Apple's arm64 ABI reads them where the guest put them) and pass them on for H.264 only.
+- **Check:** `t_codec_video`: an H.264 decoder made with the parameter sets at Initialize decodes a packet that holds only the IDR slice; both overloads keep them; a VP9 decoder takes none.
+- **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md) (2026-12-23): its opening movie (1920×1080, profile 77) was black on the Mac and on the POCO, the game running at 60 fps behind it; on the Mac it now decodes at the movie's rate.
+
+### Decoded pictures through native image handles (the GPU route)
+
+- **Symptom:** a Switch 2 movie decodes (`[codec] … first picture`, the movie rate line) but the screen stays black: `[RED] nn::codec::GetDecoderImagePoolNativeImageHandle: the GPU route of decoded pictures is not served (0)` and `[RED] nvnTextureInitializeFromNativeImage: handle 0 names no picture`.
+- **Cause:** the game does not read pictures back with `ReadDecoderOutputImageRgba` / `Nv12`. It asks the image pool for a native image handle per picture and makes an NVN texture of it (`nvnNativeImage`, `nvnTextureInitializeFromNativeImage`). The host kept its pictures in its own memory and had no handle to give.
+- **Fix** (upstream nxnative's design): `dm/host/hle_codec_video.c` sizes each pool for RGBA pictures on 16 KB pages, keeps the game's pool memory, and once a handle is asked for (`(slot << 8) | picture`) writes each delivered picture there as RGBA (64-byte rows); `dm_native_image` gives `hle_nvn.c`'s native images that memory, over which they make a linear texture. Pictures delivered before the handle was asked for are not written.
+- **Check:** `t_codec_video`: a handle of a pool's first picture, the decoded picture as RGBA in the pool's memory (the same bytes `ReadDecoderOutputImageRgba` gives), no handle for a picture the pool does not have.
+- **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md) (2026-12-23): its opening movie, six 1920×1080 pools, after [its parameter sets](#h264-parameter-sets-given-to-nncodecs-initialize) were fixed.
+
 ### Movie pictures fall behind their sound when the game draws slower than the movie
 
 - **Symptom:** a movie played through `nn::codec` shows every picture, one per frame the game draws, while its sound plays in real time: below the movie's own rate the picture falls further and further behind and the movie lasts much longer than it should (Zelda: Ocarina of Time's opening and title at 8 fps on the phone; its prologue takes about 12 minutes). The rate line (`[codec] AV1 decoder 1: movie rate over 5.0 s: … pictures decoded, … acquired, … shown, … dropped a second; the shown pictures' time ran … s a second`) shows the shown pictures' time running below 1 s a second.

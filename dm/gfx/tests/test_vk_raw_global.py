@@ -57,6 +57,7 @@ class Interp:
             if op in (41, 42): self.glob[x[2]] = op == 41
             elif op == spv.OP_CONSTANT_NULL: self.glob[x[2]] = (0,) * m.types[x[1]][3] if m.op(x[1]) == spv.OP_TYPE_VECTOR else 0
             elif op == spv.OP_CONSTANT_COMPOSITE: self.glob[x[2]] = tuple(self.glob[i] for i in x[3:])
+            elif op == spv.OP_VARIABLE and x[3] == spv.SC_PRIVATE: self.glob[x[2]] = ('v', -x[2]); self.mem[('v', -x[2])] = None   # a Private variable
             elif op == spv.OP_FUNCTION: break
         self.fns = {}
 
@@ -96,7 +97,7 @@ class Interp:
             assert self.steps < 5_000_000, 'interpreter: too many steps'
             x = body[k]; op = x[0] & 0xffff; k += 1
             if op == spv.OP_LABEL: prev, blk = blk, x[1]; continue
-            if op in (spv.OP_SELECTION_MERGE, spv.OP_LOOP_MERGE): continue
+            if op in (spv.OP_SELECTION_MERGE, spv.OP_LOOP_MERGE, spv.OP_CONTROL_BARRIER, spv.OP_MEMORY_BARRIER): continue   # one invocation: barriers order nothing
             if op == spv.OP_PHI:   # every OpPhi of a block reads the values of the block before (not another phi's new value)
                 j = k - 1; new = {}
                 while body[j][0] & 0xffff == spv.OP_PHI:
@@ -531,6 +532,65 @@ class RawGlobal(unittest.TestCase):
             for a in addresses(pools[:6], rnd)[:40]:
                 io = {0: a & M32, 1: a >> 32, 2: (a + 64) & M32, 3: a >> 32}
                 self.assertEqual(run_main(new, bufs, big, io), run_main(data, bufs, big, io), (kw, hex(a)))
+
+    @staticmethod
+    def bindless(between=None, guards=False):
+        """Ampere's bindless reads, as Resident Evil Requiem's G-buffer shaders make them: each word at (H:B) + o with o = ((y << 4) + K) & -4, the second word of
+        a 64-bit read at o + 4, added with its sign (the high word H + (o >> 31) + the carry), the base decoded again for every read and a register (a Private
+        variable) written between the reads. K = 120, 136, 152 (two words), 24, 200, 264, 280. between: what stands between the second and the third read ('ssbo':
+        a store to a storage buffer, 'atomic': an atomic add on one, 'barrier': a control barrier, 'membar': a memory barrier). guards: every word selected by its
+        own bound, o <u a size read from io 7 + k (the translator's robustness test, a different one for each read). → (module bytes, buffers)"""
+        a = Asm(); I, U, B = a.int, a.uint, a.bool
+        table, log, io = a.buffer(0), a.buffer(1), a.buffer(2)
+        hl = load_helper(a, table)
+        preg = a.id(); a.decl.append([59, a.ty(32, 6, I), preg, 6])
+        f = Fn(a, a.void, [])
+        def rd(k): return f.val(124, I, f.val(61, U, f.val(65, a.ptu, io, a.c(I, 0), a.c(I, k))))
+        lo_in, hi_in, y_in = f.local(I, rd(0)), f.local(I, rd(1)), f.local(I, rd(6))
+        d = f.val(196, I, f.ld(I, y_in), a.c(I, 4))
+        rs = []
+        for K, second in ((120, False), (136, False), (152, True), (24, False), (200, False), (264, False), (280, False)):
+            for w in ((0, 4) if second else (0,)):
+                if len(rs) == 2 and between:
+                    u1, sc = a.c(U, 1), a.c(U, 1)
+                    if between == 'ssbo': f.op(62, f.val(65, a.ptu, io, a.c(I, 0), a.c(I, 30)), u1)
+                    elif between == 'atomic': f.val(234, U, f.val(65, a.ptu, io, a.c(I, 0), a.c(I, 31)), sc, a.c(U, 0x48), u1)
+                    elif between == 'barrier': f.op(224, a.c(U, 2), a.c(U, 2), a.c(U, 0x48))
+                    elif between == 'membar': f.op(225, a.c(U, 1), a.c(U, 0x48))
+                bl = f.val(197, I, f.ld(I, lo_in), a.c(I, 0))   # the base, decoded again
+                o = f.val(199, I, f.val(128, I, d, a.c(I, K)), a.c(I, -4))
+                if w: o = f.val(128, I, o, a.c(I, 4))
+                lk = f.val(128, I, bl, o)
+                cy = f.val(169, I, f.val(176, B, f.val(124, U, lk), f.val(124, U, bl)), a.c(I, 1), a.c(I, 0))
+                hk = f.val(128, I, f.val(128, I, f.ld(I, hi_in), f.val(195, I, o, a.c(I, 31))), cy)
+                al, ah = f.local(I, lk), f.local(I, hk)
+                r = f.val(57, I, hl.id, al, ah)
+                if guards: r = f.val(169, I, f.val(176, B, f.val(124, U, o), f.val(124, U, rd(7 + len(rs)))), r, a.c(I, 0))
+                rs.append(f.local(I, r))
+                f.op(62, preg, f.ld(I, rs[-1]))   # a register write between two reads
+        for k, r in enumerate(rs): f.op(62, f.val(65, a.ptu, io, a.c(I, 0), a.c(I, 20 + k)), f.val(124, U, f.ld(I, r)))
+        f.op(253)
+        return a.data(f), {table: 'tab', log: 'log', io: 'io'}
+
+    def test_bindless_offsets(self):
+        """the bindless reads through one base and one y are runs (two of four: 120, 136, 152, 156, then 24, 200, 264, 280; a smaller offset starts a run), also
+        with a guard of its own on every word; a store or an atomic on a storage buffer or a barrier between two reads ends the run there (a store into a Private
+        variable does not). Every word, physical read and store is what it was, for y around 0 (negative offsets too) and up to 2^24, and for bases whose words
+        lie in a pool, past its end, across into the next one or in none"""
+        rnd = random.Random(29)
+        pools = some_pools(40); tb = pool_table(pools)
+        bases = addresses(pools[:2], rnd) + [e - c for s, e, _ in pools[:6] for c in (124, 140, 150, 160, 270, 284, 300)]
+        for between, guards, runs in ((None, False, {'4': 2}), (None, True, {'4': 2}), ('ssbo', False, {'2': 2, '4': 1}), ('atomic', True, {'2': 2, '4': 1}),
+                                      ('barrier', False, {'2': 2, '4': 1}), ('membar', False, {'2': 2, '4': 1})):
+            data, bufs = self.bindless(between, guards)
+            new, st = passes(data)
+            self.assertEqual(st['runs'], runs, (between, guards))
+            v = spirv_val(new)
+            if v: self.assertEqual(v[0], 0, v[1])
+            for n, base in enumerate(bases):
+                y = (0, 1, 3, -2, -40, 1000, rnd.randrange(1 << 24))[n % 7]
+                io_ = {0: base & M32, 1: base >> 32, 6: y & M32, **{7 + k: rnd.choice((0, 200, 300, M32)) for k in range(8)}}
+                self.assertEqual(run_main(new, bufs, tb, io_), run_main(data, bufs, tb, io_), f'{between} {guards}: base {base:#x}, y {y}')
 
     def test_run_breakers(self):
         """two loads at address + 0 and + 4 with a raw store between them are two calls, the store's between them; without it they are one run"""

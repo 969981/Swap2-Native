@@ -191,10 +191,32 @@ static void local_selects(void) {
     CHECK(!vka_spv_local_selects(w,n,&on), "never speculate workgroup accesses");
 }
 
+// The round-robin request (vka_spv_cs_fair): the extension, the quirks import and OpExtInst %void %quirks 15 before the first function; once only
+static void cs_fair(void) {
+    uint32_t w[256]; size_t n = 0, on = 0;
+    ADD(0x07230203, V13, 0, BOUND, 0, OP(17,2),1, OP(14,3),0,1);
+    ADD(OP(15,6),5,MAIN,0x6e69616d,0,20, OP(16,6),MAIN,17,32,1,1);
+    ADD(OP(71,4),20,11,29, OP(19,2),1, OP(33,3),2,1, OP(20,2),3, OP(21,4),4,32,0);
+    ADD(OP(32,4),5,1,4, OP(59,4),5,20,1);
+    size_t fn = n;
+    ADD(OP(54,5),1,MAIN,0,2, OP(248,2),ENTRY, OP(253,1), OP(56,1));
+    uint32_t *r = vka_spv_cs_fair(w, n, &on);
+    CHECK(r && on == n + 8 + 10 + 5, "cs fair: three instructions added (%zu -> %zu)", n, on);
+    if (r) {
+        CHECK(r[3] == BOUND + 2, "cs fair: two new ids");
+        CHECK(r[fn + 18] == OP(12,5) && r[fn + 19] == 1 && r[fn + 21] == BOUND && r[fn + 22] == 15, "cs fair: OpExtInst void quirks 15 before the function");
+        CHECK(r[fn + 23] == OP(54,5), "cs fair: the function follows");
+        validate(r, on);
+        size_t again; uint32_t *other = vka_spv_cs_fair(r, on, &again);
+        CHECK(!other && !again, "cs fair: asked once only"); free(other); free(r);
+    }
+    r = vka_spv_cs_fair(w, fn, &on); CHECK(!r && !on, "cs fair: no function, nothing to do"); free(r);
+}
 int main(void) {
     have_val = system("spirv-val --version >/dev/null 2>&1") == 0;   // NOLINT(bugprone-command-processor): the test runs spirv-val from the PATH, on fixed arguments
     local_selects();
     reduction();
+    cs_fair();
     {   // The read-only depth-bounds variant keeps discard and adds exactly one execution mode.
         uint32_t w[512]; size_t nw = shape_a(w, V13, 0), on = 0;
         uint32_t *out = vka_spv_early_bounds(w, nw, &on);

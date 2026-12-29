@@ -250,9 +250,15 @@ int dm_ue_heap_owns(uint64_t a, uint64_t n) {
     if (!g_zone || !a || !n) return 0;
     int dm_guest_as_contains(uintptr_t a);   // hle_svc.c
     if (dm_guest_as_contains((uintptr_t)a) || dm_guest_as_contains((uintptr_t)(a + n - 1))) return 0;   // inside the guest block: not this heap
-    uint64_t at = 0, sz = 0; int prot = 0;
-    if (plat_mem_region(a, &at, &sz, &prot)) return 0;
-    return at <= a && a + n <= at + sz && (prot & (PROT_READ | PROT_WRITE)) == (PROT_READ | PROT_WRITE);
+    // The range may span several host mappings that touch: Scudo grows a size class's region a piece at a time, so a block (a 16 KB stack FINAL FANTASY VII REBIRTH
+    // allocates with 4 KB alignment) can start in one /proc/self/maps line and end in the next. Each piece must be mapped, readable and writable, with no gap
+    if (a + n < a) return 0;
+    for (uint64_t cur = a; cur < a + n;) {
+        uint64_t at = 0, sz = 0; int prot = 0;
+        if (plat_mem_region(cur, &at, &sz, &prot) || at > cur || at + sz <= cur || (prot & (PROT_READ | PROT_WRITE)) != (PROT_READ | PROT_WRITE)) return 0;
+        cur = at + sz;
+    }
+    return 1;
 }
 
 // The host's vtable over the guest's (the trivial slots stay the guest's), and the zone behind it

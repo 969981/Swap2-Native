@@ -1,6 +1,6 @@
 // Modules of t_android_spvpatch's test of vka_spv_img_retype (dm/gfx/vk_android/vka_spvpatch.c): compute shaders shaped as the translator emits formatted surface
 // operations (SULD.P / SUST.P: OpLoad of the image variable, or of an access chain into an array of them, then OpImageRead / OpImageWrite of vec4 floats) and
-// texture reads (TEX / TLD / TLD4 of float sampled images: SPV_IMG_M4). Assembled with spirv-as --target-env vulkan1.3 from the text below (the NDK's shader-tools), valid by spirv-val
+// texture reads (TEX / TLD / TLD4 of float sampled images: SPV_IMG_M4, and a pixel shader's with the fragment-only implicit-LOD forms: SPV_IMG_M5). Assembled with spirv-as --target-env vulkan1.3 from the text below (the NDK's shader-tools), valid by spirv-val
 //
 // SPV_IMG_M1: float storage images of format Unknown at set 0 bindings 1 (read through a copy, size queried, written), 2 (an array of two, element 1 read and written)
 // and 3 (the same type as 1, left float), and an R32ui unsigned image at binding 4 (SULD.D's)
@@ -328,4 +328,160 @@ static const uint32_t SPV_IMG_M4[] = {
     0x00000040, 0x00000032, 0x00050081, 0x0000000f, 0x00000042, 0x00000041, 0x00000036, 0x00050081, 0x0000000f, 0x00000043, 0x00000042, 0x0000003c,
     0x00050081, 0x0000000f, 0x00000044, 0x00000043, 0x0000003e, 0x0005008e, 0x0000000f, 0x00000045, 0x00000044, 0x00000038, 0x0004003d, 0x00000016,
     0x00000046, 0x00000002, 0x00040063, 0x00000046, 0x00000023, 0x00000045, 0x000100fd, 0x00010038,
+};
+//
+// SPV_IMG_M5: a pixel shader's textures as the translator declares them, at Resident Evil Requiem's fragment bindings (stage 4's range: 512 + n): 521 (combined 2D:
+// implicit-LOD samples, one with Bias, a projective one, a LOD query and a fetch through OpImage), 522 (combined 3D: an implicit and an explicit sample, a fetch),
+// 523 (combined 2D: a gather, an implicit sample with ConstOffset), 524 (the separate form, paired with the sampler at 525: implicit and projective samples with
+// Bias), 526 (a depth-compare one: OpImageSampleDrefImplicitLod, refused when selected) and 527 (a float storage image of format Unknown, read)
+//   OpCapability Shader
+//   OpCapability ImageQuery
+//   OpCapability StorageImageReadWithoutFormat
+//   OpMemoryModel Logical GLSL450
+//   OpEntryPoint Fragment %main "main" %uvin %col %t1 %t2 %t3 %t4 %s5 %t6 %t7
+//   OpExecutionMode %main OriginUpperLeft
+//   OpDecorate %uvin Location 0
+//   OpDecorate %col Location 0
+//   OpDecorate %t1 DescriptorSet 0
+//   OpDecorate %t1 Binding 521
+//   OpDecorate %t2 DescriptorSet 0
+//   OpDecorate %t2 Binding 522
+//   OpDecorate %t3 DescriptorSet 0
+//   OpDecorate %t3 Binding 523
+//   OpDecorate %t4 DescriptorSet 0
+//   OpDecorate %t4 Binding 524
+//   OpDecorate %s5 DescriptorSet 0
+//   OpDecorate %s5 Binding 525
+//   OpDecorate %t6 DescriptorSet 0
+//   OpDecorate %t6 Binding 526
+//   OpDecorate %t7 DescriptorSet 0
+//   OpDecorate %t7 Binding 527
+//   %void = OpTypeVoid
+//   %fn = OpTypeFunction %void
+//   %float = OpTypeFloat 32
+//   %int = OpTypeInt 32 1
+//   %v4float = OpTypeVector %float 4
+//   %v3float = OpTypeVector %float 3
+//   %v2float = OpTypeVector %float 2
+//   %v3int = OpTypeVector %int 3
+//   %v2int = OpTypeVector %int 2
+//   %fimg = OpTypeImage %float 2D 0 0 0 1 Unknown
+//   %fsimg = OpTypeSampledImage %fimg
+//   %f3dimg = OpTypeImage %float 3D 0 0 0 1 Unknown
+//   %f3dsimg = OpTypeSampledImage %f3dimg
+//   %dimg = OpTypeImage %float 2D 1 0 0 1 Unknown
+//   %dsimg = OpTypeSampledImage %dimg
+//   %samp = OpTypeSampler
+//   %simg = OpTypeImage %float 2D 0 0 0 2 Unknown
+//   %p_simg = OpTypePointer UniformConstant %simg
+//   %p_fsimg = OpTypePointer UniformConstant %fsimg
+//   %p_f3dsimg = OpTypePointer UniformConstant %f3dsimg
+//   %p_fimg = OpTypePointer UniformConstant %fimg
+//   %p_samp = OpTypePointer UniformConstant %samp
+//   %p_dsimg = OpTypePointer UniformConstant %dsimg
+//   %p_in_v2f = OpTypePointer Input %v2float
+//   %p_out_v4f = OpTypePointer Output %v4float
+//   %uvin = OpVariable %p_in_v2f Input
+//   %col = OpVariable %p_out_v4f Output
+//   %t1 = OpVariable %p_fsimg UniformConstant
+//   %t2 = OpVariable %p_f3dsimg UniformConstant
+//   %t3 = OpVariable %p_fsimg UniformConstant
+//   %t4 = OpVariable %p_fimg UniformConstant
+//   %s5 = OpVariable %p_samp UniformConstant
+//   %t6 = OpVariable %p_dsimg UniformConstant
+//   %t7 = OpVariable %p_simg UniformConstant
+//   %int_0 = OpConstant %int 0
+//   %int_1 = OpConstant %int 1
+//   %coord2 = OpConstantComposite %v2int %int_0 %int_1
+//   %coord3 = OpConstantComposite %v3int %int_0 %int_1 %int_0
+//   %f0 = OpConstant %float 0
+//   %f1 = OpConstant %float 1
+//   %f05 = OpConstant %float 0.5
+//   %main = OpFunction %void None %fn
+//   %entry = OpLabel
+//   %uv = OpLoad %v2float %uvin
+//   %uvw = OpCompositeConstruct %v3float %uv %f05
+//   %l1 = OpLoad %fsimg %t1
+//   %a = OpImageSampleImplicitLod %v4float %l1 %uv
+//   %b = OpImageSampleImplicitLod %v4float %l1 %uv Bias %f05
+//   %c = OpImageSampleProjImplicitLod %v4float %l1 %uvw
+//   %lq = OpImageQueryLod %v2float %l1 %uv
+//   %i1 = OpImage %fimg %l1
+//   %d = OpImageFetch %v4float %i1 %coord2 Lod %int_0
+//   %l2 = OpLoad %f3dsimg %t2
+//   %e = OpImageSampleImplicitLod %v4float %l2 %uvw
+//   %f = OpImageSampleExplicitLod %v4float %l2 %uvw Lod %f0
+//   %i2 = OpImage %f3dimg %l2
+//   %g = OpImageFetch %v4float %i2 %coord3 Lod %int_0
+//   %l3 = OpLoad %fsimg %t3
+//   %h = OpImageGather %v4float %l3 %uv %int_0
+//   %k = OpImageSampleImplicitLod %v4float %l3 %uv ConstOffset %coord2
+//   %l4 = OpLoad %fimg %t4
+//   %l5 = OpLoad %samp %s5
+//   %si = OpSampledImage %fsimg %l4 %l5
+//   %m = OpImageSampleImplicitLod %v4float %si %uv
+//   %n = OpImageSampleProjImplicitLod %v4float %si %uvw Bias %f1
+//   %l6 = OpLoad %dsimg %t6
+//   %p = OpImageSampleDrefImplicitLod %float %l6 %uv %f05
+//   %s1 = OpFAdd %v4float %a %b
+//   %s2 = OpFAdd %v4float %s1 %c
+//   %s3 = OpFAdd %v4float %s2 %d
+//   %s4 = OpFAdd %v4float %s3 %e
+//   %s5v = OpFAdd %v4float %s4 %f
+//   %s6 = OpFAdd %v4float %s5v %g
+//   %s7 = OpFAdd %v4float %s6 %h
+//   %s8 = OpFAdd %v4float %s7 %k
+//   %s9 = OpFAdd %v4float %s8 %m
+//   %s10 = OpFAdd %v4float %s9 %n
+//   %lqx = OpCompositeExtract %float %lq 0
+//   %pq = OpFMul %float %p %lqx
+//   %l7 = OpLoad %simg %t7
+//   %q = OpImageRead %v4float %l7 %coord2
+//   %s10b = OpFAdd %v4float %s10 %q
+//   %s11 = OpVectorTimesScalar %v4float %s10b %pq
+//   OpStore %col %s11
+//   OpReturn
+//   OpFunctionEnd
+static const uint32_t SPV_IMG_M5[] = {
+    0x07230203, 0x00010600, 0x00070000, 0x00000054, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x00000032, 0x00020011, 0x00000037, 0x0003000e,
+    0x00000000, 0x00000001, 0x000e000f, 0x00000004, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00000003, 0x00000004, 0x00000005, 0x00000006,
+    0x00000007, 0x00000008, 0x00000009, 0x0000000a, 0x00030010, 0x00000001, 0x00000007, 0x00040047, 0x00000002, 0x0000001e, 0x00000000, 0x00040047,
+    0x00000003, 0x0000001e, 0x00000000, 0x00040047, 0x00000004, 0x00000022, 0x00000000, 0x00040047, 0x00000004, 0x00000021, 0x00000209, 0x00040047,
+    0x00000005, 0x00000022, 0x00000000, 0x00040047, 0x00000005, 0x00000021, 0x0000020a, 0x00040047, 0x00000006, 0x00000022, 0x00000000, 0x00040047,
+    0x00000006, 0x00000021, 0x0000020b, 0x00040047, 0x00000007, 0x00000022, 0x00000000, 0x00040047, 0x00000007, 0x00000021, 0x0000020c, 0x00040047,
+    0x00000008, 0x00000022, 0x00000000, 0x00040047, 0x00000008, 0x00000021, 0x0000020d, 0x00040047, 0x00000009, 0x00000022, 0x00000000, 0x00040047,
+    0x00000009, 0x00000021, 0x0000020e, 0x00040047, 0x0000000a, 0x00000022, 0x00000000, 0x00040047, 0x0000000a, 0x00000021, 0x0000020f, 0x00020013,
+    0x0000000b, 0x00030021, 0x0000000c, 0x0000000b, 0x00030016, 0x0000000d, 0x00000020, 0x00040015, 0x0000000e, 0x00000020, 0x00000001, 0x00040017,
+    0x0000000f, 0x0000000d, 0x00000004, 0x00040017, 0x00000010, 0x0000000d, 0x00000003, 0x00040017, 0x00000011, 0x0000000d, 0x00000002, 0x00040017,
+    0x00000012, 0x0000000e, 0x00000003, 0x00040017, 0x00000013, 0x0000000e, 0x00000002, 0x00090019, 0x00000014, 0x0000000d, 0x00000001, 0x00000000,
+    0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001b, 0x00000015, 0x00000014, 0x00090019, 0x00000016, 0x0000000d, 0x00000002, 0x00000000,
+    0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001b, 0x00000017, 0x00000016, 0x00090019, 0x00000018, 0x0000000d, 0x00000001, 0x00000001,
+    0x00000000, 0x00000000, 0x00000001, 0x00000000, 0x0003001b, 0x00000019, 0x00000018, 0x0002001a, 0x0000001a, 0x00090019, 0x0000001b, 0x0000000d,
+    0x00000001, 0x00000000, 0x00000000, 0x00000000, 0x00000002, 0x00000000, 0x00040020, 0x0000001c, 0x00000000, 0x0000001b, 0x00040020, 0x0000001d,
+    0x00000000, 0x00000015, 0x00040020, 0x0000001e, 0x00000000, 0x00000017, 0x00040020, 0x0000001f, 0x00000000, 0x00000014, 0x00040020, 0x00000020,
+    0x00000000, 0x0000001a, 0x00040020, 0x00000021, 0x00000000, 0x00000019, 0x00040020, 0x00000022, 0x00000001, 0x00000011, 0x00040020, 0x00000023,
+    0x00000003, 0x0000000f, 0x0004003b, 0x00000022, 0x00000002, 0x00000001, 0x0004003b, 0x00000023, 0x00000003, 0x00000003, 0x0004003b, 0x0000001d,
+    0x00000004, 0x00000000, 0x0004003b, 0x0000001e, 0x00000005, 0x00000000, 0x0004003b, 0x0000001d, 0x00000006, 0x00000000, 0x0004003b, 0x0000001f,
+    0x00000007, 0x00000000, 0x0004003b, 0x00000020, 0x00000008, 0x00000000, 0x0004003b, 0x00000021, 0x00000009, 0x00000000, 0x0004003b, 0x0000001c,
+    0x0000000a, 0x00000000, 0x0004002b, 0x0000000e, 0x00000024, 0x00000000, 0x0004002b, 0x0000000e, 0x00000025, 0x00000001, 0x0005002c, 0x00000013,
+    0x00000026, 0x00000024, 0x00000025, 0x0006002c, 0x00000012, 0x00000027, 0x00000024, 0x00000025, 0x00000024, 0x0004002b, 0x0000000d, 0x00000028,
+    0x00000000, 0x0004002b, 0x0000000d, 0x00000029, 0x3f800000, 0x0004002b, 0x0000000d, 0x0000002a, 0x3f000000, 0x00050036, 0x0000000b, 0x00000001,
+    0x00000000, 0x0000000c, 0x000200f8, 0x0000002b, 0x0004003d, 0x00000011, 0x0000002c, 0x00000002, 0x00050050, 0x00000010, 0x0000002d, 0x0000002c,
+    0x0000002a, 0x0004003d, 0x00000015, 0x0000002e, 0x00000004, 0x00050057, 0x0000000f, 0x0000002f, 0x0000002e, 0x0000002c, 0x00070057, 0x0000000f,
+    0x00000030, 0x0000002e, 0x0000002c, 0x00000001, 0x0000002a, 0x0005005b, 0x0000000f, 0x00000031, 0x0000002e, 0x0000002d, 0x00050069, 0x00000011,
+    0x00000032, 0x0000002e, 0x0000002c, 0x00040064, 0x00000014, 0x00000033, 0x0000002e, 0x0007005f, 0x0000000f, 0x00000034, 0x00000033, 0x00000026,
+    0x00000002, 0x00000024, 0x0004003d, 0x00000017, 0x00000035, 0x00000005, 0x00050057, 0x0000000f, 0x00000036, 0x00000035, 0x0000002d, 0x00070058,
+    0x0000000f, 0x00000037, 0x00000035, 0x0000002d, 0x00000002, 0x00000028, 0x00040064, 0x00000016, 0x00000038, 0x00000035, 0x0007005f, 0x0000000f,
+    0x00000039, 0x00000038, 0x00000027, 0x00000002, 0x00000024, 0x0004003d, 0x00000015, 0x0000003a, 0x00000006, 0x00060060, 0x0000000f, 0x0000003b,
+    0x0000003a, 0x0000002c, 0x00000024, 0x00070057, 0x0000000f, 0x0000003c, 0x0000003a, 0x0000002c, 0x00000008, 0x00000026, 0x0004003d, 0x00000014,
+    0x0000003d, 0x00000007, 0x0004003d, 0x0000001a, 0x0000003e, 0x00000008, 0x00050056, 0x00000015, 0x0000003f, 0x0000003d, 0x0000003e, 0x00050057,
+    0x0000000f, 0x00000040, 0x0000003f, 0x0000002c, 0x0007005b, 0x0000000f, 0x00000041, 0x0000003f, 0x0000002d, 0x00000001, 0x00000029, 0x0004003d,
+    0x00000019, 0x00000042, 0x00000009, 0x00060059, 0x0000000d, 0x00000043, 0x00000042, 0x0000002c, 0x0000002a, 0x00050081, 0x0000000f, 0x00000044,
+    0x0000002f, 0x00000030, 0x00050081, 0x0000000f, 0x00000045, 0x00000044, 0x00000031, 0x00050081, 0x0000000f, 0x00000046, 0x00000045, 0x00000034,
+    0x00050081, 0x0000000f, 0x00000047, 0x00000046, 0x00000036, 0x00050081, 0x0000000f, 0x00000048, 0x00000047, 0x00000037, 0x00050081, 0x0000000f,
+    0x00000049, 0x00000048, 0x00000039, 0x00050081, 0x0000000f, 0x0000004a, 0x00000049, 0x0000003b, 0x00050081, 0x0000000f, 0x0000004b, 0x0000004a,
+    0x0000003c, 0x00050081, 0x0000000f, 0x0000004c, 0x0000004b, 0x00000040, 0x00050081, 0x0000000f, 0x0000004d, 0x0000004c, 0x00000041, 0x00050051,
+    0x0000000d, 0x0000004e, 0x00000032, 0x00000000, 0x00050085, 0x0000000d, 0x0000004f, 0x00000043, 0x0000004e, 0x0004003d, 0x0000001b, 0x00000050,
+    0x0000000a, 0x00050062, 0x0000000f, 0x00000051, 0x00000050, 0x00000026, 0x00050081, 0x0000000f, 0x00000052, 0x0000004d, 0x00000051, 0x0005008e,
+    0x0000000f, 0x00000053, 0x00000052, 0x0000004f, 0x0003003e, 0x00000003, 0x00000053, 0x000100fd, 0x00010038,
 };
