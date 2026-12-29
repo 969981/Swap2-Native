@@ -70,6 +70,7 @@ public final class WarmActivity extends Activity {
         File log = new File(LogProvider.dir(this), id + "-warm-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date()) + ".log");
         line.setText(R.string.s2_warm_starting);
         running = true;
+        Warm.begin(this, id, pack);   // gone again in ended: a driver that takes the process down leaves it (Warm.wanted)
         Thread t = new Thread(null, () -> {
             String r = Native.warm(pack.getPath(), env.toArray(new String[0]), log.getPath());
             ui.post(() -> ended(r));
@@ -100,6 +101,7 @@ public final class WarmActivity extends Activity {
     /** r: "<rc> <made> <had> <dropped> <total>" (Native.warm), null when this host has no warm */
     private void ended(String r) {
         running = false;
+        Warm.ended(this, id);
         String[] f = r == null ? new String[0] : r.split(" ");
         boolean ok = f.length == 5 && f[0].equals("0");
         if (ok && !stopping) Warm.done(this, id, pack);   // complete: the next Play goes straight to the game until something changes
