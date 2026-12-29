@@ -115,6 +115,8 @@ def header(g):
     if not ip.isdigit() or int(ip) > 600: sys.exit(f'{g.id}: img_park must be 0 (not set) to 600 frames: {ip}')
     isu = g.get('img_supersede', 'off')   # Android: GPU-written images over whose storage a texture of another size was made may be evicted (vka_tex.c, DM_VK_IMG_SUPERSEDE): on / off
     if isu not in ('on', 'off'): sys.exit(f'{g.id}: img_supersede must be on or off: {isu}')
+    es = g.get('early_stores', '')   # Android: pixel shaders that store to memory are depth tested before they run (vka_shader.c, DM_VK_EARLY_STORES): on (all where only the stores can tell) / off / no row (the host's default, none)
+    if es not in ('', 'on', 'off'): sys.exit(f'{g.id}: early_stores must be on or off: {es}')
     utp = g.get('ue_texture_pool', '0')   # Unreal's r.Streaming.PoolSize in MB, raised to this on the Mac (hle_uecvar.c; DM_UE_TEXTURE_POOL overrides, and turns it on for iOS): 0 = the game's own pool
     if not utp.isdigit(): sys.exit(f"{g.id}: ue_texture_pool must be megabytes (0 = the game's own pool): {utp}")
     ufc = g.get('ue_fps_cvar', 't.MaxFPS')   # the Unreal console variable the host writes fps_target into (hle_fpslock.c; found by name by the rewriter, ue_cvar.py NAMES): a game's own frame limit its settings apply to t.MaxFPS

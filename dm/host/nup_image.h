@@ -30,7 +30,7 @@
 #include "plat/plat.h"
 
 // zstd's decompressor (dm/third_party/zstd/zstddeclib.c): DM_NUP_ZSTD is defined where it is linked (the Android host, android/host/CMakeLists.txt,
-// and the unit tests). Without it (the Mac and iOS hosts) a compressed file fails to open with a red line (nup_z_get); raw files read as usual
+// the Mac and iOS hosts, dm/host/Makefile ZSTD_OBJ, and the unit tests). Without it a compressed file fails to open with a red line (nup_z_get); raw files read as usual
 #ifdef DM_NUP_ZSTD
 size_t ZSTD_decompress(void *dst, size_t dst_cap, const void *src, size_t src_size);
 unsigned ZSTD_isError(size_t code);

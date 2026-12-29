@@ -16,8 +16,18 @@ uint64_t vka_c2_handle(const vka_bstate *s, int st, unsigned b) {
     if (b >= DMSH_C2_SAMP && b < DMSH_C2_SAMP + DMSH_C2_ROW * DMSH_C2_SEP_SLOTS && !((b - DMSH_C2_SAMP) % DMSH_C2_ROW)) return s->samp[st][(b - DMSH_C2_SAMP) / DMSH_C2_ROW];
     return 0;
 }
+// A word the shader reads from c[reg + 3] (the *_UBO kinds: uniform slot reg = c[reg + 3]). NVN2's push / stage constant root tables c[24..31] (reg 21..28) are no uniform
+// slot: their bytes are the replay's own (s->push, which vka_drv_fill gives the shader as drvcb 24..31), and a word there is read from them. Before, every reg past 15 read
+// as 0: Resident Evil Requiem's SDF compute shaders keep their storage buffer addresses in c[25] (sbuf_ubo, reg 22), which were bound as null descriptors, and the work
+// counter of 80d9e67517c9dc1f's persistent loop (an atomic add on that buffer) never advanced: the dispatch never ended and the GPU was lost (its note)
 static uint64_t ubo_word(const vka_bstate *s, int st, int reg, unsigned off, unsigned n, vka_read_fn rd, void *ctx) {
     uint64_t v = 0;
+    int pb = reg + 3 - DMSH_PUSH_BANK;
+    if (pb >= 0 && pb < VKA_PUSH_SLOTS) {
+        if (n > sizeof v || off + n > DMSH_PUSH_SIZE) return 0;
+        memcpy(&v, s->push[st == 5][pb] + off, n);
+        return v;
+    }
     if (reg < 0 || reg >= 16 || !s->ubo[st][reg].addr || !rd) return 0;
     if (s->ubo[st][reg].size && off + n > s->ubo[st][reg].size) return 0;
     if (!rd(ctx, s->ubo[st][reg].addr + off, &v, n)) return 0;
@@ -40,6 +50,22 @@ static int ubo_tex_id(const vka_bstate *s, uint32_t h) { if (!h || h == HANDLE_N
 static int ubo_samp_id(const vka_bstate *s, uint32_t h) { if (h == HANDLE_NONE) return 0; int x = (int)(h >> 20); return x ? x + s->samp_base : h ? VKA_SAMP_ZERO : 0; }
 // A bound handle's sampler ID: 0 in a handle that is not empty is the pool's slot 0, NVN's reserved sampler (vka.h VKA_SAMP_ZERO); an empty handle (0 or HANDLE_NONE) has none
 static int bound_samp_id(uint64_t h) { uint32_t w = (uint32_t)h; if (w == HANDLE_NONE) return 0; int x = (int)(w >> 20 & 0xfff); return x || !w ? x : VKA_SAMP_ZERO; }
+// A texture and its sampler read from two words of a uniform buffer (TEX_UBO with SAMP_UBO at another word: the translator's separate sampler handle, BindlessElimination.cs).
+// The shader ORs a separate texture handle (the ID in bits 0-19) with a separate sampler handle (the ID << 20), an OR whose operands the compiler emits in either order,
+// and the translator names the first the texture word and the second the sampler word: off and soff say which two words, not which is which (FINAL FANTASY VII REBIRTH:
+// in 1,811 shaders a word is the texture of one pair and the sampler of another, among them the three interface layers of its tonemap 971bb236477c35ae, which read as
+// unbound, a black frame; Yoshi and the Mysterious Book has them too). wt is the word at off, ws the one at soff. Each ID comes from its own word as before, and from the other word when
+// its own has none (the field is 0) and the other is a separate handle of that kind alone (a texture ID and no sampler ID, or the reverse): the OR for separate handles.
+// A word that holds both fields is a combined handle, which only the translator's masked form pairs (texture word & 0xFFFFF | sampler word & 0xFFF00000, the same record,
+// its order certain): there each word keeps its own field, as before. The raw fields are tested, since slot 0's texture and the reserved sampler would stand in for an
+// empty field; a word of all ones is "none" for the pair, as before
+static void ubo_pair_ids(const vka_bstate *s, uint32_t wt, uint32_t ws, int *tid, int *sid) {
+    *tid = ubo_tex_id(s, wt); *sid = ubo_samp_id(s, ws);
+    if (wt == HANDLE_NONE || ws == HANDLE_NONE) return;
+    if (wt & 0xfffff || ws >> 20) return;   // a word with its own field: the order is as named
+    if (ws) *tid = (int)ws + s->tex_base;
+    if (wt) *sid = (int)(wt >> 20) + s->samp_base;
+}
 
 // The sampler half of a combined image sampler (skind, sreg, soff); element k of an array
 static int samp_of(const vka_bstate *s, int st, const dmsh_vk_bind *b, unsigned k, vka_read_fn rd, void *ctx) {
@@ -92,10 +118,15 @@ int vka_walk(const vka_bstate *s, int st, const dmsh_vk_entry *e, const dmsh_vk_
                 if (a) { r.what = VKA_R_BUF; r.addr = a; r.size = 0; }   // the size is not known: to the end of the chunk
                 break; }
             case DMSH_VK_KIND_TEX: case DMSH_VK_KIND_TEX_UBO: case DMSH_VK_KIND_TEX_C2A: {
-                int tid = b->kind == DMSH_VK_KIND_TEX_UBO ? (noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off, 4, rd, ctx)))
+                int tid, sid;
+                if (b->kind == DMSH_VK_KIND_TEX_UBO && b->skind == DMSH_VK_KIND_SAMP_UBO && !noslot && cnt == 1 && (b->sreg != reg || b->soff != b->off))   // two words: see ubo_pair_ids
+                    ubo_pair_ids(s, (uint32_t)ubo_word(s, st, reg, b->off, 4, rd, ctx), (uint32_t)ubo_word(s, st, b->sreg, b->soff, 4, rd, ctx), &tid, &sid);
+                else {
+                    tid = b->kind == DMSH_VK_KIND_TEX_UBO ? (noslot ? 0 : ubo_tex_id(s, (uint32_t)ubo_word(s, st, reg, b->off, 4, rd, ctx)))
                         : b->kind == DMSH_VK_KIND_TEX_C2A ? slot_tid(s, vka_c2_handle(s, st, b->off + 8u * k))
                         : noslot ? 0 : slot_tid(s, vka_tex_slot(s, st, (unsigned)reg));
-                int sid = b->skind ? samp_of(s, st, b, k, rd, ctx) : 0;
+                    sid = b->skind ? samp_of(s, st, b, k, rd, ctx) : 0;
+                }
                 if (tid) { r.what = VKA_R_TEX; r.tid = tid; r.sid = sid; }
                 break; }
             case DMSH_VK_KIND_TBUF: {
@@ -161,6 +192,7 @@ void vka_drv_fill(const vka_bstate *s, int st, int bank, int pool, uint8_t *d) {
             memcpy(d + base + DMSH_C0_ROW * r, &a, 8); memcpy(d + base + DMSH_C0_ROW * r + 8, &n, 4);
         }
         if (st != 5) { const float max_point = 2047.0f; memcpy(d + DMSH_C0_POINT_SIZE, &max_point, 4); memcpy(d + DMSH_C0_BASE_INSTANCE, &s->base_instance, 4); }
+        if (st == 7) memcpy(d + VKA_C0_MESH_GROUPS_X, &s->mesh_x, 4);
         if (st == 1) c0_sample_rows(d, s->samples);
         if (st == 5) {
             memcpy(d + DMSH_C0_DISPATCH, s->dispatch, 12);

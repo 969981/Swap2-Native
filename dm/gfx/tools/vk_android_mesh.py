@@ -7,8 +7,12 @@ This module is part of DMSH_VK_CHAIN (vk_android_build.py).
 """
 import struct
 import vk_android_spv as spv
+import vk_android_delta
 
-OUT, PAYLOAD, OFFSETS, INFO, SOURCE = range(384, 389)
+PRIMITIVE_ID_LOCATION = vk_android_delta.vk_values()['MESH_PRIMITIVE_ID_LOCATION']
+
+_VK = vk_android_delta.vk_values()
+OUT, PAYLOAD, OFFSETS, INFO, SOURCE = (_VK['MESH_' + n] for n in ('OUT', 'PAYLOAD', 'OFFSETS', 'INFO', 'SOURCE'))
 COMPUTE, VERTEX = 5, 6
 SC_PRIVATE, SC_WORKGROUP, SC_PAYLOAD = 6, 4, 5402
 
@@ -65,7 +69,7 @@ def _remove_mesh_interface(m, old_outputs, private_wg):
     keep = []
     for x in m.ins:
         op = x[0] & 65535
-        if op == 17 and x[1] == 5283: continue
+        if op == 17 and x[1] in (5283, 32): continue   # (MeshShadingEXT; ClipDistance went with the per-vertex block: a compute pipeline does not ask for it)
         if op == 10 and spv.string_at(x, 1)[0] == 'SPV_EXT_mesh_shader': continue
         if op == 71 and (x[1] in old_outputs or (x[1] in private_wg and x[2] == 11)): continue
         if op == 5 and x[1] in old_outputs: continue
@@ -459,6 +463,19 @@ def _vertex(compute, out_var, group_type, outputs, decos, member_decos, meta):
             for j, et in enumerate(m.types[el][2:]):
                 built = member_decos.get((el, j), {}).get(11)
                 if not built: raise ValueError('Mesh per-vertex block member without builtin')
+                if built == [3]:
+                    # The clip distances: an Output float[n] of an array type of its own (the storage one has an ArrayStride, which an Output variable may not have),
+                    # copied element by element; 0 in the dead branch
+                    n = m.consts[m.types[et][3]][1][0]
+                    arr = m.new_id(); m._insert_decl(ins(28, arr, b.f, m.types[et][3])); m.types[arr] = ins(28, arr, b.f, m.types[et][3])
+                    dest = b.global_(arr, 3); b.deco(dest, 11, 3)
+                    if ins(17, 32) not in m.ins: m.ins.insert(1, ins(17, 32))   # Capability ClipDistance
+                    for e in range(n):
+                        value = b.load(b.f, b.ac(b.f, out_var, b.c(0), group, b.c(k), which, b.c(j), b.c(e)))
+                        b.emit(62, b.val(65, m.add_type(32, 3, b.f), dest, b.c(e)), value)
+                    f0 = m.add_const(b.f, 0); cc = m.new_id(); m._insert_decl(ins(44, arr, cc, *[f0] * n))
+                    clipped.append((dest, cc))
+                    continue
                 value = b.load(et, b.ac(et, out_var, b.c(0), group, b.c(k), which, b.c(j)))
                 dest = b.global_(et, 3); b.deco(dest, 11, *built)
                 if built == [0]:
@@ -469,6 +486,10 @@ def _vertex(compute, out_var, group_type, outputs, decos, member_decos, meta):
                 elif built == [1] and et == b.f:
                     clipped.append((dest, m.add_const(b.f, 0x3f800000)))  # (PointSize 1: defined, not needed)
                 b.emit(62, dest, value)
+        elif d.get(11) == [7]:   # the primitive ID: a flat int at the location the pixel shader's fragment rewrite reads (dmsh_abi_vk.h DMSH_VK_MESH_PRIMITIVE_ID_LOCATION)
+            if any(decos[o].get(30) == [PRIMITIVE_ID_LOCATION] for o in outputs): raise ValueError(f'Mesh generic at location {PRIMITIVE_ID_LOCATION}, where the primitive ID goes')
+            dest = b.global_(el, 3); b.deco(dest, 30, PRIMITIVE_ID_LOCATION); b.deco(dest, 14)
+            b.emit(62, dest, b.load(el, b.ac(el, out_var, b.c(0), group, b.c(k), which)))
         else:
             if 30 not in d: raise ValueError('Mesh generic without location')
             dest = b.global_(el, 3); b.deco(dest, 30, *d[30])
@@ -496,7 +517,7 @@ def _vertex(compute, out_var, group_type, outputs, decos, member_decos, meta):
 #     planes 2 / 3 (mesh_position_zw) is kept. The pulling vertex stage reads the same layout as before.
 # Ocarina of Time by Kokiri Forest's scarecrow on the POCO F7 Ultra (2026-11-15, as replay overrides): 18.7 / 18.5 fps → 22.7 / 22.5, GPU 47.7 / 48.0 → 39.1 / 38.9 ms;
 # by Mido 30.0 (capped) → 41.6 fps, GPU 25.2 → 20.7 ms; the same picture; compile time no worse (docs/RESULTADOS-ETAPA1-2026-11-15.md, tenth step).
-OP_NAME, OP_FUNCTION_CALL, OP_VARIABLE, OP_DECORATE, OP_ENTRY_POINT = 5, 57, 59, 71, 15
+OP_NAME, OP_FUNCTION_CALL, OP_VARIABLE, OP_DECORATE, OP_ENTRY_POINT, OP_BITCAST = 5, 57, 59, 71, 15, 124
 
 
 def _undefer(data):
@@ -592,10 +613,21 @@ def _direct_stores(m):
     out_var = None; zw_var = next((i for i, n in m.names.items() if n == 'mesh_position_zw'), None)
     new_body = list(body); shift = 0
     replaced = 0
+    # a store of the word's own bits (the value parameter or its OpBitcast) into the output can become a raw word store; one of a value computed from it (the viewport
+    # mask's cull flag, (mask & 1) == 0 as a uint) cannot, nor a block that stores into no output (a cull distance, or the viewport mask beside cull distances, into
+    # their workgroup copies, SpirvMeshEntry.cs): such a block stays as it is, after the lookup
+    bitcasts = {x[2] for x in body if x[0] & 0xffff == OP_BITCAST and x[3] == value_p}
+    def raw_value(blk):
+        acs = {y[2] for y in blk if y[0] & 0xffff == OP['AC'] and m.vars.get(y[3], (0, 0))[1] == 12}
+        stores = [y for y in blk if y[0] & 0xffff == OP['STORE'] and y[1] in acs]
+        if not stores: return not any(y[0] & 0xffff == OP['STORE'] for y in blk)   # (a plane of no output, -3, has an empty block: dropped, as before)
+        return all(y[2] == value_p or y[2] in bitcasts for y in stores)
     for plane_var, blocks in chains.items():
         # each block: an AccessChain into the output (base, 0, group, member, index, consts...), maybe a zw store
-        table = {}; idx_var = None; wg_load_var = None; zw = {}; gstride = 0
-        for (_, _, p, blk) in blocks:
+        table = {}; idx_var = None; wg_load_var = None; zw = {}; gstride = 0; kept = []
+        for (k0, end0, p, blk) in blocks:
+            if not raw_value(blk):
+                kept += body[k0:end0 + 1]; continue
             for y in blk:
                 if y[0] & 0xffff == OP['AC'] and m.vars.get(y[3], (0, 0))[1] == 12 and len(y) >= 8:
                     out_var = y[3]
@@ -636,6 +668,7 @@ def _direct_stores(m):
                 p_ = b.val(65, m.add_type(32, SC_WORKGROUP, u), zw_var, b.add(b.mul(idx_var, C(2)), hi))
                 b.emit(OP['STORE'], p_, value_p)
             b.guarded(isz, putz)
+        b.code += kept
         first, last = blocks[0][0], blocks[-1][1]
         new_body[first + shift:last + 1 + shift] = b.code[:-1] if False else b.code
         # (b.code ends with the last guard's merge label, as the replaced span ended with the last block's merge label)

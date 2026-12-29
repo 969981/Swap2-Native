@@ -27,7 +27,7 @@ int vka_ndsr_pack_of(int vkformat);
 // The pipeline that runs in place of compute shader cs's own at this dispatch, or VK_NULL_HANDLE: the network as before (DM_VK_NDSR unset, empty or net; cs not an
 // NDSR network; its images retyped (rt); input or output unbound in walk r[0..n); an output format with no storage support and no packed store; the pipeline not made).
 // It takes the network's layout, so bind_sets writes the same descriptors. When the output's format has no storage support (B10G11R11_UFLOAT on Adreno), the packed
-// variant runs and the output binding is entered in rt as an unsigned integer image (img_retype_of's form: binding << 16 | R32ui << 8 | 1), so vka_dispatch's g_rt5
+// variant runs and the output binding is entered in rt as an unsigned integer image (img_retype_of's form: binding << 16 | R32ui << 8 | 1), so vka_dispatch's g_rt[5]
 // has stage_writes bind it through an R32_UINT view (vka_tex.c id_view: the pair learned, the image remade with storage use through it). rt is left as it was when the
 // result is VK_NULL_HANDLE. cb: the replay's command buffer (the bound textures' images and sizes)
 VkPipeline vka_ndsr_pipeline(const vka_dstate *d, vka_shader *cs, const vka_layout *lay, const vka_res *r, int n, vka_imgrt *rt, VkCommandBuffer cb);

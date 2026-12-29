@@ -18,10 +18,29 @@ layout(set=0,binding=388,std430) readonly buffer Source { uint source[]; };
 // sized for the tasks its task shader was seen to need, not for 65535, so a count over that would have the task compute write past the payload binding (and groups()
 // read past it): the dispatch is clamped to tasks_max and flags bit 4 set (the rest are not drawn; the host then sizes that shader for 65535). info[23]: the task count
 // asked for, after keep and before the clamp (what the host learns from).
+// The limits (vka_meshpay.h, a C model of begin() kept in step by hand): a 1D {count, first} record at most 65535 (NVIDIA's maxDrawMeshTasksCount), with or without a
+// task shader; a draw with a task shader at most 65535 tasks and 65535 mesh groups whatever its record (the task compute writes the payload at workgroup x words, and the
+// group table holds 65536 entries). Only a 3D draw without a task shader goes up to GROUPS_MAX mesh groups (4,194,304, NVIDIA's mesh workgroup total): its mesh compute's
+// group is the workgroup x plus the batch's base (info[5]) and the draw's first (info[19]), so the count only sets how many batches the host records, each at most the
+// device's maxComputeWorkGroupCount[0] workgroups. info[27] (the host's): 1, the source is a 3D record {x, y, z} (nvnCommandBufferDrawMeshTasks3DIndirect, 12 bytes):
+// x * y * z workgroups in one dimension, first 0, and the record copied into info[24..26] (the report's, and x the host's copy source for the mesh compute's c0 + 0x8e0:
+// vka_mesh.inc mesh_sets); 2, a direct 3D draw (nvnCommandBufferDrawMeshTasks3D) whose {count, first} the CPU wrote with count x * y * z. A mesh program built for the 3D
+// forms derives its workgroup ID from that linear index and x at c0 + 0x8e0.
 layout(push_constant) uniform Control { uint phase; uint batch_base; uint keep; uint tasks_max; } control;
+const uint TASKS_MAX = 65535u, GROUPS_MAX = 4194304u;
 void begin() {
-    uint count=source[0], first=source[1];
-    info[17]=(count > 65535u || (count!=0u && first > 0xffffffffu-(count-1u))) ? 1u : 0u;
+    uint count=source[0], first=source[1], refused=0u;
+    if (info[27]==1u) {
+        uint x=source[0], y=source[1], z=source[2];
+        info[24]=x; info[25]=y; info[26]=z;
+        first=0u; count=0u;
+        // (x * y * z without a 32-bit overflow: y against the limit over x, then z against the limit over x * y, which is then at most the limit)
+        if (x!=0u && y!=0u && z!=0u) {
+            if (y > GROUPS_MAX/x || z > GROUPS_MAX/(x*y)) refused=1u; else count=x*y*z;
+        }
+    }
+    uint limit=(info[16]==0u && info[27]!=0u) ? GROUPS_MAX : TASKS_MAX;
+    info[17]=(refused!=0u || count > limit || (count!=0u && first > 0xffffffffu-(count-1u))) ? 1u : 0u;
     if (control.keep > 1u) count=(count+control.keep-1u)/control.keep;
     info[23]=info[17]==0u ? count : 0u;
     if (info[17]==0u && info[16]!=0u && control.tasks_max!=0u && count>control.tasks_max) { count=control.tasks_max; info[17]=4u; }

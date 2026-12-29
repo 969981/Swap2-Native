@@ -34,6 +34,9 @@ void dm_touch_set(const dm_touch *t, int n) { touch_to(t, n); void (*o)(const dm
 void dm_touch_script(const dm_touch *t, int n) { touch_to(t, n); }
 int touch_fill_n(void *out, int max, uint64_t now) { (void)out; (void)max; (void)now; return 0; }
 int gesture_fill(void *out, int n, uint64_t now) { (void)out; (void)n; (void)now; return 0; }
+static int gesture_width, gesture_height;
+void gesture_set_dimensions(int width, int height) { gesture_width = width; gesture_height = height; }
+int dm_guest_as_contains(uintptr_t address) { (void)address; return 0; }
 void dm_gfx_shot_at(long frame, const char *path) { (void)frame; (void)path; }
 void hle_bind_system_event(void *g, int autoclear) { (void)g; (void)autoclear; }
 void hle_signal_system_event(void *g) { g_signalled = g; g_signals++; }
@@ -570,6 +573,12 @@ static void t_joy_styles(void) {
 
 int main(void) {
     CHECK(setenv("DM_RUMBLE_LOG", "1", 1) == 0, "enable rumble diagnostics");
+    CHECK(strcmp(hle_force_h_hid_InitGestureSized.name, "_ZN2nn3hid17InitializeGestureEii") == 0,
+          "the sized gesture initializer is registered under the SDK export");
+    h_hid_InitGestureSized(1920, 1080);
+    CHECK(gesture_width == 1920 && gesture_height == 1080, "the sized HID hook forwards both dimensions");
+    h_hid_InitGesture();
+    CHECK(gesture_width == 1280 && gesture_height == 720, "the original hook restores the panel dimensions");
     t_slots();
     t_npads();
     t_script();

@@ -281,7 +281,9 @@ static nvn_hmap g_cap_tex = {.klen = sizeof(tex_t)}, g_cap_prog = {.klen = 16}, 
 static nvn_hmap g_cap_seg = {.klen = 8}, g_cap_read = {.klen = 8}, g_cap_img = {.klen = 8};
 static int g_cap_no_read;
 static uint32_t g_cap_ntex, g_cap_nprog, g_cap_ndpol, g_cap_nsync, g_cap_npool;
-static cap_buf g_cap_tobj, g_cap_pobj, g_cap_progb, g_cap_dpolb, g_cap_kind;
+static cap_buf g_cap_tobj, g_cap_pobj, g_cap_progb, g_cap_dpolb, g_cap_kind, g_cap_vmap;
+int nvn_sparse_each(const void *pool, int (*fn)(void *ctx, uint64_t voff, uint64_t len, const uint8_t *phys), void *ctx); int nvn_sparse_addr(uint64_t a);   // hle_nvn.c
+static uint64_t g_cap_sparse_refs, g_cap_vrun_lost;   // addresses in sparse pools kept as they are; page-table bytes outside every region
 typedef struct { uint8_t ok, has_v, img, named; tex_t t; view_t v; } treg_seen;
 static treg_seen *g_cap_treg0; static int g_cap_ntreg0; static samp_par *g_cap_sreg0; static uint8_t *g_cap_sreg0_ok; static int g_cap_nsreg0;
 static char g_cap_where[96]; static const uint8_t *g_cap_where_base, *g_cap_orig;
@@ -384,6 +386,7 @@ static int cap_enc_addr(void *ctx, uint64_t *field, uint64_t len, int writable) 
     (void)ctx; (void)writable;
     uint64_t v = *field; if (!v) return 1;
     int i = cap_reg_find(v);
+    if (i < 0 && nvn_sparse_addr(v)) { g_cap_sparse_refs++; return 1; }   // a sparse pool's address: kept as it is, the replay gives the pool the same range and page table (CAP_VMAP)
     if (i < 0 && len && len <= (1u << 20) && nvn_host_readable(v, len)) {
         for (uint32_t k = 0; k < g_cap_nreg; k++) if (g_cap_reg[k].lo < v + len && v < g_cap_reg[k].lo + g_cap_reg[k].size) { cap_fail("a record's memory straddles a region");
             CRED("%#llx (%llu bytes) straddles region %#llx (%llu bytes): %s", (unsigned long long)v, (unsigned long long)len, (unsigned long long)g_cap_reg[k].lo, (unsigned long long)g_cap_reg[k].size, cap_where(field)); return 1; }
@@ -398,20 +401,43 @@ static int cap_enc_addr(void *ctx, uint64_t *field, uint64_t len, int writable) 
 static int cap_enc_obj(void *ctx, int kind, uint64_t *field, uint8_t *payload, uint32_t size);
 static const cap_ops g_cap_enc = {cap_enc_addr, cap_enc_obj};
 static void cap_tex_read(const tex_t *t, int rec);
+// A sparse pool's page table (CAP_VMAP), as it is when its pool object is first written: each run of physical pages as the regions that hold it (cut where one region ends).
+// A mapping the game changes later in the frame is not captured (logged at the capture's end through the sparse generation)
+typedef struct { cap_buf runs; uint32_t n; } cap_vctx;
+static int cap_vrun_put(void *ctx, uint64_t voff, uint64_t len, const uint8_t *phys) {
+    cap_vctx *c = ctx; uint64_t a = (uint64_t)(uintptr_t)phys;
+    while (len) {
+        int r = cap_reg_find(a);
+        uint64_t k = r >= 0 && !g_cap_reg[r].kind ? MIN(len, g_cap_reg[r].lo + g_cap_reg[r].size - a) : 0x1000;
+        if (k > len) k = len;
+        if (r >= 0 && !g_cap_reg[r].kind) { cap_vrun v = {voff, k, cap_addr(g_cap_rid[r], a - g_cap_reg[r].lo)}; cap_buf_put(&c->runs, &v, sizeof v); c->n++; }
+        else if (g_cap_vrun_lost++ < 1) CRED("a sparse pool's page at %#llx (pool offset %#llx) is in no captured pool: replayed as a hole", (unsigned long long)a, (unsigned long long)voff);
+        voff += k; a += k; len -= k;
+    }
+    return 0;
+}
+static void cap_vmap_put(const pool_t *p, uint32_t idx) {
+    cap_vctx c = {{0}, 0};
+    nvn_sparse_each(p, cap_vrun_put, &c);
+    cap_vmap h = {idx, c.n}; cap_buf_put(&g_cap_vmap, &h, sizeof h); if (c.n) cap_buf_put(&g_cap_vmap, c.runs.p, c.runs.n);
+    CLOG("sparse pool #%u (%#llx bytes at %p): %u runs of physical pages", idx, (unsigned long long)p->size, (void *)p->mem, c.n);
+    cap_buf_free(&c.runs);
+}
 static uint64_t cap_pool_obj(const pool_t *p) {
     if (!p) return 0;
     uint8_t k[8 + sizeof(pool_t)]; memcpy(k, &p, 8); memcpy(k + 8, p, sizeof *p);
     void *have = nvn_hm_get(&g_cap_pool, k); if (have) return cap_obj(CAP_K_POOL, (uint64_t)(uintptr_t)have - 1);
     uint32_t idx = g_cap_npool++; nvn_hm_put(&g_cap_pool, k, (void *)(uintptr_t)(idx + 1));
     cap_pobj o = {idx, p->flags, (uint64_t)(uintptr_t)p->mem, p->size, p->vmode, 0};
-    if (p->vmode == 2) cap_fail("a sparse virtual pool (page tables are not captured)");
-    cap_enc_addr(NULL, &o.mem, 0, 0); cap_buf_put(&g_cap_pobj, &o, sizeof o);
+    if (p->vmode == 2) cap_vmap_put(p, idx);   // its address stays the live run's; its page table follows the pool object
+    else cap_enc_addr(NULL, &o.mem, 0, 0);
+    cap_buf_put(&g_cap_pobj, &o, sizeof o);
     return cap_obj(CAP_K_POOL, idx);
 }
 // A texture's storage outside every live pool (a pool finalized while the texture stays registered, a render target whose storage was given back): written as none. Its image is
 // found by serial and its content, the GPU's, is read back like any other; the storage address would name memory the replayer does not have (and the game may have reused)
 static int cap_in_pool(const tex_t *t) {
-    if (!t->mem) return 1;
+    if (!t->mem || nvn_sparse_addr((uint64_t)(uintptr_t)t->mem)) return 1;   // (a sparse pool's texture: its address is kept, its pages are the page table's)
     int r = cap_reg_find((uint64_t)(uintptr_t)t->mem);
     return r >= 0 && !g_cap_reg[r].kind && (uint64_t)(uintptr_t)t->mem + t->L.size <= g_cap_reg[r].lo + g_cap_reg[r].size;
 }
@@ -675,11 +701,12 @@ static void cap_mem(uint32_t submit) {
 }
 static void cap_flush_objs(uint32_t submit) {
     if (g_cap_pobj.n) cap_put(&g_cap_w, CAP_POBJ, submit, g_cap_pobj.p, g_cap_pobj.n, 0);
+    if (g_cap_vmap.n) cap_put(&g_cap_w, CAP_VMAP, submit, g_cap_vmap.p, g_cap_vmap.n, 0);
     if (g_cap_tobj.n) cap_put(&g_cap_w, CAP_TOBJ, submit, g_cap_tobj.p, g_cap_tobj.n, 0);
     if (g_cap_progb.n) cap_put(&g_cap_w, CAP_PROG, submit, g_cap_progb.p, g_cap_progb.n, 0);
     if (g_cap_dpolb.n) cap_put(&g_cap_w, CAP_DPOL, submit, g_cap_dpolb.p, g_cap_dpolb.n, 0);
     if (g_cap_kind.n) cap_put(&g_cap_w, CAP_TKND, submit, g_cap_kind.p, g_cap_kind.n, 0);
-    g_cap_pobj.n = g_cap_tobj.n = g_cap_progb.n = g_cap_dpolb.n = g_cap_kind.n = 0;
+    g_cap_pobj.n = g_cap_tobj.n = g_cap_progb.n = g_cap_dpolb.n = g_cap_kind.n = g_cap_vmap.n = 0;
 }
 static void mkdir_p(const char *path) {   // the capture's folder
     char d[1024]; strlcpy(d, path, sizeof d); char *s = strrchr(d, '/'); if (!s || s == d) return; *s = 0;
@@ -852,6 +879,7 @@ void nvn_cap_present(const tex_t *t, const int crop[4]) {
         }
         cap_put(&g_cap_w, CAP_PHSH, g_cap_cur_submit, hb.p, hb.n, 0); cap_buf_free(&hb);
     }
+    if (g_cap_sparse_refs || g_cap_vrun_lost) CLOG("%llu addresses in sparse pools kept as they are (their page tables: CAP_VMAP); %llu sparse page runs in no captured pool", (unsigned long long)g_cap_sparse_refs, (unsigned long long)g_cap_vrun_lost);
     uint64_t raw = g_cap_w.raw;
     int ok = cap_close(&g_cap_w); char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", p.sha256[i]);
     LOG("%sDM_NVN_CAPTURE: frame %d: %u submits, %llu segments, %u regions, %u textures (%llu read back, %.1f MB; %llu not captured), %llu addresses outside the pools, %llu registered textures outside them (%llu texture records written without storage); "

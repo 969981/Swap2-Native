@@ -19,6 +19,12 @@ void mtl_pool_del(const void *mem);
 // yet, or the parts of a large pool that [addr, addr+len) touches (vka_mem.c; why names the ask in its log lines); Metal wraps every pool at mtl_pool_add, so this is a no-op there
 void mtl_pool_need(const void *addr, uint64_t len, const char *why);
 void mtl_pool_place(const void *addr, uint64_t len, const char *why);   // as mtl_pool_need for a range the GPU never needs in one piece (a texture's storage): its parts are placed, never joined (vka_mem.c)
+// NVN virtual (sparse) pools whose buffers the GPU reads, on the Vulkan replay (vka_vpool.c; called by hle_nvn.c only off Apple, where vm_remap aliases the pages instead):
+// [voff, voff+n) of the pool with id (unique for the host's life) reserved at [base, base+len) now maps the physical bytes at phys (NULL: nothing). → 1 queued for the
+// replay's sparse buffer windows, 0 windows are off (DM_VK_VPOOL_SPARSE, or refused on this device). Called under the pools' lock: it only queues
+int mtl_vpool_map(uint64_t id, const void *base, uint64_t len, uint64_t voff, uint64_t n, const void *phys);
+void mtl_vpool_drop(uint64_t id, const void *base, uint64_t len);   // the pool is finalized (or aliased): its windows go
+int mtl_vpool_live(void);   // windows are wanted and not refused or given up (no GPU hang): 0 = hle_nvn.c need not feed them (vpool_gbuf)
 int nvn_shader_pools_deferred(void);                 // hle_nvn.c "Shader-code pools": 1 = SHADER_CODE pools are not placed for their address (DM_VK_PLACE_SHADER_POOLS=0)
 int nvn_shader_code_readable(uint64_t a, uint64_t n);   // hle_nvn.c: [a, a+n) lies in one live shader-code pool of its table (read on the CPU as guest memory)
 // memory pool Finalize: evict the textures built on this pool (pool object address) from the storage-sharing table

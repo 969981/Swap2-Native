@@ -63,7 +63,7 @@ A tabela completa está na seção "Ported / skipped table" de `frag-ports.md`, 
 
 ## Tarefa 3: mesh no Adreno sem mesh shader nativo
 
-A análise completa está em [ANALISE-MESH-ADRENO-2026-11-20.md](ANALISE-MESH-ADRENO-2026-11-20.md).
+A análise completa está em `ANALISE-MESH-ADRENO-2026-11-20.md` (fora do repositório: ficou no PC Windows).
 
 **O que a análise achou:**
 - O custo está no compute do mesh: 7,9 ms, mais 2,3 ms dos passos do controlador. Os draws que puxam os vértices custam só 1 a 2,4 ms.

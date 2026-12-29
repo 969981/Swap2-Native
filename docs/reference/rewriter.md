@@ -332,6 +332,14 @@ To enroll a cut for any game's own module:
 - **Found on:** [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md) `main`: 1 `sp` write (beside 7 jump tables and 1 call).
 - **Check:** [Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md)'s output stays byte-identical.
 
+### Thread pointer read into x18
+
+- **Symptom:** `CRASH sig=11` at a small address (`addr=0x12`) with the pc in the patch area, in an x18 site's block (`ldr w9, [x1, x0]` after the slot load), the `lr` in the game a few calls up; the guest's x18 slot holds a small integer.
+- **Cause:** the compiler used x18 for a thread-local variable: `mrs x18, tpidr_el0`, then `ldr w9, [x18, x0]`. The rewriter sent the `mrs` through `site_sysreg_read`, which wrote the guest's thread pointer into the host's x18, while the x18 site after it read the guest's x18 from its thread slot (K18), still holding an older value.
+- **Fix:** `mrs x18, tpidr_el0` / `tpidrro_el0` writes the value into the K18 slot and `msr tpidr_el0, x18` reads it from there (`site_x18_move`, `patch_nso.py`), as every other x18 site does.
+- **Found on:** [FINAL FANTASY VII REBIRTH](../../dm/games/04008BE0262BC000/README.md) `main+0x175c64` (the one such read in its modules); it then ran 240 s, 6,900 frames, in the Mac host.
+- **Check:** no other module on this Mac has the form (`mrs x18, tpidr_el0` / `tpidrro_el0`, `msr tpidr_el0, x18`), so their rewrites are unchanged.
+
 ### Stack arguments reserved with sub sp, sp, xN
 
 - **Symptom:** `CRASH sig=10 addr=0` on an `stp` relative to `sp`, with `sp` not a multiple of 16 (`main+0x2bbba4`, `sub sp, sp, #0xc0` then `stp d15, d14, [sp, #0x60]` with sp ending in `…9dc`).

@@ -9,8 +9,10 @@
 #include <sys/stat.h>   // (mkdir: DM_VK_MESH_DUMP)
 // The fallback's info block (scratch of the draw): the controller's records and the host's parameters (mesh_emulate); words 0-19 are the report, 20-22 the dispatch of a
 // packed module (DM_VK_MESH_PACK: half the workgroups, rounded up, selftest/mesh_control.comp), 23 the task count the record asked for before the payload's clamp
-// (DM_VK_MESH_PAYLOAD_LEARN). The report's copy is the whole block
-enum { MESH_INFO = 96 };
+// (DM_VK_MESH_PAYLOAD_LEARN), 24-26 the GPU's own copy of a 3D indirect record ({x, y, z}: the controller copies the record it reads, so the report shows what the GPU
+// held, and x the source of mesh_sets' copy into c0 + 0x8e0; 0 otherwise), 27 the host's: 1 the controller's source is such a record (12 bytes; its count x * y * z,
+// first 0), 2 a direct 3D draw's {count, first} (count x * y * z), which only gives it the 3D limit. The report's copy is the whole block
+enum { MESH_INFO = 128, MESH_RAW_W = 24 };
 void *vka_static_block(VkDeviceSize n, vka_span *out);   // vka_shader.c: a host-visible block of its own
 void vka_static_block_free(void *h);
 static vka_span g_mesh_output, g_mesh_payload, g_mesh_offsets;
@@ -137,9 +139,24 @@ static int mesh_control_init(void) {
 // (mesh_rep_copy) may have read g_mesh_info by transfer before the pass, which the controller now rewrites (a write after a read: mesh_barrier has the transfer stage)
 // The fallback's work per frame (vka_mesh_stats, every 300 frames with the replay's statistics): emulated draws by kind (a task shader or not, the count direct or read by the
 // GPU), their output batches, and the controller and task/mesh compute dispatches they record
+// Emulated draws dropped (mesh_emulate returned 0, so vka_draw.c SKIPs it with a red line only for the first 4): by reason, counted always and reported with the
+// statistics, the first 16 logged with the program and the record address. Found on FINAL FANTASY VII REBIRTH (2026-12-28), whose first 3D place lacked bodies and
+// rubble while the log showed four such lines and nothing after them
+enum { MESH_DROP_SHADER, MESH_DROP_BUFFERS, MESH_DROP_RECORD, MESH_DROP_SCRATCH, MESH_DROP_RECORDING, MESH_DROP_N };
+static uint64_t g_mesh_drop[MESH_DROP_N];
+static int mesh_drop(int why, uint64_t key, uint64_t ind) {
+    static const char *const what[MESH_DROP_N] = {"a shader not resolved (not in the library, or no compute form)", "its buffers or controller could not be made",
+                                                  "its indirect record has no GPU view", "no scratch", "its controller or compute could not be recorded"};
+    g_mesh_drop[why]++;
+    static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 16) VLOG("task/mesh fallback: draw dropped, %s (mesh %016llx, record %#llx)", what[why], (unsigned long long)key, (unsigned long long)ind);
+    return 0;
+}
 static uint64_t g_mesh_n[4], g_mesh_batches, g_mesh_ctl, g_mesh_cs, g_mesh_fused, g_mesh_compacted, g_mesh_packed, g_mesh_cpu, g_mesh_fused_task;
+static _Atomic uint64_t g_mesh_lost;   // GPU-counted draws whose total was over the groups their batches held (mesh_report_rec: the rest not drawn)
+static uint64_t g_mesh_x3_copies;      // 3D records' x copied into a mesh compute's c0 (mesh_sets)
+static uint64_t g_mesh_capped;         // draws whose batches were cut at VKA_MESHGRP_BATCHES_MAX (mesh_batches_capped: the rest not drawn)
 void vka_mesh_stats(char *b, size_t n, double frames) {
-    static uint64_t n0[4], b0, c0, s0, f0, k0, p0, u0, t0;
+    static uint64_t n0[4], b0, c0, s0, f0, k0, p0, u0, t0, x0[MESH_DROP_N];
     uint64_t d = g_mesh_n[0] + g_mesh_n[1] + g_mesh_n[2] + g_mesh_n[3] - n0[0] - n0[1] - n0[2] - n0[3];
     if (n) b[0] = 0;
     if (frames > 0 && d)
@@ -147,6 +164,18 @@ void vka_mesh_stats(char *b, size_t n, double frames) {
                  "%.1f controller and %.1f task/mesh compute dispatches (%.1f of them two workgroups a subgroup, DM_VK_MESH_PACK); %.1f draws with the controller's phases in one dispatch (DM_VK_MESH_FUSE), %.1f task draws with its last two (DM_VK_MESH_FUSE_TASK), %.1f draws without the controller (DM_VK_MESH_CPU), %.1f batches compacted (DM_VK_MESH_COMPACT)",
                  d / frames, (g_mesh_n[0] - n0[0]) / frames, (g_mesh_n[1] - n0[1]) / frames, (g_mesh_n[2] - n0[2]) / frames, (g_mesh_n[3] - n0[3]) / frames,
                  (g_mesh_batches - b0) / frames, (g_mesh_ctl - c0) / frames, (g_mesh_cs - s0) / frames, (g_mesh_packed - p0) / frames, (g_mesh_fused - f0) / frames, (g_mesh_fused_task - t0) / frames, (g_mesh_cpu - u0) / frames, (g_mesh_compacted - k0) / frames);
+    uint64_t dropped = 0; for (int i = 0; i < MESH_DROP_N; i++) dropped += g_mesh_drop[i] - x0[i];
+    if (frames > 0 && dropped && n) {
+        size_t l = strlen(b);
+        snprintf(b + l, n - l, "%stask/mesh draws dropped per frame: %.1f (%.1f shader not resolved, %.1f buffers or controller, %.1f record without a GPU view, %.1f scratch, %.1f recording)",
+                 l ? "; " : "", dropped / frames, (g_mesh_drop[0] - x0[0]) / frames, (g_mesh_drop[1] - x0[1]) / frames, (g_mesh_drop[2] - x0[2]) / frames, (g_mesh_drop[3] - x0[3]) / frames, (g_mesh_drop[4] - x0[4]) / frames);
+    }
+    static uint64_t l0, x30, q0; uint64_t lost = atomic_load(&g_mesh_lost);
+    if (frames > 0 && lost > l0 && n) { size_t l = strlen(b); snprintf(b + l, n - l, "%s%.2f task/mesh draws a frame drawn short of their GPU's group total (DM_VK_MESH_LEARN)", l ? "; " : "", (lost - l0) / frames); }
+    if (frames > 0 && g_mesh_x3_copies > x30 && n) { size_t l = strlen(b); snprintf(b + l, n - l, "%s%.1f mesh computes a frame given a 3D record's x at c0 + 0x8e0", l ? "; " : "", (g_mesh_x3_copies - x30) / frames); }
+    if (frames > 0 && g_mesh_capped > q0 && n) { size_t l = strlen(b); snprintf(b + l, n - l, "%s%.2f task/mesh draws a frame cut at %d output batches", l ? "; " : "", (g_mesh_capped - q0) / frames, (int)VKA_MESHGRP_BATCHES_MAX); }
+    l0 = lost; x30 = g_mesh_x3_copies; q0 = g_mesh_capped;
+    memcpy(x0, g_mesh_drop, sizeof x0);
     memcpy(n0, g_mesh_n, sizeof n0); b0 = g_mesh_batches; c0 = g_mesh_ctl; s0 = g_mesh_cs; f0 = g_mesh_fused; k0 = g_mesh_compacted; p0 = g_mesh_packed; u0 = g_mesh_cpu; t0 = g_mesh_fused_task;
 }
 // ---------- Foliage density (DM_VK_FOLIAGE, DM_VK_FOLIAGE_GRASS, DM_VK_FOLIAGE_PLANTS: a player's graphics option) ----------
@@ -161,6 +190,7 @@ void vka_mesh_stats(char *b, size_t n, double frames) {
 // player chooses. Native mesh draws (DM_VK_MESH=1) are not cut (open)
 static uint32_t g_mesh_keep = 1;   // (the controller's keep for the draw being recorded: 1 = all)
 static uint32_t g_mesh_tasks_max;  // (the controller's tasks_max for the draw being recorded: the tasks its payload block holds; 0 = no task shader. mesh_emulate)
+static int g_mesh_x3;   // (the draw being recorded is a 3D indirect record without a task shader: its mesh compute's c0 + 0x8e0 gets the controller's copy of x. mesh_sets)
 static uint64_t g_mesh_foliage_cut[2];   // draws left out and halved
 static int foliage_keys(const char *name, uint64_t *keys, int max) {
     char s[64 * 17 + 1]; int n = 0;
@@ -564,7 +594,7 @@ static void mesh_rep_copy(int slot) {   // outside a pass, after the controller'
 // 22,075 groups) 3 to 12 pass breaks a draw, where its logged totals are at most 1,124 groups. DM_VK_MESH_LEARN (live, default 1; needs the report copy): a task/mesh shader
 // pair first drawn over the full range then records batches for 4 times the largest total its reports showed (at least one batch). A total over that is still drawn up to
 // the batches recorded, logged in red once, and the pair goes back to the full range for good. 0 = the full range always
-typedef struct { uint64_t key; uint32_t max; uint8_t set, full; } mesh_seen;
+typedef struct { uint64_t key; uint32_t max; uint8_t set, full, capped; } mesh_seen;
 enum { MESH_NSEEN = 4096 };
 static mesh_seen g_mesh_seen[MESH_NSEEN];
 static unsigned g_mesh_nseen;
@@ -580,13 +610,27 @@ static mesh_seen *mesh_seen_at(uint64_t key, int add) {   // under g_mesh_seen_m
     }
     return NULL;
 }
-static uint32_t mesh_plan(uint64_t key) {   // the groups a GPU-counted draw is recorded for
-    uint32_t cover = 65535;
+static uint32_t mesh_plan(uint64_t key) {   // the groups a GPU-counted draw is recorded for (vka_meshpay.h vka_meshgrp_plan: a total over 65535 is followed too)
+    uint32_t cover = VKA_MESHPAY_ALL;
     pthread_mutex_lock(&g_mesh_seen_mu);
     mesh_seen *e = mesh_seen_at(key, 1);
-    if (e && e->set && !e->full) { uint64_t w = 4ull * e->max; cover = w < 1 ? 1 : w < 65535 ? (uint32_t)w : 65535; }
+    if (e) cover = vka_meshgrp_plan(e->set, e->full, e->max);
     pthread_mutex_unlock(&g_mesh_seen_mu);
     return cover;
+}
+// A draw whose planned groups need more than VKA_MESHGRP_BATCHES_MAX batches (vka_meshgrp_batches cut them: a 3D draw of up to VKA_MESHGRP_MAX groups at a small
+// capacity, 4,194,304 at 1,552 a batch would be 2,703 pass breaks): drawn up to the cap, counted (the replay statistics), and logged in red once a pair (the first 16
+// pairs when the table is full), as a draw drawn short of its GPU's total is
+static void mesh_batches_capped(uint64_t pair, uint64_t tkey, uint64_t mkey, uint32_t want, uint32_t capacity, uint32_t cover) {
+    g_mesh_capped++;
+    pthread_mutex_lock(&g_mesh_seen_mu);
+    mesh_seen *e = mesh_seen_at(pair, 1); int first = e ? !e->capped : -1;
+    if (e) e->capped = 1;
+    pthread_mutex_unlock(&g_mesh_seen_mu);
+    static _Atomic int nl;
+    if (first > 0 || (first < 0 && atomic_fetch_add(&nl, 1) < 16))
+        VRED("task/mesh fallback: %u mesh groups at %u a batch (task %016llx mesh %016llx) are over %d batches: drawn up to %u groups, the rest not drawn (VKA_MESHGRP_BATCHES_MAX)",
+             want, capacity, (unsigned long long)tkey, (unsigned long long)mkey, (int)VKA_MESHGRP_BATCHES_MAX, cover);
 }
 // ---------- The task payload of an indirect task draw (DM_VK_MESH_PAYLOAD_LEARN, live, default 1) ----------
 // A task draw whose count the GPU reads was sized for 65535 tasks (mesh_buffers): with Ocarina of Time's 1,024-word task payloads that is 256 MiB of host-visible memory
@@ -606,11 +650,31 @@ static uint32_t mesh_pay_plan(uint64_t key) {   // the tasks an indirect draw of
     pthread_mutex_unlock(&g_mesh_seen_mu);
     return n;
 }
-typedef struct { int slot, trace, learn, pay; uint32_t cover, tasks_max; uint64_t key, tkey, mkey, pkey; } mesh_rec;
+typedef struct { int slot, trace, learn, pay, three; uint32_t cover, tasks_max; uint64_t key, tkey, mkey, pkey, ind; } mesh_rec;
 static void mesh_report_rec(void *arg) {   // the completion thread, once the draw's submission is done
     mesh_rec *r = arg; uint32_t p[MESH_INFO / 4];
     memcpy(p, g_mesh_rep.ptr + (size_t)r->slot * MESH_INFO, MESH_INFO); mesh_rep_give(r->slot);
     mesh_report(p);
+    // A refused count of a 3D indirect record: what the GPU held where the controller read it (words 24-26) and what the CPU sees there now, with the program
+    // (x * y * z over VKA_MESHGRP_MAX, the most the controller draws without a task shader; over 65535 tasks with one)
+    if ((p[17] & VKA_MESHPAY_REFUSED) && r->three) {
+        static _Atomic int nl; uint32_t now[3] = {0, 0, 0}; int seen = !plat_mem_read(r->ind, now, sizeof now);   // (plat_mem_read, not cpu_read: this is the completion thread, and cpu_read's overlay is the replay thread's)
+        if (atomic_fetch_add(&nl, 1) < 16) VLOG("task/mesh fallback: refused 3D record at %#llx (mesh %016llx): the GPU held %u x %u x %u; the CPU sees %s%u x %u x %u after the submission",
+            (unsigned long long)r->ind, (unsigned long long)r->mkey, p[MESH_RAW_W], p[MESH_RAW_W + 1], p[MESH_RAW_W + 2], seen ? "" : "(unreadable) ", now[0], now[1], now[2]);
+    }
+    // A 3D record with more than one workgroup in its third dimension: drawn as x * y * z workgroups in one dimension with x at c0 + 0x8e0 (mesh_sets), which gives a
+    // program that derives its ID from the linear index and x its x and the rest; a word for the second dimension's count is not known (open)
+    if (r->three && !(p[17] & VKA_MESHPAY_REFUSED) && p[MESH_RAW_W + 2] > 1) {
+        static _Atomic int nz; if (atomic_fetch_add(&nz, 1) < 4)
+            VRED("task/mesh fallback: 3D record at %#llx (mesh %016llx) of %u x %u x %u workgroups: drawn as %u in one dimension with %u at c0 + 0x8e0; no word gives a program the second dimension's count (open)",
+                 (unsigned long long)r->ind, (unsigned long long)r->mkey, p[MESH_RAW_W], p[MESH_RAW_W + 1], p[MESH_RAW_W + 2], p[18], p[MESH_RAW_W]);
+    }
+    // The first draws over 65535 mesh groups (a draw without a task shader: up to VKA_MESHGRP_MAX, in batches of the output block's capacity)
+    if (!(p[17] & VKA_MESHPAY_REFUSED) && p[18] > VKA_MESHPAY_ALL) {
+        static _Atomic int nb; if (atomic_fetch_add(&nb, 1) < 4)
+            VLOG("task/mesh fallback: %u mesh groups in one draw (mesh %016llx%s, %u x %u x %u), over 65535: drawn in the batches recorded for %u groups",
+                 p[18], (unsigned long long)r->mkey, r->three ? ", a 3D record" : "", p[MESH_RAW_W], p[MESH_RAW_W + 1], p[MESH_RAW_W + 2], r->cover);
+    }
     if (r->trace) mesh_probe_print(p, r->mkey);
     if (r->pay) {
         int v = 0; uint32_t max = 0;
@@ -627,20 +691,41 @@ static void mesh_report_rec(void *arg) {   // the completion thread, once the dr
         }
     }
     // (a clamped task count leaves the mesh-group total short: not learned from)
+    // (vka_meshpay.h vka_meshgrp_learn; r->cover: the groups the recorded batches held)
     if (r->learn && !(p[17] & VKA_MESHPAY_CLAMPED)) {
-        int over = 0; uint32_t total = p[18];
+        int v = 0; uint32_t total = p[18], next = 0;
         pthread_mutex_lock(&g_mesh_seen_mu);
         mesh_seen *e = mesh_seen_at(r->key, 0);
-        if (e) {
-            if ((total > r->cover || (p[17] & 2)) && r->cover < 65535 && !e->full) { e->full = 1; over = 1; }
-            if (!e->set || total > e->max) e->max = total;
-            e->set = 1;
-        }
+        if (e) { v = vka_meshgrp_learn(&e->max, &e->set, &e->full, r->cover, total, (p[17] & VKA_MESHPAY_GROUPS) != 0); next = vka_meshgrp_plan(e->set, e->full, e->max); }
         pthread_mutex_unlock(&g_mesh_seen_mu);
-        if (over) VRED("task/mesh fallback: %u mesh groups, over the %u its batches were recorded for (task %016llx mesh %016llx): that draw lost the rest; the pair is drawn over the full range from now on",
-                       total, r->cover, (unsigned long long)r->tkey, (unsigned long long)r->mkey);
+        if (v & VKA_MESHGRP_LOST) g_mesh_lost++;
+        static _Atomic int nl;
+        if (v && (v & VKA_MESHGRP_FULL ? 1 : atomic_fetch_add(&nl, 1) < 16))
+            VRED("task/mesh fallback: %u mesh groups, over the %u its batches were recorded for (task %016llx mesh %016llx): that draw lost the rest; the pair's batches are recorded for %u groups from now on",
+                 total, r->cover, (unsigned long long)r->tkey, (unsigned long long)r->mkey, next);
     }
     free(r);
+}
+
+// The mesh compute's sets. A 3D indirect record's draw without a task shader (g_mesh_x3): its c0 is a span of its own (vka_draw.c drv_seg leaves the memo for a c0
+// asked for), whose VKA_C0_MESH_GROUPS_X word, 0xffffffff from the CPU (vka_draw.c: the count is the GPU's), gets the record's x by a GPU copy before the dispatch reads
+// it, as an indirect dispatch's counts are copied into its c0 (vka_dispatch). The copy's source is the controller's own copy of the record (info word MESH_RAW_W, which
+// begin() writes once, from the words it read), not the guest's record, which may have been rewritten since. The controller's dispatch ended with mesh_barrier (compute
+// to transfer on the info block), and the copy is followed by a transfer-to-compute barrier. The program takes its linear workgroup index modulo that word, so a record
+// of x by y by 1 gives it x and y (0xffffffff left the index as it is: right only while y and z are 1). A program that reads no c0 gets no copy. A task draw's mesh
+// compute gets none (its workgroups are the task shader's groups, not the record's; unverified, open)
+static int mesh_sets(vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, int stage) {
+    c0_at c0 = {0};
+    int x3 = stage == 7 && g_mesh_x3;
+    if (!bind_sets(d, sh, lay, VK_PIPELINE_BIND_POINT_COMPUTE, x3 ? &c0 : NULL)) return 0;
+    if (x3 && c0.buf) {
+        VkBufferCopy cp = {g_mesh_info.off + MESH_RAW_W * 4, c0.off + VKA_C0_MESH_GROUPS_X, 4};
+        vk.vkCmdCopyBuffer(g_cb, g_mesh_info.buf, c0.buf, 1, &cp);
+        VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT};
+        vk.vkCmdPipelineBarrier(g_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        g_mesh_x3_copies++;
+    }
+    return 1;
 }
 
 static int mesh_compute(vka_dstate *d, vka_shader *s, int stage) {
@@ -651,7 +736,7 @@ static int mesh_compute(vka_dstate *d, vka_shader *s, int stage) {
     walk_all(d, sh);
     if (make_images(d, sh, 1)) { vka_rp_end(); make_images(d, sh, 0); }
     VkPipeline p = vka_cs_pipeline(s, &lay, NULL, NULL); if (!p) return 0;
-    if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE, NULL)) return 0;
+    if (!mesh_sets(d, sh, &lay, stage)) return 0;
     // DM_VK_MESH_PACK: two of the program's workgroups a 64-lane subgroup, from the controller's packed record (mesh_pack_get)
     mesh_pk *pke; VkPipeline pk = mesh_pack_get(s, lay.layout, &pke);
     // DM_VK_MESH_PACK_CHECK: the library's module first, on the same inputs, its result kept aside (mesh_check_pass)
@@ -670,13 +755,13 @@ static int mesh_compute(vka_dstate *d, vka_shader *s, int stage) {
         if (!twice) pke->checks++;
         vka_barrier(g_cb);
         mesh_check_pass(2, target, tsize, twords, chk);
-        g_pd[1].n = 0; if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE, NULL)) return 0;
+        g_pd[1].n = 0; if (!mesh_sets(d, sh, &lay, stage)) return 0;
         vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
         vk.vkCmdDispatchIndirect(g_cb, g_mesh_info.buf, g_mesh_info.off);
         vka_barrier(g_cb);
         mesh_check_pass(0, target, tsize, twords, chk);
         mesh_check_pass(twice ? 3 : 2, target, tsize, twords, chk);   // (the twice check starts its second run from another sentinel: what a module reads before it writes shows)
-        g_pd[1].n = 0; if (!bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE, NULL)) return 0;
+        g_pd[1].n = 0; if (!mesh_sets(d, sh, &lay, stage)) return 0;
     }
     vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, pk ? pk : p);
     ind_note_host(2, (const uint8_t *)g_mesh_info.ptr + (pk ? 4u * VKA_MESH_PACK_INFO_DISPATCH : 0), s->key);
@@ -707,20 +792,22 @@ static int mesh_compute(vka_dstate *d, vka_shader *s, int stage) {
 // Such a draw has exactly count mesh groups, which the CPU knows when it records: what the controller's phase 3 computes on one GPU thread (the count's check, the
 // groups, each batch's dispatch and draw records) is written here into the batch's info block (host-visible scratch, made visible by the submission), one block a
 // batch. Per draw that is one dispatch and one barrier fewer (the controller's, and its wait); a batch still ends the pass (the compute) and has the fallback's barrier
-// before its compute (the last batch's pulling draw read the output buffer) and after it. No report is read back (the counts are the CPU's: a count over 65535 or a
-// first past 32 bits is refused here, in red, as the controller refuses it). Indirect draws and task draws keep the controller (their counts are the GPU's).
+// before its compute (the last batch's pulling draw read the output buffer) and after it. No report is read back (the counts are the CPU's: a count over
+// VKA_MESHGRP_MAX or a first past 32 bits is refused here, in red, as the controller refuses it). Indirect draws and task draws keep the controller (their counts are the GPU's).
 // After erickmendes22's fork (its taskless direct dispatch, the idea only). 0 = the controller always
 static int mesh_cpu(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, vka_shader *ms, vka_shader *fs,
                     uint32_t capacity, uint32_t prims, uint32_t topology, uint32_t pw, uint32_t stride) {
     if (dw->count < 0 || dw->first < 0) return 0;
     uint32_t count = (uint32_t)dw->count, first = (uint32_t)dw->first;
     g_mesh_n[0]++; g_mesh_cpu++;
-    if (count > 65535 || (count && first > 0xffffffffu - (count - 1))) {
-        static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 16) VRED("task/mesh fallback refused unsupported count (%u mesh groups, first %u; DM_VK_MESH_CPU)", count, first);
+    if (count > vka_meshpay_limit(0, dw->pad != 0) || (count && first > 0xffffffffu - (count - 1))) {
+        static _Atomic int nl; if (atomic_fetch_add(&nl, 1) < 16) VRED("task/mesh fallback refused unsupported count (%u mesh groups%s, first %u; DM_VK_MESH_CPU)", count, dw->pad ? " of a 3D draw" : "", first);
         return 1;
     }
+    uint32_t cover; vka_meshgrp_batches(count, capacity, &cover);
+    if (cover < count) mesh_batches_capped(ms->key, 0, ms->key, count, capacity, cover);
     int ok = 0; g_mesh_aux = 1;
-    for (uint32_t base = 0; base < count; base += capacity) {
+    for (uint32_t base = 0; base < count && base < cover; base += capacity) {
         uint32_t n = count - base < capacity ? count - base : capacity;
         if (!vka_scratch(MESH_INFO, V.sb_align, &g_mesh_info)) goto out;
         uint32_t *ip = (uint32_t *)g_mesh_info.ptr; memset(ip, 0, MESH_INFO);
@@ -815,7 +902,7 @@ static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_s
     const prog_t *mp = d->bst[7];
     vka_shader *m2 = NULL; unsigned b2 = 0;
     if (d->bst[1] && d->bst[1] != mp && resolve(d->bst[1], 7, &m2, &b2) && (m2 || (b2 & (1u << 7)))) mp = d->bst[1];
-    if (!resolve(mp, 6, &ts, &bad) || !resolve(mp, 7, &ms, &bad) || !resolve(d->bst[1], 1, &fs, &bad) || bad || !ms || !ms->mesh_vertex) return 0;
+    if (!resolve(mp, 6, &ts, &bad) || !resolve(mp, 7, &ms, &bad) || !resolve(d->bst[1], 1, &fs, &bad) || bad || !ms || !ms->mesh_vertex) return mesh_drop(MESH_DROP_SHADER, ms ? ms->key : 0, dw->ind);
     { vka_shader *const tmf[3] = {ts, ms, fs}; if (draw_off(tmf, 3)) return 1; }   // DM_VK_DRAW_OFF (vka_draw.c): left out before its controller, compute and pass break
     int grass = foliage_action(ms->key);   // (DM_VK_FOLIAGE: 0 this draw is left out, 1 the controller keeps half its groups, 2 all)
     if (!grass) { g_mesh_foliage_cut[0]++; return 1; }
@@ -846,10 +933,10 @@ static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_s
     int pay = ts && dw->ind && VKA_ENV("DM_VK_MESH_PAYLOAD_LEARN", 1) && VKA_ENV("DM_VK_MESH_REPORT_COPY", 1);
     uint64_t pkey = ts ? mesh_pay_key(ts->key) : 0;
     if (pay) tasks = mesh_pay_plan(pkey);
-    if (!stride || !prims || !mesh_buffers(pw, tasks) || !mesh_control_init() || !vka_scratch(MESH_INFO, V.sb_align, &g_mesh_info)) return 0;
+    if (!stride || !prims || !mesh_buffers(pw, tasks) || !mesh_control_init() || !vka_scratch(MESH_INFO, V.sb_align, &g_mesh_info)) return mesh_drop(MESH_DROP_BUFFERS, ms->key, dw->ind);
     uint32_t capacity = (uint32_t)(g_mesh_output_size / stride);
     if (capacity > V.props.limits.maxComputeWorkGroupCount[0]) capacity = V.props.limits.maxComputeWorkGroupCount[0];
-    if (!capacity) return 0;
+    if (!capacity) return mesh_drop(MESH_DROP_BUFFERS, ms->key, dw->ind);
     if (VKA_ENV("DM_VK_MESH_LOG", 0)) VLOG("task/mesh record: task %016llx mesh %016llx, count %d first %d indirect %#llx, payload %u words, stride %u, batch capacity %u",
         (unsigned long long)(ts ? ts->key : 0), (unsigned long long)ms->key, dw->count, dw->first, (unsigned long long)dw->ind, pw, stride, capacity);
     // The first emulated draws leave a trail in the log, always (four draws, and the submissions around them through DM_VK_SYNCLOG's lines): a phone where the game is
@@ -873,9 +960,18 @@ static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_s
     if (fit && !ts && !dw->ind && !trace_mesh && !VKA_ENV("DM_VK_MESH_TRACE_GLOBAL", 0) && !VKA_ENV("DM_VK_MESH_DIAG_STAGE", 0) && VKA_ENV("DM_VK_MESH_CPU", 0) && grass == 2)
         return mesh_cpu(d, rt, has_rt, sc, has_sc, dw, ms, fs, capacity, prims, topology, pw, stride);
     VkDescriptorBufferInfo source;
+    // A 3D record ({x, y, z}: nvnCommandBufferDrawMeshTasks3DIndirect, p_draw.pad): the controller reads all three words (info[27]) and draws x * y * z workgroups in one
+    // dimension with a first of 0, and the mesh compute's c0 + 0x8e0 gets the record's x (mesh_sets, from the controller's copy in info word MESH_RAW_W; a draw
+    // without a task shader only), which the program divides its linear index by.
+    // Before 2026-12-28 only x was copied beside a first of 0: y and z were taken as 1
+    // A direct 3D draw (its count x * y * z, written by the CPU with x at c0 + 0x8e0: vka_draw.c) is a {count, first} record for the controller, info[27] 2, which only
+    // gives it the 3D limit; a 1D record keeps 65535 (selftest/mesh_control.comp begin, vka_meshpay.h vka_meshpay_begin3)
+    const int three = dw->ind && dw->pad != 0;
+    ip[27] = three ? VKA_MESHPAY_3D_REC : dw->pad ? VKA_MESHPAY_3D_DIRECT : VKA_MESHPAY_1D;
     if (dw->ind) {
         VkBuffer buffer; VkDeviceSize offset;
-        if (!vka_addr(dw->ind, 8, &buffer, &offset, NULL) || (offset & 3)) return 0;
+        VkDeviceSize rec = three ? 12 : 8;
+        if (!vka_gpu_view(dw->ind, rec, &buffer, &offset) || (offset & 3)) return mesh_drop(MESH_DROP_RECORD, ms->key, dw->ind);
         // Storage-buffer offsets must also respect the device alignment. Preserve the
         // guest record with a GPU copy into aligned scratch rather than reading it early.
         // DM_VK_MESH_IND_DIRECT (live, default 1): a record at an offset the storage-buffer alignment allows is bound where it is, so the controller reads it at the same
@@ -886,33 +982,43 @@ static int mesh_emulate(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_s
         uint64_t nd = direct ? atomic_fetch_add(&n_direct, 1) + 1 : atomic_load(&n_direct), nc = direct ? atomic_load(&n_copied) : atomic_fetch_add(&n_copied, 1) + 1;
         if (nd + nc == 64 || nd + nc == 65536) VLOG("task/mesh fallback indirect records: %llu bound where they are (aligned), %llu copied (DM_VK_MESH_IND_DIRECT)", (unsigned long long)nd, (unsigned long long)nc);
         vka_rp_end(); vka_barrier(g_cb);
-        if (direct) source = (VkDescriptorBufferInfo){buffer, offset, 8};
+        if (three) {   // (the CPU's view, a diagnostic for the first four: an earlier GPU write, often stale; the GPU's own copy is in the report, words 24-26)
+            uint32_t xyz[3]; static _Atomic int nl3;
+            if (cpu_read(dw->ind, xyz, sizeof xyz) && atomic_fetch_add(&nl3, 1) < 4)
+                VLOG("task/mesh fallback: indirect 3D record at %#llx as the CPU sees it now (an earlier GPU write): %u x %u x %u workgroups", (unsigned long long)dw->ind, xyz[0], xyz[1], xyz[2]);
+        }
+        if (direct) source = (VkDescriptorBufferInfo){buffer, offset, rec};
         else {
-            vka_span src; if (!vka_scratch(8, V.sb_align, &src)) return 0;
-            VkBufferCopy cp = {offset, src.off, 8}; vk.vkCmdCopyBuffer(g_cb, buffer, src.buf, 1, &cp); vka_barrier(g_cb);
-            source = (VkDescriptorBufferInfo){src.buf, src.off, 8};
+            vka_span src; if (!vka_scratch(rec, V.sb_align, &src)) return mesh_drop(MESH_DROP_SCRATCH, ms->key, dw->ind);
+            VkBufferCopy cp = {offset, src.off, rec}; vk.vkCmdCopyBuffer(g_cb, buffer, src.buf, 1, &cp);
+            vka_barrier(g_cb);
+            source = (VkDescriptorBufferInfo){src.buf, src.off, rec};
         }
     } else {
-        if (dw->count < 0 || dw->first < 0) return 0;
-        vka_span src; if (!vka_scratch(8, V.sb_align, &src)) return 0;
+        if (dw->count < 0 || dw->first < 0) return mesh_drop(MESH_DROP_RECORD, ms->key, 0);
+        vka_span src; if (!vka_scratch(8, V.sb_align, &src)) return mesh_drop(MESH_DROP_SCRATCH, ms->key, 0);
         uint32_t p[2] = {(uint32_t)dw->count, (uint32_t)dw->first}; memcpy(src.ptr, p, sizeof p);
         source = (VkDescriptorBufferInfo){src.buf, src.off, 8};
     }
-    // The groups the batches cover: exact for a direct draw without a task shader (a count over 65535 is refused by the controller: no batch), learned for the others
+    // The groups the batches cover: exact for a direct draw without a task shader, learned for the others (vka_meshgrp_plan: a total over 65535 is followed too)
     int copy = VKA_ENV("DM_VK_MESH_REPORT_COPY", 1), late = trace_mesh || VKA_ENV("DM_VK_MESH_TRACE_GLOBAL", 0);
     int slot = copy ? mesh_rep_take() : -1, learn = 0, copied = 0, reported = 0;
     // A learned payload without a report slot (the ring full): no clamp would be seen, so 65535 again. The block is bound only by the controller below: growing it here
     // is in time. Then the tasks the bound block holds, which the controller clamps every task draw's dispatch to (a no-op for a block sized for 65535 or the direct count)
-    if (pay && slot < 0) { pay = 0; if (tasks < VKA_MESHPAY_ALL && !mesh_buffers(pw, VKA_MESHPAY_ALL)) return 0; }
+    if (pay && slot < 0) { pay = 0; if (tasks < VKA_MESHPAY_ALL && !mesh_buffers(pw, VKA_MESHPAY_ALL)) return mesh_drop(MESH_DROP_BUFFERS, ms->key, dw->ind); }
     g_mesh_tasks_max = ts ? vka_meshpay_capacity(g_mesh_payload_size, pw) : 0;
     if (ts && !g_mesh_tasks_max) { mesh_rep_give(slot); return 0; }   // (cannot happen: the block holds the tasks it was sized for, at least one)
     uint64_t pair = ms->key ^ (ts ? ts->key * 0x9E3779B97F4A7C15ull : 0) ^ (dw->ind ? 0x5bd1e995ull : 0);
-    uint32_t cover = 65535;
-    if (fit && !ts && !dw->ind) cover = dw->count > 65535 ? 0 : (uint32_t)dw->count;
+    // (cover becomes the groups the batches hold, which a report's total is compared with: vka_meshgrp_batches, at most VKA_MESHGRP_BATCHES_MAX batches. A direct draw
+    // over the controller's limit, 65535 for a 1D one and VKA_MESHGRP_MAX for a 3D one, is refused there: no batch)
+    uint32_t cover = VKA_MESHPAY_ALL;
+    if (fit && !ts && !dw->ind) cover = (uint32_t)dw->count > vka_meshpay_limit(0, dw->pad != 0) ? 0 : (uint32_t)dw->count;
     else if (slot >= 0 && VKA_ENV("DM_VK_MESH_LEARN", 1)) { learn = 1; cover = mesh_plan(pair); }
-    uint32_t nb = (uint32_t)(((uint64_t)cover + capacity - 1) / capacity);
-    if ((uint64_t)nb * capacity < 65535) cover = nb * capacity; else cover = 65535;
+    uint32_t want = cover;
+    vka_meshgrp_batches(cover, capacity, &cover);
+    if (cover < want) mesh_batches_capped(pair, ts ? ts->key : 0, ms->key, want, capacity, cover);
     int ok = 0; g_mesh_aux = 1;
+    g_mesh_x3 = three && !ts;   // (cleared at out)
     int diag_stage = VKA_ENV("DM_VK_MESH_DIAG_STAGE", 0);
     VkBufferMemoryBarrier host = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
         .srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT,.dstAccessMask=VK_ACCESS_HOST_READ_BIT,
@@ -983,9 +1089,10 @@ out:
     if (slot >= 0) {
         if (reported && !copied) { vka_rp_end(); mesh_barrier(); mesh_rep_copy(slot); copied = 1; }
         mesh_rec *r = copied ? malloc(sizeof *r) : NULL;
-        if (r) { *r = (mesh_rec){.slot = slot, .trace = trace_mesh, .learn = learn, .pay = pay, .cover = cover, .tasks_max = g_mesh_tasks_max, .key = pair,
-                                 .tkey = ts ? ts->key : 0, .mkey = ms->key, .pkey = pkey}; vka_after(vka_fence_last() + 1, mesh_report_rec, r); }
+        if (r) { *r = (mesh_rec){.slot = slot, .trace = trace_mesh, .learn = learn, .pay = pay, .three = dw->ind && dw->pad, .cover = cover, .tasks_max = g_mesh_tasks_max, .key = pair,
+                                 .tkey = ts ? ts->key : 0, .mkey = ms->key, .pkey = pkey, .ind = dw->ind}; vka_after(vka_fence_last() + 1, mesh_report_rec, r); }
         else mesh_rep_give(slot);   // (a copy recorded without its report: the slot is only rewritten by a later copy, after this one in queue order)
     }
-    g_mesh_aux = 0; g_mesh_pull = g_mesh_fragment = NULL; g_mesh_compact_on = 0; g_mesh_keep = 1; g_mesh_tasks_max = 0; return ok;
+    g_mesh_aux = 0; g_mesh_pull = g_mesh_fragment = NULL; g_mesh_compact_on = 0; g_mesh_keep = 1; g_mesh_tasks_max = 0; g_mesh_x3 = 0;
+    return ok ? 1 : mesh_drop(MESH_DROP_RECORDING, ms->key, dw->ind);
 }

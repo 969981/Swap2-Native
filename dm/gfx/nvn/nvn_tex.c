@@ -124,6 +124,13 @@ static uint64_t layer_bytes(const nvn_texdesc *d, unsigned dpl, int layered, uin
     return ls;
 }
 
+static uint32_t linear_align(const nvn_texdesc *d) { return (d->flags & 0x40) ? 128 : 32; }
+uint32_t nvn_tex_linear_stride(const nvn_texdesc *d) {
+    fmt_t t = fmt_of(d->format); uint32_t a = linear_align(d);
+    unsigned dpl; int layered; uint32_t w, h, z; shape(d, &dpl, &layered, &w, &h, &z);
+    return d->stride ? d->stride : (t.bpb * blk(w, t.bw) + a - 1) & ~(a - 1);
+}
+
 void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
     fmt_t t = fmt_of(d->format);
     unsigned dpl; int layered; uint32_t w, h, z;
@@ -139,9 +146,8 @@ void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
     // a 16x16 RGBA8 target with flags 0x44 and stride 128; block-linear sizing
     // returned 1024 instead of 2048 bytes and tripped its surface-memory assertion.
     if (d->flags & 0x50) {                                            // LINEAR or LINEAR_RENDER_TARGET
-        o->align = (d->flags & 0x40) ? 128 : 32;
-        uint32_t stride = d->stride ? d->stride : (t.bpb * blk(w, t.bw) + o->align - 1) & ~(o->align - 1);
-        o->layer_size = o->size = (uint64_t)stride * h;               // the driver counts pixel rows, also for block-compressed formats
+        o->align = linear_align(d);
+        o->layer_size = o->size = (uint64_t)nvn_tex_linear_stride(d) * h;               // the driver counts pixel rows, also for block-compressed formats
         return;
     }
     unsigned tileH = 0, tileD = 0;

@@ -14,11 +14,12 @@ import argparse, os, shlex, subprocess, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SDK = os.path.expanduser('~/Library/Android/sdk')
 NDK = os.path.join(SDK, 'ndk', '28.2.13676358')
-def cmake_bin():   # the SDK's CMake: 3.31.5, or the newest one installed
+def _sdk_cmake():   # 3.31.5 where it is installed, otherwise the newest CMake the SDK has (the Mac's SDK has 3.30.4 and 3.22.1)
     d = os.path.join(SDK, 'cmake')
-    have = sorted((v for v in (os.listdir(d) if os.path.isdir(d) else []) if os.path.exists(os.path.join(d, v, 'bin', 'cmake'))), key=lambda v: [int(x) if x.isdigit() else 0 for x in v.split('.')])
+    have = sorted((v for v in (os.listdir(d) if os.path.isdir(d) else []) if os.path.isfile(os.path.join(d, v, 'bin', 'cmake'))),
+                  key=lambda v: tuple(int(x) for x in v.split('.') if x.isdigit()))
     return os.path.join(d, '3.31.5' if '3.31.5' in have or not have else have[-1], 'bin')
-CMAKE = cmake_bin()
+CMAKE = _sdk_cmake()
 PHONE_DIR = '/data/local/tmp/nxreplay'
 CAPTURES = '/sdcard/Switch2/Work/{game}/captures'   # the game's work folder (android/README.md "The Switch2 folder")
 # What DM_VK_DRIVER=<driver folder> loads a custom driver with (vka_driver.c dlopens libnxadreno.so, adrenotools loads its hooks beside it). Without them beside nxreplay

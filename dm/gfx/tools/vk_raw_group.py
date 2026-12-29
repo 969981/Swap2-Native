@@ -3,7 +3,7 @@
 vk_android_spv.py: this file is not part of it and no build runs it). Used by hand on library modules (as DM_VK_SPV_OVERRIDE files) and by
 dm/gfx/tests/test_vk_raw_group.py."""
 from vk_android_spv import *  # noqa: F401,F403
-from vk_android_spv import _Numbers, _RUN_BREAKERS, _store_class  # noqa: F401
+from vk_android_spv import _Numbers, _RUN_BREAKERS, _store_class, _address_parts  # noqa: F401
 
 
 # ---------- Cached raw loads of one base grouped (group_cached_loads) ----------
@@ -166,7 +166,6 @@ def group_cached_loads(m):
     facts = {f: h for f in fns for h in [_cached_fn_facts(m, f)] if h}
     if not facts: return 0, 0
     same = lambda a, b: all(a[k] == b[k] for k in ('lo', 'hi', 'table', 'tptr', 'ity', 'word', 'pptr', 'mem'))
-    c32 = lambda i: m.consts[i][1][0] if i > 0 and i in m.consts and len(m.consts[i][1]) == 1 and (m.int_type(m.consts[i][0]) or (0,))[0] == 32 else None
     groups = []   # (function, [(index in its body, the call, its offset from the group's first call)])
     for f in fns:
         if f in facts: continue
@@ -175,18 +174,7 @@ def group_cached_loads(m):
         if not any(x[0] & 0xffff == OP_FUNCTION_CALL and x[3] in facts for x in body): continue
         defs = {x[2]: x for x in body if len(x) > 2 and (x[0] & 0xffff) not in NO_RESULT_OPS and x[0] & 0xffff != OP_LABEL}
         V = _Numbers()
-        def addr(lo, hi, V=V, defs=defs):   # cache_raw_loads' addr: (B, H, c) for an address (H:B) + c, else (low, high, 0)
-            vl, vh = V(lo), V(hi)
-            sl, sh = V.adds.get(vl), V.adds.get(vh)
-            k0, k1 = (c32(sl[0]), c32(sl[1])) if sl else (None, None)
-            b, c = (sl[1], k0) if sl and k0 is not None and k1 is None else (sl[0], k1) if sl and k1 is not None and k0 is None else (None, None)
-            if sh and c is not None:
-                for hh, s in ((sh[0], sh[1]), (sh[1], sh[0])):
-                    s = defs.get(s)
-                    if s is None or s[0] & 0xffff != OP_SELECT or c32(s[4]) != 1 or c32(s[5]) != 0: continue
-                    lt_ = defs.get(V(s[3]))
-                    if lt_ is not None and lt_[0] & 0xffff == OP_ULESS_THAN and V(lt_[3]) == vl and V(lt_[4]) == b: return (b, hh, c)
-            return (vl, vh, 0)
+        def addr(lo, hi, V=V, defs=defs): return _address_parts(m, V, defs, lo, hi)   # cache_raw_loads' addr: (B, H, c) for an address (H:B) + c, else (low, high, 0)
         open_ = {}   # (B, H, the cache variables) → {'c0', 'words', 'calls'}
         def flush(open_=open_, f=f):
             for g in open_.values():
@@ -203,7 +191,7 @@ def group_cached_loads(m):
                 else:
                     if g is not None and len(g['calls']) > 1: groups.append((f, g['calls']))
                     open_[key] = {'c0': c, 'words': n, 'calls': [(k, x, 0)]}
-            elif op == OP_LABEL or op in _RUN_BREAKERS or op == OP_FUNCTION_CALL or (op == OP_STORE and _store_class(m, defs, x[1]) != SC_FUNCTION):
+            elif op == OP_LABEL or op in _RUN_BREAKERS or op == OP_FUNCTION_CALL or (op == OP_STORE and _store_class(m, defs, x[1]) not in (SC_FUNCTION, SC_PRIVATE)):
                 flush()
             V.see(m, x)
         flush()

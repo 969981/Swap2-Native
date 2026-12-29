@@ -45,26 +45,31 @@ int main(void) {
 
     // Pools: one picture each, NV12 (format 3, as Bananza asks)
     cv_pref pref = h_cv_pref(16, 16, 3, 0);
-    assert(!h_cv_poolsize(&size, &align, &pref, 1) && size >= 16 * 16 * 4 && align == 0x1000);
+    assert(!h_cv_poolsize(&size, &align, &pref, 1) && size >= 16 * 16 * 4 && align == CV_NATIVE_ALIGN);
     for (int i = 0; i < 3; i++) assert(!h_cv_pool(pool[i], mem, size, &pref, 1, 0) && pool_of(pool[i]));
 
     // Decoder: the submission-ready event is bound in its type and signalled
-    assert(!h_cv_vp9init2(dec, 0x10000, 16, 16, 1, 1, 3));
+    assert(!h_cv_vp9init2(dec, 0x10000, 16, 16, 1, 1, 3, NULL, 0));
     cv_dec *d = cv_of(dec); assert(d && d->vpx_ok);
     void *ev = NULL; assert(!h_cv_vp9event(&ev, dec) && ev == dec + CV_EVENT_OFF && g_ev[ev_slot(ev)].bound && ev_set(ev));
 
-    // Registering makes a buffer acquirable at once, its sync handle signalled; an empty queue answers 3604
+    // Registering gives the buffer to the decoder and makes it acquirable at once; its sync handle is not signalled before a picture is in the buffer (a client that takes a
+    // signalled handle for a picture would find none: NintendoSDK_movie 21 drops such a buffer for good). An empty queue answers 3604
+    cv_sync first[2];
     for (uint32_t i = 0; i < 2; i++) assert(!h_cv_vp9reg(dec, i, pool[i], 0));
-    for (uint32_t i = 0; i < 2; i++) { assert(!h_cv_vp9acq(&idx, &sync, dec) && idx == i && sync.magic == CV_SYNC && sync.gen == 0 && h_gs_trywait(&sync)); }
+    for (uint32_t i = 0; i < 2; i++) { assert(!h_cv_vp9acq(&idx, &first[i], dec) && idx == i && first[i].magic == CV_SYNC && first[i].gen == 1 && !h_gs_trywait(&first[i])); }
     assert(h_cv_vp9acq(&idx, &sync, dec) == CV_NONE);
     assert(h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dec, 0) == CV_NONE);
+    assert(d->pcount == 2 && d->buf[0].pending && d->buf[1].pending);
 
-    // Released: acquirable again with a new handle that signals once a picture is in the buffer; the picture's properties and its NV12 / RGBA readback
-    h_cv_vp9rel(dec, 0, sync);
-    assert(!h_cv_vp9acq(&idx, &sync, dec) && idx == 0 && sync.gen == 1 && !h_gs_trywait(&sync));
+    // Released with no picture in it (a client that hands every buffer over itself): acquirable again with a new handle, its place in the order kept and held once; the
+    // handle signals once a picture is in the buffer; the picture's properties and its NV12 / RGBA readback
+    h_cv_vp9rel(dec, 0, first[0]);
+    assert(d->pcount == 2 && d->pend[d->phead] == 0);
+    assert(!h_cv_vp9acq(&idx, &sync, dec) && idx == 0 && sync.gen == 2 && !h_gs_trywait(&sync) && !h_gs_trywait(&first[0]));
     assert(h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dec, 0) == CV_NONE);
     assert(!h_cv_vp9submit(&id, dec, vp9, sizeof vp9, 1000, false) && id == 1);
-    assert(h_gs_trywait(&sync));
+    assert(h_gs_trywait(&sync) && !h_gs_trywait(&first[1]));
     assert(!h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dec, 0) && w == 16 && h == 16 && cw == 16 && ch == 16 && ts == 1000 && !eos);
     uint8_t nv12[16 * 16 * 3 / 2], rgba[16 * 16 * 4];
     assert(!h_cv_nv12(pool[0], 0, 0, 0, 16, 16, nv12, 16, 256, nv12 + 256, 16, 128));
@@ -75,7 +80,11 @@ int main(void) {
     assert(!h_cv_rgba(pool[0], 0, 0, 0, 16, 16, rgba, 64, sizeof rgba));
     for (int i = 0; i < 1024; i += 4) assert(rgba[i] >= 250 && rgba[i + 1] <= 5 && rgba[i + 2] <= 5 && rgba[i + 3] == 255);
 
-    // No released buffer: pictures wait (CV_HOLD), then packets are refused (3603) and the event is cleared; a release takes the oldest and signals again
+    // A registered buffer needs no release to get a picture: buffer 1 (registered and acquired, never released) takes the next one, and the handle of its first acquire signals
+    assert(h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dec, 1) == CV_NONE);
+    assert(!h_cv_vp9submit(&id, dec, vp9, sizeof vp9, 1500, false) && d->nheld == 0 && h_gs_trywait(&first[1]));
+    assert(!h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dec, 1) && ts == 1500 && d->pcount == 0);
+    // No buffer with the decoder: pictures wait (CV_HOLD), then packets are refused (3603) and the event is cleared; a release takes the oldest and signals again
     for (int i = 0; i < CV_HOLD; i++) assert(!h_cv_vp9submit(&id, dec, vp9, sizeof vp9, 2000 + i, false));
     assert(d->nheld == CV_HOLD && !ev_set(ev));
     assert(h_cv_vp9submit(&id, dec, vp9, sizeof vp9, 9999, false) == CV_BUSY);
@@ -113,13 +122,13 @@ int main(void) {
     assert(!h_cv_vp9fin(dec) && !cv_of(dec) && !g_ev[ev_slot(ev)].bound);
     // A decoder initialised again in the same memory, cleared in between (Donkey Kong Bananza's second movie): its event is bound anew
     memset(dec, 0, sizeof dec);
-    assert(!h_cv_vp9init2(dec, 0x10000, 16, 16, 1, 1, 3) && cv_of(dec) && g_ev[ev_slot(ev)].bound && ev_set(ev));
+    assert(!h_cv_vp9init2(dec, 0x10000, 16, 16, 1, 1, 3, NULL, 0) && cv_of(dec) && g_ev[ev_slot(ev)].bound && ev_set(ev));
     assert(!h_cv_vp9fin(dec) && !cv_of(dec) && !g_ev[ev_slot(ev)].bound);
     for (int i = 0; i < 3; i += 2) { h_cv_poolfin(pool[i]); assert(!pool_of(pool[i])); }
     // VP8 (libvpx) and H.264 (VideoToolbox) take the same protocol: one released buffer, one key frame, its picture read back red
     {   _Alignas(16) static uint8_t d8[0x400], p8[0x40], m8[16 * 16 * 4];
         assert(!h_cv_poolsize(&size, &align, &pref, 1) && !h_cv_pool(p8, m8, size, &pref, 1, 0));
-        assert(!h_cv_vp8init2(d8, 0x10000, 16, 16, 1, 1, 3) && cv_of(d8) && cv_of(d8)->codec == CV_VP8 && cv_of(d8)->vpx_ok);
+        assert(!h_cv_vp8init2(d8, 0x10000, 16, 16, 1, 1, 3, NULL, 0) && cv_of(d8) && cv_of(d8)->codec == CV_VP8 && cv_of(d8)->vpx_ok);
         assert(!h_cv_vp8reg(d8, 0, p8, 0) && !h_cv_vp8acq(&idx, &sync, d8) && idx == 0);
         h_cv_vp8rel(d8, 0, sync); assert(!h_cv_vp8acq(&idx, &sync, d8) && !h_gs_trywait(&sync));
         assert(!h_cv_vp8submit(&id, d8, vp8, sizeof vp8, 7000, false) && h_gs_trywait(&sync));
@@ -153,24 +162,39 @@ int main(void) {
     {   _Alignas(16) static uint8_t dh[0x400], ph[0x40], mh[64 * 64 * 4]; static uint8_t yuv[64 * 64 * 3 / 2];
         cv_pref p64 = h_cv_pref(64, 64, 3, 0);
         assert(!h_cv_poolsize(&size, &align, &p64, 1) && !h_cv_pool(ph, mh, size, &p64, 1, 0));
-        assert(!h_cv_h264init2(dh, 0x10000, 64, 64, 1, 1, 3) && cv_of(dh) && cv_of(dh)->codec == CV_H264 && cv_of(dh)->avc);
+        assert(!h_cv_h264init2(dh, 0x10000, 64, 64, 1, 1, 3, NULL, 0) && cv_of(dh) && cv_of(dh)->codec == CV_H264 && cv_of(dh)->avc);
+        // The GPU route: a native image handle makes the pool keep its pictures as RGBA in its own memory (Resident Evil Requiem's movies)
+        uint32_t nh = h_cv_native(ph, 0); assert(nh && !h_cv_native(ph, 1));
         assert(!h_cv_h264reg(dh, 0, ph, 0) && !h_cv_h264acq(&idx, &sync, dh));
         h_cv_h264rel(dh, 0, sync); assert(!h_cv_h264acq(&idx, &sync, dh) && !h_gs_trywait(&sync));
         assert(!h_cv_h264submit(&id, dh, h264, sizeof h264, 5000000, true) && h_gs_trywait(&sync));   // end of stream: VideoToolbox gives its picture out
         assert(!h_cv_h264props(&w, &h, &cw, &ch, &ts, &eos, dh, 0) && w == 64 && h == 64 && ts == 5000000 && eos);
         assert(!h_cv_nv12(ph, 0, 0, 0, 64, 64, yuv, 64, 4096, yuv + 4096, 64, 2048));
+        { uint8_t *nm; uint64_t ns; uint32_t nw, nhh, nst; assert(dm_native_image(nh, &nm, &ns, &nw, &nhh, &nst) && nm == mh && nw == 64 && nhh == 64 && nst == 256 && ns == 0x4000);
+          uint8_t want[4]; assert(!h_cv_rgba(ph, 0, 0, 0, 1, 1, want, 4, 4)); assert(!memcmp(nm, want, 4) && nm[3] == 255 && !memcmp(nm + 63 * 256 + 63 * 4, want, 3));
+          assert(!dm_native_image(nh + 1, &nm, &ns, &nw, &nhh, &nst)); }
         for (int i = 0; i < 4096; i++) assert(abs(yuv[i] - 81) <= 4);
         for (int i = 4096; i < 6144; i += 2) { assert(abs(yuv[i] - 90) <= 6); assert(abs(yuv[i + 1] - 240) <= 6); }
-        assert(!h_cv_h264fin(dh) && !cv_of(dh)); h_cv_poolfin(ph);
+        assert(!h_cv_h264fin(dh) && !cv_of(dh));
+        // The parameter sets given only to Initialize (Resident Evil Requiem's movies: their packets start with SEI and an IDR slice): both overloads keep them
+        memset(dh, 0, sizeof dh); assert(!h_cv_h264init2(dh, 0x10000, 64, 64, 1, 1, 3, h264, 33) && cv_of(dh) && cv_of(dh)->csd_n == 33);
+        assert(!h_cv_h264reg(dh, 0, ph, 0) && !h_cv_h264acq(&idx, &sync, dh)); h_cv_h264rel(dh, 0, sync);
+        assert(!h_cv_h264submit(&id, dh, h264 + 33, sizeof h264 - 33, 6000000, true) && h_gs_trywait(&sync));
+        assert(!h_cv_h264props(&w, &h, &cw, &ch, &ts, &eos, dh, 0) && w == 64 && h == 64 && ts == 6000000 && eos);
+        assert(!h_cv_h264fin(dh) && !cv_of(dh));
+        memset(dh, 0, sizeof dh); assert(!h_cv_h264init(dh, NULL, 0, 0x10000, 64, 64, 1, 1, 3, (uint64_t)(uintptr_t)h264, 33) && cv_of(dh) && cv_of(dh)->csd_n == 33);
+        assert(!h_cv_h264fin(dh) && !cv_of(dh));
+        memset(dh, 0, sizeof dh); assert(!h_cv_vp9init2(dh, 0x10000, 16, 16, 1, 1, 3, h264, 33) && cv_of(dh) && !cv_of(dh)->csd_n);   // not an argument of the other codecs
+        assert(!h_cv_vp9fin(dh) && !cv_of(dh)); h_cv_poolfin(ph);
     }
     {   uint8_t da[0x400]; memset(da, 0xab, sizeof da);   // AV1: no decoder on Apple, Initialize fails and leaves no host decoder
-        assert(h_cv_av1init(da, NULL, 0, 0x10000, 16, 16, 1, 1, 3) != 0 && !cv_of(da) && !h_cv_av1fin(da)); }
+        assert(h_cv_av1init(da, NULL, 0, 0x10000, 16, 16, 1, 1, 3, 0, 0) != 0 && !cv_of(da) && !h_cv_av1fin(da)); }
     // The movie clock (DM_MOVIE_DROP on): released buffers get pictures only once acquired, and a picture whose successor is due is dropped before it is delivered
     {   _Alignas(16) static uint8_t dc[0x400], pc[2][0x40], mc[16 * 16 * 4];
         const int64_t F = 33333333;   // 30 pictures a second
         g_cv_clk = 1;
         for (int i = 0; i < 2; i++) assert(!h_cv_poolsize(&size, &align, &pref, 1) && !h_cv_pool(pc[i], mc, size, &pref, 1, 0));
-        assert(!h_cv_vp9init2(dc, 0x10000, 16, 16, 1, 1, 3)); cv_dec *c = cv_of(dc); assert(c && !c->clk.on);
+        assert(!h_cv_vp9init2(dc, 0x10000, 16, 16, 1, 1, 3, NULL, 0)); cv_dec *c = cv_of(dc); assert(c && !c->clk.on);
         for (uint32_t i = 0; i < 2; i++) assert(!h_cv_vp9reg(dc, i, pc[i], 0) && !h_cv_vp9acq(&idx, &sync, dc) && idx == i);
         for (uint32_t i = 0; i < 2; i++) h_cv_vp9rel(dc, i, sync);
         g_now = 1000000000;
@@ -199,6 +223,39 @@ int main(void) {
         assert(!h_cv_vp9acq(&idx, &sync, dc) && idx == 0 && c->clk.on && c->clk.pts0 == T + 7 * F && c->clk.wall0 == g_now && c->st.drop == 5);
         assert(!h_cv_vp9fin(dc) && !cv_of(dc));
         for (int i = 0; i < 2; i++) h_cv_poolfin(pc[i]);
+    }
+    // NintendoSDK_movie 21's movie::VideoDecoder (FINAL FANTASY VII REBIRTH, Mario Kart World 1.8.0), with the movie clock on: RegisterVideoFrame registers each frame's pool
+    // and acquires it at once, then waits for the oldest handle with a sync point event; the client starts the decoder right away. A handle that signals makes the library
+    // read the buffer's properties, and a buffer without them is dropped for good, so no handle may signal before its picture: four frames, none released before its picture
+    {   _Alignas(16) static uint8_t dm[0x400], pm[4][0x40], mm[16 * 16 * 4], sm[0x80];
+        cv_sync q[4]; uint8_t yuv[16 * 16 * 3 / 2];
+        for (int i = 0; i < 4; i++) assert(!h_cv_poolsize(&size, &align, &pref, 1) && !h_cv_pool21(pm[i], mm, size, &pref, 1));
+        assert(!h_cv_vp9init21(dm, mm, 0, 0x10000, 16, 16, 1, 1, 3, 0)); cv_dec *m = cv_of(dm); assert(m);
+        void *em = h_cv_vp9event21(dm); assert(em && !h_spt_create(sm));
+        for (uint32_t i = 0; i < 4; i++) {
+            assert(!h_cv_vp9reg(dm, i, pm[i], 0) && !h_cv_vp9acq(&idx, &q[i], dm) && idx == i && q[i].gen == 1 && !h_gs_trywait(&q[i]));
+            if (!i) assert(!h_spt_request(sm, &q[0]) && !ev_set(sm) && SPT(sm)->armed);   // SetFence on the oldest handle: nothing to report yet
+        }
+        assert(!h_cv_vp9start(dm) && ev_set(em) && !ev_set(sm));   // Start right after the registration: still no signal, no buffer to drop
+        for (uint32_t i = 0; i < 4; i++) assert(h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dm, i) == CV_NONE);
+        for (uint32_t k = 0; k < 4; k++) {   // one packet, one picture, into the frames in the order they were registered; each handle signals with its own picture only
+            assert(!h_cv_vp9submit(&id, dm, vp9, sizeof vp9, 1000 * (k + 1), false) && m->nheld == 0);
+            assert(ev_set(sm) && !SPT(sm)->armed && h_gs_trywait(&q[k]) && (k == 3 || !h_gs_trywait(&q[k + 1])));
+            assert(!h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dm, k) && w == 16 && h == 16 && ts == 1000 * (k + 1) && !eos);
+            assert(!h_cv_nv12(pm[k], 0, 0, 0, 16, 16, yuv, 16, 256, yuv + 256, 16, 128));
+            for (int i = 0; i < 256; i++) assert(abs(yuv[i] - 81) <= 3);
+            if (k < 3) assert(!h_spt_request(sm, &q[k + 1]) && !ev_set(sm) && SPT(sm)->armed);   // the next oldest handle
+        }
+        // ReleaseVideoFrame: released and acquired again at once, a new handle that waits for the next picture
+        h_cv_vp9rel(dm, 0, (cv_sync){0}); assert(!h_cv_vp9acq(&idx, &q[0], dm) && idx == 0 && q[0].gen == 2 && !h_gs_trywait(&q[0]));
+        assert(h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dm, 0) == CV_NONE && !h_spt_request(sm, &q[0]) && !ev_set(sm));
+        assert(!h_cv_vp9submit(&id, dm, vp9, sizeof vp9, 5000, false) && ev_set(sm) && h_gs_trywait(&q[0]));
+        assert(!h_cv_vp9props(&w, &h, &cw, &ch, &ts, &eos, dm, 0) && ts == 5000 && m->pictures == 5 && m->st.drop == 0);
+        // Registered again without an unregister: once in each queue
+        assert(!h_cv_vp9reg(dm, 1, pm[1], 0) && !h_cv_vp9reg(dm, 1, pm[1], 0) && m->pcount == 1 && m->fcount == 1);
+        h_spt_destroy(sm);
+        assert(!h_cv_vp9fin(dm) && !cv_of(dm));
+        for (int i = 0; i < 4; i++) h_cv_poolfin(pm[i]);
     }
     printf("t_codec_video: all passed\n");
     return 0;

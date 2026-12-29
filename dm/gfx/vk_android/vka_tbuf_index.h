@@ -84,3 +84,14 @@ static inline int tbi_room(tbi_t *x, uint64_t frame, int max, tbi_retire_fn reti
 static inline void tbi_overlap(const tbi_t *x, uint64_t addr, uint64_t n, void (*hit)(void *ctx, int i), void *ctx) {
     for (int i = 0, e = x->n; i < e; i++) if (addr < x->hi[i] && x->lo[i] < addr + n) hit(ctx, i);
 }
+// Whether an image's copy still holds what its memory does, from a hash of the memory taken once a frame: a mesh's vertex tables seldom change, and a copy costs a break in the
+// render pass and two barriers however small it is. A GPU write is seen only once it has landed, a frame or more after its submission was recorded, so memory that changed after its first
+// copy (hash, or a write noted by tbs_moved) is copied every frame, in the GPU's order, until it has been the same for TBS_SETTLE frames; memory that never changed needs one copy
+enum { TBS_SETTLE = 16, TBS_BYTES = 1 << 20 };   // (TBS_BYTES: larger tables are not hashed, and are copied once a frame)
+typedef struct { uint64_t hash; uint32_t same; uint8_t known, moved; } tbs_t;
+static inline int tbs_check(tbs_t *s, uint64_t hash) {   // once a frame: 1 = the copy made earlier is still right, 0 = copy
+    if (s->known && s->hash == hash) { if (s->same < TBS_SETTLE) s->same++; return !s->moved || s->same >= TBS_SETTLE; }
+    s->moved = s->known; s->known = 1; s->hash = hash; s->same = 0;
+    return 0;
+}
+static inline void tbs_moved(tbs_t *s) { s->moved = 1; s->same = 0; }

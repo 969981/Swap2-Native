@@ -81,12 +81,14 @@ void vka_floor_done(int counted);
 void vka_gpu_floor(void);               // mtl_sub_begin: DM_VK_GPU_FLOOR's GPU clock floor on the queue (vka_dev.c)
 void vka_ctl_sub(void);                 // mtl_sub_begin: live switches queued since the last frame are applied
 void vka_ctl_frame(uint64_t f);         // mtl_set_frame: per-frame counters for "capture" and "stats"
+int vka_pso_frame_building(void);                   // vka_pso.c: the driver compiles a pipeline the frame path waits for
 void vka_exec_counts(uint64_t *ops, uint64_t *subs, uint64_t *rec_ns);   // vka_exec.c: clears / copies, submissions, recording time so far
 
 // ---------- Device (vka_dev.c) ----------
 typedef struct {
     VkInstance inst; VkPhysicalDevice pd; VkDevice dev; VkQueue q; uint32_t qf;
     VkPhysicalDeviceProperties props; VkPhysicalDeviceMemoryProperties memp;
+    int map_kept;   // the driver forgets a memory's first CPU map and leaves it in the process: the host takes it down (vka_keepmap.h; placed maps in use)
     int placed, placed_range, unmap_reserve, fd_alias /* guest-address memory without placed maps: 1 an exported fd (vka_fd_alias.h), 2 a hardware buffer (vka_ahb_alias.h) */, bda, uab, display_timing, has_android_surface, mem_budget;
     void *perf_hint;                                // vkQueueSetPerfHintQCOM (VK_QCOM_queue_perf_hint), NULL without it: vka_gpu_floor
     // The draw path's device facts: push descriptors (and how many a set may hold), vertex input dynamic state, robustness2's null descriptors, 8-bit indices,
@@ -254,6 +256,7 @@ uint64_t vks_img_bytes(vks_img *s);
 void vks_free(vks_img *s);                          // img_destroy, before vkDestroyImage
 void vks_queue_locked(uint32_t *nw, VkSemaphore *ws, uint64_t *wv, VkPipelineStageFlags *wst);   // before a vkQueueSubmit of the replay or an upload batch, under V.qmu
 uint64_t vks_buffer_bind(VkBuffer b, const VkSparseMemoryBind *binds, uint32_t n);   // binds into a sparse buffer, at once; the batch's value, 0 = failed
+uint64_t vks_buffers_bind(const VkSparseBufferMemoryBindInfo *bb, uint32_t nb);      // the same for several buffers in one batch
 int vks_wait(uint64_t v);                           // the batch of that value has run: 1
 void vks_stats(char *b, size_t n);
 uint64_t vks_bytes_nolock(void);
@@ -261,11 +264,15 @@ uint64_t vks_bytes_nolock(void);
 // ---------- Guest memory (vka_mem.c) ----------
 // Guest RAM is anonymous memory; each NVN memory pool becomes placed Vulkan memory at its own address when it is made (mtl_pool_add) and anonymous again when it goes (mtl_pool_del):
 // the CPU and GPU see the same bytes. A placed range is a segment with one VkBuffer over it
+// vka_addr answers for the CPU and the GPU (one placed segment: its bytes are readable at addr too); vka_addr_run and vka_gpu_addr* are the GPU's view, which also finds
+// the windows of NVN virtual pools (vka_vpool.c: their range is not the CPU's)
 int vka_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, VkDeviceAddress *bda);   // 1 = [addr, addr + len) lies in one placed segment
 int vka_mem_release(uintptr_t lo, uintptr_t hi);    // the host gives [lo, hi) back: segments there are given back first, after any give-back already running there ends; 0 = the host releases the range itself
-uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // bytes from addr (at most len) in the segment that holds addr, 0 = none
+uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // bytes from addr (at most len) in the segment or virtual pool window that holds addr, 0 = none
 uint64_t vka_gpu_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // the same, and an address in an NVN sparse pool through its page table (vka_mem.c)
 int vka_gpu_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // 1 = [addr, addr + len) is one run of vka_gpu_addr_run
+int vka_gpu_addr_bda(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, VkDeviceAddress *bda);   // vka_gpu_view and the device address of addr (0 = none)
+int vka_gpu_view(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // commands that take a buffer and offset: vka_gpu_addr while virtual pool windows are on, else vka_addr
 uint64_t vka_addr_run_need(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, const char *why);   // vka_addr_run after placing a pool no command placed (mtl_pool_need; Banana Native 78ce310c)
 // A texel buffer view of the placed guest bytes at addr (at most bytes, whole texels of texel bytes) in format f, storage or uniform: kept per segment buffer, offset,
 // range and format, destroyed with the segment's buffer; *range the bytes it covers. NULL with why (a sentence) when it cannot be made
@@ -275,6 +282,19 @@ void *vka_mem_mapped(size_t n);   // no placed maps: a mapped allocation as a se
 void vka_mem_window_sub(void);   // the replay thread at a submission's start: segments gone leave the guest window (vka_mem.c), so that their memory is freed
 int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max);   // the placed segments by address (guest range and device address); the count
 uint64_t vka_mem_placed_bytes(uint64_t *peak);     // bytes of placed Vulkan memory now (and the peak)
+int vka_mem_vw_add(uintptr_t lo, uintptr_t hi, VkBuffer buf, VkDeviceAddress bda);   // a virtual pool window enters the GPU's lookups (vka_vpool.c), all of it a gap; 0 = not (overlap, no memory)
+void vka_mem_vw_del(uintptr_t lo);                  // and leaves them
+int vka_mem_vw_gaps(uintptr_t lo, const uint64_t *gl, const uint64_t *gh, int n);   // the window's gaps (guest [gl, gh), sorted; n < 0: all of it), where lookups do not answer from it; 0 = no memory (then all of it)
+void vka_mem_bv_drop(VkBuffer b);                   // texel buffer views over b destroyed (a window, before vkDestroyBuffer)
+// NVN virtual pools' sparse buffer windows (vka_vpool.c; DM_VK_VPOOL_SPARSE): a sparse pool whose buffers the GPU reads gets sparse buffers over its own range, bound to
+// the physical pools' segments as its page table maps them
+int vka_vpool_wanted(void);                         // DM_VK_VPOOL_SPARSE=1 (read once)
+void vka_vpool_sub(void);                           // the replay thread at a submission's start, after the joins: requests applied, binds made, before anything is recorded
+int vka_vpool_on(void);                             // the windows are on (the device passed their checks)
+int vka_vpool_seg_gone(uint64_t id);                // a segment's memory is about to be freed: every window range bound to it is unbound first (waits for the batch); 0 = not done: keep the memory
+void vka_vpool_lock(void); void vka_vpool_unlock(void);   // parts_grow: no sync binds while held (after g_pl, before g_rw)
+int vka_vpool_seg_bound_locked(uint64_t id);        // some window binds the segment's memory (under vka_vpool_lock)
+void vka_vpool_stats(char *b, size_t n);
 
 // ---------- Textures (vka_tex.c) ----------
 typedef struct {
@@ -333,6 +353,7 @@ typedef struct vka_img {
     uint64_t edge_h[2]; uint8_t edged, wt;
     uint64_t wb_fence;       // the fence of the submission that holds the last copy of its GPU content back into its storage (vka_tex_writeback; 0: none): vka_wbfollow.h
     uint64_t gpu_wseq;       // g_gwseq snapshot at the image's last GPU write (vka_img_written_at), to reject stale copies after newer buffer writes
+    struct vlo_t_ *lvo;      // the levels GPU copies wrote, while nothing else on the GPU wrote the image (vka_lvown.h; NULL: none): the others follow their storage
     uint8_t wb_tiled;        // 1 when wb_fence published a tiled 2D color mip chain back into its storage (vka_tex_writeback, vka_mipcopy.h)
     uint64_t hash;           // DM_VK_NANSCAN: a hash of the storage at the last upload (vka_tex_id_check)
     uint64_t gw_seen; int from_mem; uint64_t head, up_fence; uint8_t *snap;   // head, up_fence: DM_VK_NANSCAN's storage watch   // the newest GPU write into guest memory its last upload included (vka_tex.c gw_t); content from guest storage (ST_TRACK / ST_FILL)
@@ -389,8 +410,9 @@ int vka_tex_live_refs(vka_img **out, int max);       // references to every live
 vka_img *vka_tex_ref(vka_img *im);                  // one more reference to im (dropped with vka_tex_drop)
 // The GPU writes im (render target, clear, copy destination, storage image): its content is the GPU's from now on (no re-upload from storage), and a linear texture's level 0
 // is copied back into its storage when the submission ends (vka_tex_writeback), where the CPU reads it as it would on the Switch
-void vka_img_written_at(vka_img *im, const char *file, int line);
-#define vka_img_written(im) vka_img_written_at(im, __FILE_NAME__, __LINE__)   // (the site is logged for a large image's first write, DM_VK_BIGIMG_MB)
+void vka_img_written_at(vka_img *im, int lv, const char *file, int line);   // lv: the one image level a copy wrote, -1: any (vka_lvown.h)
+#define vka_img_written_lv(im, lv) vka_img_written_at(im, (int)(lv), __FILE_NAME__, __LINE__)
+#define vka_img_written(im) vka_img_written_at(im, -1, __FILE_NAME__, __LINE__)   // (the site is logged for a large image's first write, DM_VK_BIGIMG_MB)
 // Before a write is recorded into im (an attachment, a clear, a copy destination, a storage image): a zero-shared image gets memory of its own, cleared (vka_tex.c img_own).
 // Call it before taking a view of im for the write. Any thread that records (takes the table lock); no render pass may be open in cb unless upload batches are on
 void vka_tex_relist(vka_img *im, VkFormat v, VkCommandBuffer cb);   // im's format list takes views in v from here on: made again with it when it lacks it (vka_tex.c "Images made again with a view's format"; not inside a render pass)
@@ -441,6 +463,7 @@ void vka_gbar_install(void);                // vka_dev.c, after vka_enc_install:
 void vka_gbar_cb(VkCommandBuffer cb);       // the replay's command buffer (a submission's, or a part's)
 void vka_gbar_settle(VkCommandBuffer cb);   // before it ends: what is pending, recorded
 int vka_gbar_game(VkCommandBuffer cb, uint32_t bits);   // a game barrier outside a draw pass: 1 = taken, 0 = record the full barrier
+void vka_gbar_chain(VkCommandBuffer cb, int ind);   // a compute-to-compute barrier between two dispatches (vka_draw.c "Dispatch order")
 void vka_gbar_pass_end(VkCommandBuffer cb);   // after an attachment-scoped pass end (vka_rp_end): counts as a full barrier there (DM_VK_RP_SCOPE_NARROW, default 1)
 void vka_gbar_stats(char *b, size_t n, double frames);
 // DM_VK_GPUPROF (vka_gprof.c): GPU timestamps between the steps of a profiled frame
@@ -483,6 +506,7 @@ int vka_tex_id_pending_rec(int id, uint8_t dim);
 int vka_tex_id_relist_pending(int id, uint8_t dim, int storage);   // texture ID id's image lacks its view's format and would be made again with it outside a render pass (a draw ends its pass first)
 int vka_tex_id_storage_pending(int id);            // texture ID id's image exists without storage use and would be remade with it at its next storage binding (a draw ends its pass first)
 int vka_tex_id_int_class(int id, uint8_t *spv_fmt);   // texture ID id's integer class as a storage or sampled image (1 uint, 2 sint; 0 float, depth or none) and its storage view's SPIR-V Image Format (0 none)
+int vka_tex_id_int_class_rec(int id, uint8_t dim);      // the same class for a draw's binding of shape dim, on the recording thread: the view memo answers a float texture first (no storage format)
 VkSampler vka_samp_id_rec(int id, int iv);   // iv: 0 as registered, 1 for an integer view, 2 for a float view whose format has no linear filtering (vka_tex.c sampler_of)
 VkSampler vka_samp_id(int id, int iv);              // sampler ID id; VK_NULL_HANDLE = not registered. iv: its twin for an integer view (nearest, INT border; vka_tex.c sampler_of)
 VkSampler vka_samp_default(void);                   // the sampler an unbound sampler slot reads with (nearest, clamp to edge)
@@ -497,7 +521,7 @@ void vka_samp_pool_seed(int base);                  // a sampler pool at this ba
 #include "vka_shlib.h"
 #include "vka_bind.h"
 // Formatted storage images (SULD.P / SUST.P, a float image of format Unknown in the module) and sampled textures (TEX / TLD / TLD4, a float sampled image) a compute
-// dispatch binds integer textures to: retyped in its module (vka_spv_img_retype). Each entry binding << 16 | SPIR-V Image Format << 8 | class (1 uint, 2 sint), by
+// dispatch or a draw's stage binds integer textures to: retyped in its module (vka_spv_img_retype). Each entry binding << 16 | SPIR-V Image Format << 8 | class (1 uint, 2 sint), by
 // binding, ended by 0 (the format 0 for a sampled image); all zero = none (vka_draw.c img_retype_of). A set 0 binding names one variable, so the entry needs no kind
 #define VKA_IMGRT_MAX 16   // (8 before 2026-12-01: Unreal's compute cfbe5846dcc91303 binds more; compute prewarm records of 8 are read too, vka_pso.c)
 typedef struct { uint32_t b[VKA_IMGRT_MAX]; } vka_imgrt;
@@ -509,7 +533,7 @@ typedef struct vka_shader {
     struct vka_vinmod *fout;            // pixel modules with float outputs retyped for integer targets, by masks (vka_shader_fout_module)
     struct vka_vinmod *early;           // pixel modules with EarlyFragmentTests, by variant (vka_shader_early_module)
     int early_ok;                       // vka_shader_early_ok's answer + 1, 0 not read yet
-    struct vka_imgmod *imgm;            // modules with storage and sampled images retyped for integer textures, by vka_imgrt (vka_shader_img_module)
+    struct vka_imgmod *imgm;            // modules with storage and sampled images retyped for integer textures, by vka_imgrt (vka_shader_img_module; graphics: vka_shader_img_gfx_module)
     vka_span c1; VkDeviceSize c1_len;   // the c1 bytes in static memory (none when c1_len is 0)
     int bad;                            // refused: no module, an unknown binding, an NV-only capability (logged once with its key)
     int gs_fx;                          // a geometry shader's memory writes (vka_spv_gs_claim): above 0, its draws bind a claim buffer at VKA_GS_CLAIM_BINDING
@@ -517,6 +541,7 @@ typedef struct vka_shader {
     struct vka_shader *mesh_vertex;     // persistent pulling vertex stage of a compute-emulated mesh shader
     int mesh_count_off;                 // an emulated mesh shader's group output structure: the byte offset of its primitive count (vka_mesh.inc's compaction; -1 unknown)
     int fs_inert;                       // a pixel shader's vka_spv_fs_inert answer + 1, 0 not read yet (vka_shader_fs_inert)
+    int dual_bad;                       // its dual-source module cannot be derived from the base one (vka_shader_dual: logged once, not tried again)
     uint64_t fout_comp;                 // a pixel shader's vka_fout_comp answer | 1 << 32, 0 not read yet (vka_shader_fout_comp)
     uint32_t mod_used;                  // when a pipeline last asked for one of its modules (vka_shader.c mod_clock): the idle trim gives back the modules of shaders unused since
     struct vka_shader *joins;           // vertex shaders made from this one for joined draws, by their moved buffers (vka_shader_join); in such a shader the next of the list
@@ -561,11 +586,15 @@ uint32_t vka_shader_fout_comp(vka_shader *s);   // a pixel shader's components w
 VkShaderModule vka_shader_gs_module(vka_shader *s);   // a geometry shader's module with its memory writes made once per primitive (vka_spv_gs_claim)
 #define VKA_GS_CLAIM_BINDING (DMSH_VK_STAGE_GS * DMSH_VK_STAGE_BINDINGS + DMSH_VK_STAGE_BINDINGS - 1)   // set 0: the claim words of such a shader (the stage's last binding)
 VkShaderModule vka_shader_fout_module(vka_shader *s, uint32_t umask, uint32_t smask);
+int vka_shader_dual(vka_shader *s);   // 1 when the pixel shader has a dual-source module (DMSH_VK_MOD_DUAL): the library's, or one derived from its base module (vka_spv_dual_source)
 int vka_shader_fout_retyped(vka_shader *s, uint32_t umask, uint32_t smask);   // 1 when that module is a rewritten one (not the base module it falls back to)   // the base pixel module with those float outputs as uint / int vectors of their bits (vka_spv_fout_retype), made once per masks
 #define VKA_FS_RETYPE 4                  // vka_gkey.fs_variant beyond the library's pixel DMSH_VK_MOD_* (a pixel-shader number: 4 is also DMSH_VK_MOD_SHUFFLE_LDS of compute modules, never a pixel variant): the base pixel module with its float outputs at integer attachments retyped (vka_pso.c fout_masks)
 VkShaderModule vka_shader_vin_module(vka_shader *s, uint32_t umask, uint32_t smask);   // the base module with those float inputs as uvec4 / ivec4 (vka_spv_vin_retype), made once per masks   // the module of that variant (DMSH_VK_MOD_*), made on first use; VK_NULL_HANDLE = the entry has none   // the shader of key in library L (the game's, or the selftest's own); NULL = not there or refused
 VkShaderModule vka_shader_img_module(vka_shader *s, const vka_imgrt *rt);   // the compute module vka_shader_cs_module picks with the storage and sampled images of rt as integer images (vka_spv_img_retype), made once per rt
-int vka_shader_img_retyped(vka_shader *s, const vka_imgrt *rt);              // 1 when that module is a rewritten one (not the unretyped module of its chosen variant, base or shuffle_lds, it falls back to)
+int vka_shader_img_retyped(vka_shader *s, const vka_imgrt *rt);              // 1 when that module is a rewritten one (not the unretyped module of its chosen variant, base or shuffle_lds, it falls back to);
+                                                                            // a graphics shader: 1 when its base module takes the retype (a dry run, kept per rt), so its draws bind integer views there
+VkShaderModule vka_shader_img_gfx_module(vka_shader *s, uint32_t what, uint32_t a, uint32_t b, const vka_imgrt *rt);   // the graphics module vka_pso.c pstate_fill takes (what, a, b: its module identity) with the images of rt retyped, made once; NULL = not made (no pipeline)
+int vka_shader_img_gfx_ok(vka_shader *s, uint32_t what, uint32_t a, uint32_t b, const vka_imgrt *rt);   // 1 when that module takes the retype (a dry run, kept per module and rt): the draw binds integer views there only then
 int vka_shlib_check_all(const vka_shlib *L);   // every module and compute pipeline of L made (DM_VK_SHLIB_CHECK=1): the failures
 int vka_static(VkDeviceSize n, VkDeviceSize align, vka_span *out);   // host-visible memory for the process's life (c1 bytes, the support and zero buffers)
 void vka_am_label(uint64_t handle, const char *fmt, ...) __attribute__((format(printf, 2, 3)));   // vka_dev.c DM_VK_ADDR_REPORT: what a memory object, buffer or image was made for (a GPU page fault's address names it, also once it is gone)
@@ -575,6 +604,7 @@ void vka_static_block_label(void *h, const char *what);   // vka_shader.c: a vka
 #include "vka_gkey.h"   // Share the exact pipeline-key layout with prewarm serialization and its tests.
 typedef struct { VkPipelineLayout layout; VkDescriptorSetLayout set0; int push; uint32_t ndesc; } vka_layout;
 int vka_layout_of(vka_shader *const sh[VKA_NSTAGE], int compute, vka_layout *out);   // the set-0 layout of these stages' records with the pools' set 1
+int vka_pso_stage_id(vka_shader *const sh[VKA_NSTAGE], int slot, const vka_gkey *k, uint32_t *what, uint32_t *a, uint32_t *b);   // the module identity pstate_fill asks slot's shader for under k (vka_shader_img_gfx_module's what, a, b); 0 = the slot is left out of the pipeline
 VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, int waits);   // waits: with DM_VK_PSO_WAIT_MS, 1 = the draw waits (bounded) for a pipeline being made, 0 = it is skipped (vkpg_draw_waits)
 // The pipeline of vka_gfx_pipeline's key with the vertex shader's uniform buffers bind[0..nb) read per instance (vka_draw.c "Joined draws"): made in the background, NULL
 // until it is there. need: the bytes the shader's constant rows reach in each buffer
@@ -658,7 +688,7 @@ int vka_rp_clear(const p_set_rt *rt, int has_rt, const vka_dstate *d, const vka_
 void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc, int has_sc, const p_draw *dw, const p_draw_idx *di);
 void vka_dispatch(vka_dstate *d, const p_dispatch *dp);
 // Indirect mesh draw look-ahead batching (vka_draw.c / vka_exec.c): converts {count, first} records into {count, 1, 1} before a render pass opens
-void vka_mdx_batch(const uint64_t *inds, int n);
+void vka_mdx_batch(const uint64_t *inds, const uint8_t *three, int n);
 int vka_mdx_has(uint64_t ind);
 void vka_mdx_inval(void);
 // Non-indexed indirect QUADS draws (vka_draw.c "Indirect quad draws"): their records converted on compute into VkDrawIndexedIndirectCommand copies over a shared index buffer

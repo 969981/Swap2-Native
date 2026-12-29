@@ -35,6 +35,34 @@ static int arr_len(NSString *ty, NSString **el) {
 
 // Whether a storage buffer binding may be written: current B reflection carries the translator's write flag ("rw"); old samples without it fall back to SPIRV-Cross's const device qualifier.
 static int sbuf_rw(NSDictionary *b) { id rw = b[@"rw"]; if (rw) return [rw boolValue]; id ty = b[@"msl_type"]; return !([ty isKindOfClass:[NSString class]] && [ty hasPrefix:@"const "]); }
+// The other word of a texture / sampler pair read from two words of the game's uniform buffers (the translator's handle type 1, SeparateSamplerHandle, in a game bank: Unreal
+// Engine on the Switch 2 keeps its handles in c[3]). The shader ORs a separate texture handle (the ID in bits 0-19) with a separate sampler handle (the ID << 20); the compiler emits
+// the OR's operands in either order, and the translator names the first the texture word and the second the sampler word (BindlessElimination.cs), which the reflection's "off" of
+// the tex_ubo and of the samp_ubo entry follow: they say which two words, not which is which. The entries do not name each other, but the member name carries both words:
+// <stage>_t_cb<slots>_<packed>[Smplr[twin suffix]], slots = bank of the first word | (bank of the second + 1) << 16 (no second: the same bank), packed = first word | second word
+// << 14 | handle type << 28, in 32-bit words (Ryujinx TextureHandle.PackSlots / PackOffsets; uniform slot = bank - 3, dmsh_build.py decode_ubo_tex). r is given the other word
+// (soff = its byte + 1, sreg) when the name is such a pair and its own word is the entry's (reg, off); anything else leaves the entry as it was. The chain's reflection would
+// carry this (upstream nxnative's does); until this tree's chain has it, the name is read here
+static void pair_other(NSString *nm, nvn_rbind *r) {
+    NSString *s = nm;
+    if (r->kind == NVN_RB_SAMPU) {
+        if (r->bw && [s hasSuffix:@DMSH_BORDER_TWIN]) s = [s substringToIndex:s.length - strlen(DMSH_BORDER_TWIN)];
+        if (![s hasSuffix:@"Smplr"]) return;
+        s = [s substringToIndex:s.length - 5]; }
+    NSRange u = [s rangeOfString:@"_" options:NSBackwardsSearch]; if (u.location == NSNotFound) return;
+    NSString *head = [s substringToIndex:u.location]; NSRange c = [head rangeOfString:@"_cb" options:NSBackwardsSearch]; if (c.location == NSNotFound) return;
+    const char *d = [head substringFromIndex:c.location + 3].UTF8String, *h = [s substringFromIndex:u.location + 1].UTF8String; char *e;
+    if (!*d || !*h) return;
+    for (const char *q = d; *q; q++) if (*q < '0' || *q > '9') return;
+    for (const char *q = h; *q; q++) if (!((*q >= '0' && *q <= '9') || (*q >= 'A' && *q <= 'F') || (*q >= 'a' && *q <= 'f'))) return;
+    unsigned long long slots = strtoull(d, &e, 10), packed = strtoull(h, &e, 16);
+    if (slots > 0xffffffffull || packed > 0xffffffffull || packed >> 28 != 1) return;   // 1 = SeparateSamplerHandle
+    int b0 = (int)(slots & 0xffff), b1 = (int)(slots >> 16) ? (int)(slots >> 16) - 1 : b0, o0 = (int)(packed & 0x3fff) * 4, o1 = (int)(packed >> 14 & 0x3fff) * 4;
+    int own_b = r->kind == NVN_RB_TEXU ? b0 : b1, own_o = r->kind == NVN_RB_TEXU ? o0 : o1, oth_b = r->kind == NVN_RB_TEXU ? b1 : b0, oth_o = r->kind == NVN_RB_TEXU ? o1 : o0;
+    if (own_b - 3 != r->reg || own_o != r->off || oth_b < 3 || oth_b - 3 >= 16 || (oth_b == own_b && oth_o == own_o)) return;
+    r->sreg = (uint8_t)(oth_b - 3); r->soff = (uint16_t)(oth_o + 1);
+}
+
 int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
     memset(o, 0, sizeof *o);
     #define FAIL(...) do { free(o->c1); o->c1 = NULL; snprintf(err, errlen, __VA_ARGS__); return 1; } while (0)
@@ -99,6 +127,7 @@ int nvn_refl_from_json(NSDictionary *j, nvn_refl *o, char *err, int errlen) {
             if (bb) { int bit = [bb intValue]; if (bit < 0 || bit >= DMSH_BORDER_SAMPLERS || (r->kind != NVN_RB_SAMP && r->kind != NVN_RB_SAMPT && r->kind != NVN_RB_SAMPU && r->kind != NVN_RB_SAMPI) || r->n)
                     FAIL("B binding %s: border colour twin %d of a binding that is not one sampler", nm.UTF8String, bit);
                 r->bw = (uint8_t)(bit + 1); }
+            if ((r->kind == NVN_RB_TEXU || r->kind == NVN_RB_SAMPU) && !r->n && reg >= 0 && [nm isKindOfClass:[NSString class]]) pair_other(nm, r);
             if ((r->kind == NVN_RB_CBUF || r->kind == NVN_RB_SAMP || r->kind == NVN_RB_SAMPT || r->kind == NVN_RB_TEX || r->kind == NVN_RB_IMG || r->kind == NVN_RB_TBUF || r->kind == NVN_RB_SBUFP || r->kind == NVN_RB_UBOP || r->kind == NVN_RB_SBUFU || r->kind == NVN_RB_TEXU || r->kind == NVN_RB_SAMPU || r->kind == NVN_RB_SAMPI) && reg < 0)
                 FAIL("B binding %s has no resolved slot number", [b[@"msl_name"] UTF8String]);
             o->nb++;

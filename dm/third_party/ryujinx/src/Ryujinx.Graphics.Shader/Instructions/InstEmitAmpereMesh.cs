@@ -37,8 +37,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
         //   1 0x923 / 0x7800  the invocation's header word, address 0 (task and mesh): the workgroup's index
         //   2 0x923 / 0x3800  mesh: the task memory its task wrote (word 0 the mesh workgroup's index, records from 0x10)
         //   3 0x923 / 0x927 / 0xb800  task: its own task memory, read and written (+4 = the mesh workgroups to launch); Zelda's task 5d3a096025e375a1 stores
-        //                             a word there and loads it back
-        //   4 0x927 / 0xf800  mesh: the per-vertex planes (one 0x80-byte plane per output component, 32 vertices a chunk), then the per-primitive values
+        //                             a word there and loads it back. mesh: its shared area, the stage memory after the planes (control +0x5c bytes, addressed from
+        //                             the planes' end; MeshShaderInfo.MeshSharedMemoryId), read and written as workgroup memory (Final Fantasy VII Rebirth's 376
+        //                             mesh programs, Resident Evil Requiem's 3)
+        //   4 0x923 / 0x927 / 0xf800  mesh: the per-vertex planes (one 0x80-byte plane per output component, 32 vertices a chunk), then the per-primitive values;
+        //                             Resident Evil Requiem's 1bff38897239db8d var30 / var38 load back the positions they stored
         //   5 0x927 / 0x8000  mesh: the primitive index bytes (4 + n t ..., n the topology's vertices per primitive), 8-bit stores
         //   6 0x927 / 0x8800  mesh: the counts header (byte 3 = the primitive count), 8-bit stores
         private enum AStageWindow
@@ -47,6 +50,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             Header,
             TaskMemoryRead,
             TaskMemory,
+            MeshShared,
             VertexPlanes,
             PrimitiveIndices,
             PrimitiveHeader,
@@ -61,8 +65,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
         // 0x923 Rd, [Ra + imm24] / 0x927 [Ra + imm24], Rb: Rd 16..23 (loads; stores have 0 there), Ra 24..31, Rb 32..39 (stores; loads have 0 there), the byte offset
         // imm24 at 40..63 (below 0x100000), the memory by the mode word at 64..95, whichever the direction; bits 96..104 are 0. Every other form is refused, as
-        // is a direction the memory does not take here: the header and the task memory a mesh program reads are loaded only, the mesh outputs stored only
-        // (MeshPlaneStore writes them to the stage's outputs, which keep nothing to read back)
+        // is a direction the memory does not take here: the header and the task memory a mesh program reads are loaded only, the primitive area stored only. The
+        // planes are read back from their copy in shared memory (MeshShaderInfo.PlaneCopyMemoryId), which a program that loads them keeps beside the outputs
         public static void AStageMemory(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
@@ -88,7 +92,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             {
                 0x7800 => AStageWindow.Header,
                 0x3800 => AStageWindow.TaskMemoryRead,
-                0xb800 => AStageWindow.TaskMemory,
+                0xb800 => mesh.IsTask ? AStageWindow.TaskMemory : AStageWindow.MeshShared,
                 0xf800 => AStageWindow.VertexPlanes,
                 0x8000 => AStageWindow.PrimitiveIndices,
                 0x8800 => AStageWindow.PrimitiveHeader,
@@ -105,7 +109,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 throw AFail(context, $"stage memory store to load-only mode 0x{mode:x}");
             }
 
-            if (load && window is AStageWindow.VertexPlanes or AStageWindow.PrimitiveIndices or AStageWindow.PrimitiveHeader)
+            if (load && window is AStageWindow.PrimitiveIndices or AStageWindow.PrimitiveHeader)
             {
                 throw AFail(context, $"stage memory load from mesh output mode 0x{mode:x}");
             }
@@ -116,7 +120,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             }
 
             bool taskWindow = window is AStageWindow.TaskMemory;
-            bool meshWindow = window is AStageWindow.TaskMemoryRead or AStageWindow.VertexPlanes or AStageWindow.PrimitiveIndices or AStageWindow.PrimitiveHeader;
+            bool meshWindow = window is AStageWindow.TaskMemoryRead or AStageWindow.MeshShared or AStageWindow.VertexPlanes or AStageWindow.PrimitiveIndices or AStageWindow.PrimitiveHeader;
 
             if ((taskWindow && !mesh.IsTask) || (meshWindow && !mesh.IsMesh))
             {
@@ -124,6 +128,19 @@ namespace Ryujinx.Graphics.Shader.Instructions
             }
 
             Operand address = x.Ra == RegisterConsts.RegisterZeroIndex ? Const(offset) : context.IAdd(Register(x.Ra, RegisterType.Gpr), Const(offset));
+
+            // The shared area's word: the stage memory's word less the planes' (a word before or after the area wraps or runs past it and lands in the spare last word)
+            Operand sharedWord = null;
+
+            if (window == AStageWindow.MeshShared)
+            {
+                if (mesh.MeshSharedMemoryId < 0)
+                {
+                    throw AFail(context, $"stage memory mode 0x{mode:x} in a mesh program with no shared area (control +0x5c is 0: job mesh_shared)");
+                }
+
+                sharedWord = context.IMinimumU32(context.ISubtract(context.ShiftRightU32(address, Const(2)), Const(mesh.PlaneWords)), Const(mesh.SharedWords));
+            }
 
             switch (window)
             {
@@ -164,6 +181,29 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
                     return;
 
+                case AStageWindow.VertexPlanes when load:
+                    // The word as last stored (below): the copy's word, a word past the planes the copy's last
+                    if (mesh.PlaneCopyMemoryId < 0)
+                    {
+                        throw AFail(context, "stage memory load from the mesh planes without their copy (MeshShaderInfo.PlanesRead)");
+                    }
+
+                    if (x.Rd != RegisterConsts.RegisterZeroIndex)
+                    {
+                        Operand word = context.IMinimumU32(context.ShiftRightU32(address, Const(2)), Const(mesh.PlaneWords));
+                        ASet(context, x, context.Load(StorageKind.SharedMemory, mesh.PlaneCopyMemoryId, word));
+                    }
+
+                    return;
+
+                case AStageWindow.MeshShared when load:
+                    if (x.Rd != RegisterConsts.RegisterZeroIndex)
+                    {
+                        ASet(context, x, context.Load(StorageKind.SharedMemory, mesh.MeshSharedMemoryId, sharedWord));
+                    }
+
+                    return;
+
                 case AStageWindow.TaskMemory when load:
                     // The task reads back its own payload (TaskPayloadWorkgroupEXT is read-write in a TaskEXT entry): the word as last stored, at the same word
                     // address as the store below. MeshShaderInfo.Declare declares the payload of every task program
@@ -184,9 +224,19 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     context.Store(StorageKind.SharedMemory, mesh.PayloadMemoryId, context.ShiftRightU32(context.BitwiseAnd(address, Const(mesh.PayloadWords * 4 - 1)), Const(2)), value);
                     break;
 
+                case AStageWindow.MeshShared:
+                    context.Store(StorageKind.SharedMemory, mesh.MeshSharedMemoryId, sharedWord, value);
+                    break;
+
                 case AStageWindow.VertexPlanes:
                     // Not masked: the word goes to MeshPlaneStore, which drops a word outside the vertex and per-primitive chunks
                     context.Store(StorageKind.SharedMemory, mesh.PlaneMemoryId, context.ShiftRightU32(address, Const(2)), value);
+
+                    if (mesh.PlaneCopyMemoryId >= 0)
+                    {
+                        context.Store(StorageKind.SharedMemory, mesh.PlaneCopyMemoryId, context.IMinimumU32(context.ShiftRightU32(address, Const(2)), Const(mesh.PlaneWords)), value);
+                    }
+
                     break;
 
                 default:

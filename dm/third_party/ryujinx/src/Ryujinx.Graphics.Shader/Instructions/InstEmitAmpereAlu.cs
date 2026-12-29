@@ -85,6 +85,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             x(0xab9, InstName.Ldc, AUldc, N, uniform: true);
             x(0xabb, InstName.Ldc, AUldc, N, uniform: true);
             x(AmpereOpcodes.Ldc, InstName.Ldc, ALdc, N);
+            x(0x582, InstName.Ldc, ALdcBindless, N);
             x(0x822, InstName.Fswzadd, AFswzadd, N);
             x(0x804, InstName.R2p, AR2p, N, writesRd: false);
             x(0x204, InstName.R2p, AR2p, N, writesRd: false);
@@ -343,7 +344,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 throw AFail(context, "I2F size");
             }
 
-            int select = x.Bits(60, 62);
+            // An immediate (form 4) fills 32..63, so it has no select: its top bits were read as one (after upstream nxnative ccd834e06a39, PRAGMATA: 3 compute shaders;
+            // Resident Evil Requiem: 3, 5674a3963a1cdc8b among them)
+            int select = x.Form == 4 ? 0 : x.Bits(60, 62);
 
             if (select != 0 && srcSize == 2)
             {
@@ -411,16 +414,31 @@ namespace Ryujinx.Graphics.Shader.Instructions
         }
 
         // FRND: a float rounded to an integer value (78..80: nearest even, floor, ceiling, truncation)
+        // FRND.F16 (both sizes 1): the half 60..62 selects, as F2F's, and the result in the low 16 bits. The rounding is done in 32 bits and packed: an integer value of a
+        // half's range is a half (every half from 2^10 up is an integer, and an integer below 2^11 has 11 significant bits), so the pack is exact. After upstream nxnative
+        // ccd834e06a39 (PRAGMATA: 65 shaders); Resident Evil Requiem: 44
         public static void AFrnd(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
+            int size = x.Bits(84, 86);
 
-            if (x.Bits(84, 86) != 2 || x.Bits(75, 77) != 2)
+            if (size is not (1 or 2) || x.Bits(75, 77) != size)
             {
-                throw AFail(context, "FRND of a float that is not 32-bit");
+                throw AFail(context, "FRND of a float that is neither 16-bit nor 32-bit, or to another size");
             }
 
-            Operand src = AFloat(context, AOne(context, x));
+            ASrc s = AOne(context, x);
+            Operand src;
+
+            if (size == 1)
+            {
+                src = AGet(context, s);
+                src = context.FPAbsNeg(x.Bits(60, 62) is 1 or 3 ? context.UnpackHalf2x16High(src) : context.UnpackHalf2x16Low(src), s.Abs, s.Neg);
+            }
+            else
+            {
+                src = AFloat(context, s);
+            }
 
             Operand res = x.Bits(78, 80) switch
             {
@@ -430,7 +448,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 _ => context.FPTruncate(src),
             };
 
-            ASet(context, x, res);
+            ASet(context, x, size == 1 ? context.PackHalf2x16(res, ConstF(0f)) : res);
         }
 
         // F2F: between half, single and double precision (sizes as F2I); a half lands in the low 16 bits
@@ -711,7 +729,30 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             if (x.Opcode == 0xab9 && x.Bit(91))
             {
-                throw AFail(context, "ULDC with its bank in a uniform register");
+                // ULDC URd, cx[URa][offset]: URa (at 24, where the indexed form has its index) holds a bindless constant buffer's handle (ABindlessConstant)
+                int size = x.Bits(73, 76);
+
+                if (size > 5)
+                {
+                    throw AFail(context, $"constant load size {size}");
+                }
+
+                int offset = x.Bits(38, 54);   // unsigned, as the ALU operand's: with no index, a byte offset into the buffer
+                int rd = ARd(x, uniform: true);
+
+                for (int k = 0; k < (size == 5 ? 2 : 1) && rd + k < RegisterConsts.UniformZeroIndex; k++)
+                {
+                    Operand value = ABindlessConstant(context, x.Bits(24, 30), Const(0), (offset & ~3) + 4 * k);
+
+                    if (size < 4)
+                    {
+                        value = ExtractSmallInt(context, (LsSize)size, Const((offset & 3) * 8), value);
+                    }
+
+                    context.Copy(ADestReg(rd + k, uniform: true), value);
+                }
+
+                return;
             }
 
             if (x.Opcode == 0xabb)
@@ -722,6 +763,37 @@ namespace Ryujinx.Graphics.Shader.Instructions
             {
                 (int bank, int offset) = AMapC0(context, x.Bits(54, 59), (int)x.SignedField(38, 54));
                 ALoadConstant(context, x, bank, Const(0), offset, uniform: true);
+            }
+        }
+
+        // LDC Rd, cx[URa][Rb + offset] (0x582): URa (at 24, where LDC has Ra) holds a bindless constant buffer's handle, Rb (at 64) the index; a byte, short, word or word
+        // pair (size 73..76) read through ABindlessConstant. Resident Evil Requiem: 9,592 shaders, mostly pixel shaders reading their material's parameters through a
+        // handle they load with LDG.64 (pixel shader bb057ac8ffb5e335 at 0x8f0). Its address modes (78..80) are refused, as LDC's .IL
+        public static void ALdcBindless(EmitterContext context)
+        {
+            AmpereOp x = new(context.CurrOp);
+            int size = x.Bits(73, 76);
+
+            if (!x.Bit(91) || size > 5 || x.Bits(78, 80) != 0)
+            {
+                throw AFail(context, $"0x582 form (bindless bit {(x.Bit(91) ? 1 : 0)}, size {size}, mode {x.Bits(78, 80)})");
+            }
+
+            int rb = x.Bits(64, 72);
+            Operand index = rb == RegisterConsts.RegisterZeroIndex ? Const(0) : Register(rb, RegisterType.Gpr);
+            Operand addr = context.IAdd(index, Const((int)x.SignedField(38, 54)));
+            Operand word = context.BitwiseAnd(addr, Const(~3));
+
+            for (int k = 0; k < (size == 5 ? 2 : 1) && x.Rd + k < RegisterConsts.RegisterZeroIndex; k++)
+            {
+                Operand value = ABindlessConstant(context, x.Bits(24, 30), context.IAdd(word, Const(4 * k)), 0);
+
+                if (size < 4)
+                {
+                    value = ExtractSmallInt(context, (LsSize)size, GetBitOffset(context, addr), value);
+                }
+
+                context.Copy(Register(x.Rd + k, RegisterType.Gpr), value);
             }
         }
 
@@ -1038,7 +1110,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
             }
 
             // The carry out of the 64-bit addition, to the predicate at 81..84: the 64-bit division in Fire Emblem Fortune's Weave's Lighting compute shaders chains it into its next addition
-            ASetPred(context, x.Bits(81, 84), context.ICompareNotEqual(carryOut, Const(0)));
+            // UIMAD.WIDE (0x0a5) writes it to the uniform predicate, as it reads its carry in from one
+            ASetPred(context, x.Bits(81, 84), context.ICompareNotEqual(carryOut, Const(0)), u);
 
             int rd = ARd(x, u);
             int zero = u ? RegisterConsts.UniformZeroIndex : RegisterConsts.RegisterZeroIndex;
@@ -1640,7 +1713,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
             return res;
         }
 
-        // VOTE / VOTEU Rd, Pd, P: Pd = the vote (72..74: all, any, equal) of P (87..90); Rd (a uniform register for VOTEU) the ballot
+        // VOTE Rd, Pd, P / VOTEU URd, UPd, P: Pd (81..84) = the vote (72..74: all, any, equal) of P (87..90), Rd the ballot; VOTEU writes the uniform register and the
+        // uniform predicate. P and the guard are lane predicates in both.
         public static void AVote(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
@@ -1651,7 +1725,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             if (vote != null)
             {
-                ASetPred(context, x.Bits(81, 84), vote);
+                ASetPred(context, x.Bits(81, 84), vote, toUniform);
             }
 
             int rd = ARd(x, toUniform);

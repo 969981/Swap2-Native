@@ -44,6 +44,7 @@ enum {
     CAP_LPIX = CAP_TAG('L', 'P', 'I', 'X'),   // the presented frame's pixels as the live run read them (level 0, rows packed, the format and size of cap_pres), for a pixel comparison; optional
     CAP_LIMG = CAP_TAG('L', 'I', 'M', 'G'),   // Android, optional (DM_NVN_CAPTURE_IMAGES): one GPU-written image as the live run left it at the present: cap_limg + cap_tsub + bytes, for the replayer to compare
     CAP_LHSH = CAP_TAG('L', 'H', 'S', 'H'),   // Android, optional (DM_NVN_CAPTURE_IMAGES): before submit k, a hash of each subresource of every GPU-written image ({u64 serial, u32 n, u32 0, u64 hash[n]}...)
+    CAP_VMAP = CAP_TAG('V', 'M', 'A', 'P'),   // Android: a sparse virtual pool's page table when its pool object is first written: cap_vmap + cap_vrun[n] (hle_nvn.c nvn_sparse_each)
     CAP_END_ = CAP_TAG('E', 'N', 'D', ' '),
 };
 enum { CAP_RAW = 0, CAP_LZFSE = 1 };
@@ -66,6 +67,8 @@ static inline uint64_t cap_obj_index(uint64_t v) { return v & ((1ull << 56) - 1)
 typedef struct { uint32_t index, kind; uint64_t old_lo, size; } cap_regn;   // kind 0: pool storage, 1: memory a record points to outside the pools (deferred handles, event words)
 typedef struct { uint64_t mem, size; } cap_padd;                             // mem: CAP_ADDR
 typedef struct { uint32_t index, flags; uint64_t mem, size; int32_t vmode, pad; } cap_pobj;
+typedef struct { uint32_t pool, n; } cap_vmap;   // pool: the pool object's index (CAP_POBJ, vmode 2, mem the live run's address, which records name as it is)
+typedef struct { uint64_t voff, len, phys; } cap_vrun;   // len bytes at voff in the pool are the physical bytes at phys (CAP_ADDR, in one region)
 // ok: bit i = stage i has a key; iface[s]: fingerprint of the bindings and vertex inputs the replay layer resolved for NVN stage s (0 = none), so a replay
 // whose translated shaders take other bindings than the records were made for stops (nvn_replay) instead of drawing with them
 typedef struct { uint32_t index, nstage; uint64_t serial; uint8_t key[6][8]; uint8_t ok, pad[7]; uint64_t iface[6]; } cap_prog;

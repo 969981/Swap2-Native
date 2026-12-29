@@ -244,6 +244,8 @@ __attribute__((visibility("default"))) int nxhost_vk_readiness(char *buf, int n)
     put(&o, "sparse.standard2DBlockShape=%d\nsparse.nonResidentStrict=%d\n", sp->residencyStandard2DBlockShape ? 1 : 0, sp->residencyNonResidentStrict ? 1 : 0);
     int sres = F->sparseBinding && F->sparseResidencyImage2D && sp->residencyStandard2DBlockShape && sp->residencyNonResidentStrict && qsparse;
     put(&o, "sparse.residencyImages=%d\n", sres ? 1 : 0);
+    // Sparse buffer windows over NVN virtual pools (vka_vpool.c, DM_VK_VPOOL_SPARSE): aliased residency buffers, strict non-resident reads, on the queue (the self-test runs in the game)
+    put(&o, "sparse.vpoolWindows=%d\n", F->sparseBinding && F->sparseResidencyBuffer && F->sparseResidencyAliased && sp->residencyNonResidentStrict && qsparse ? 1 : 0);
     // Per format: can a sparse residency 2D array image be made (sampled, uploaded to), as vka_tex.c asks before it makes one
     for (size_t k = 0; k < sizeof k_sparse_fmt / sizeof *k_sparse_fmt; k++) {
         VkFormat f = k_sparse_fmt[k].f; VkFormatProperties fp = {0};

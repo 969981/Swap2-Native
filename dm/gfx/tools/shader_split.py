@@ -58,7 +58,7 @@
 #   as `game.nup` or `game.nup:<selector>` is that package's romfs (the highest update's, else the base's, for a bare file)
 #   Environment DM_SPLIT_RESUME=<dir>: the scan resumes by file (ScanCache): a split stopped part way (the phone's thermal or battery pauses, a kill, a reboot) scans again only the files it had not finished
 # Pair table: (vertex key, pixel key) of every BNSH variation (every Unity program); dmsh_build uses it to give vertex shaders the outputs their pixel shaders read but they do not write (see dmsh_build.py vs_pad)
-import base64, collections, concurrent.futures as cf, glob, hashlib, json, os, pickle, posixpath, re, struct, subprocess, sys, time, zlib
+import base64, collections, concurrent.futures as cf, functools, glob, hashlib, json, os, pickle, posixpath, re, struct, subprocess, sys, time, zlib
 from typing import NoReturn
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../tools'))
 from romfs import os, open, is_image
@@ -805,69 +805,185 @@ def linkdata_shaders(path, rel, rng, out):
             if n: kt_shaders(d[off:off + (stored if comp else n)], f'/{rel}#{i}', out)
 
 KPKA = b'KPKA'
+KPKA_BLOCKS = 0x20         # header feature: a block table follows the entries
+KPKA_HASH_TABLE = 0x40     # header feature: a hash table before the optional block table
+KPKA_IN_BLOCKS = 0x1000000   # entry attribute: the entry's data is in the block table's blocks
 SDF_STAGES = ['vs', 'hs', 'ds', 'gs', 'ps', 'cs']   # an SDF entry's stage offsets, in BNSH order
+
+def kpka_header(f, path):
+    h = f.read(16)
+    if h[:4] != KPKA: return None
+    if len(h) != 16: red(f'{path}: truncated KPKA header')
+    ver, feat, n = struct.unpack_from('<BxHI', h, 4)
+    if ver != 4 or feat & ~(KPKA_BLOCKS | KPKA_HASH_TABLE): red(f'{path}: unsupported PAK version {ver} or features {feat:#x}')
+    return feat, n
+
 def kpka_entries(path):
-    """Capcom's RE Engine PAK (Monster Hunter Rise: re_chunk_000.pak plus 16 .patch_NNN.pak, 19.6 GB): 'KPKA', u8 version 4, u8 0, u16 features (0: the table is not encrypted), u32 count, u32 fingerprint,
-    then count 0x30-byte entries {u32 hash of the lower-case path, u32 hash of the upper-case path, u64 offset, u64 stored length, u64 length, u64 attributes, u64 checksum}.
+    """Capcom's RE Engine PAK (Monster Hunter Rise: re_chunk_000.pak plus 16 .patch_NNN.pak, 19.6 GB): 'KPKA', u8 version 4, u8 minor version, u16 features, u32 count, u32 fingerprint,
+    then count 0x30-byte entries {u64 path hash, u64 offset, u64 stored length, u64 length, u64 attributes, u64 checksum}. Monster Hunter Rise's PAKs are minor version 0 with no feature
+    (its path hash is two u32 murmur hashes, lower- then upper-case path); PRAGMATA's (Switch 2) are minor version 2 with feature KPKA_BLOCKS (kpka_blocks).
+    Resident Evil Requiem patch PAKs also place a hash table between the entries and the block table.
     Attribute bits 0-3: 0 stored, 1 raw deflate, 2 zstd. → [(path hash, offset, stored length, length, attributes)]"""
     with open(path, 'rb') as f:
-        h = f.read(16)
-        if h[:4] != KPKA: return None
-        ver, feat, n = h[4], struct.unpack_from('<H', h, 6)[0], struct.unpack_from('<I', h, 8)[0]
-        if ver != 4 or feat: red(f'{path}: PAK version {ver}, features {feat:#x}: only version 4 with a plain entry table is known')
-        t = f.read(0x30 * n)
-    return [(lo | hi << 32, off, csz, usz, attr) for lo, hi, off, csz, usz, attr, _ in struct.iter_unpack('<IIqqqqQ', t)]
+        header = kpka_header(f, path)
+        if header is None: return None
+        _, n = header
+        table_size = 0x30 * n
+        if table_size > os.path.getsize(path) - 16: red(f'{path}: truncated KPKA entry table')
+        t = f.read(table_size)
+    return [e[:5] for e in struct.iter_unpack('<QqqqqQ', t)]
 
-def kpka_data(d, e, head=None):
-    """An entry's data (head: only its first bytes)"""
+@functools.lru_cache(maxsize=8)
+def kpka_blocks(path):
+    """The block table of a PAK with feature KPKA_BLOCKS, after the entries and the optional hash table:
+    u32 block length (0x80000), u32 block count, then one u64 per block, its stored length in bits 42-63 and its offset in the file in bits 0-41. A block whose stored length is the block length
+    is stored, any other is one zstd frame of a whole block (the last block of an entry is padded). An entry with attribute KPKA_IN_BLOCKS starts at the block its offset field names, and its
+    stored length is the sum of its blocks' stored lengths. → (block length, [(offset, stored length)]), or None"""
+    with open(path, 'rb') as f:
+        header = kpka_header(f, path)
+        if header is None: return None
+        feat, n = header
+        if not feat & KPKA_BLOCKS: return None
+        size = os.path.getsize(path)
+        offset = 16 + 0x30 * n
+        if feat & KPKA_HASH_TABLE:
+            if offset + 8 > size: red(f'{path}: truncated KPKA hash table header')
+            f.seek(offset)
+            count, _ = struct.unpack('<II', f.read(8))
+            offset += 8 + 16 * count
+        if offset + 8 > size: red(f'{path}: truncated KPKA block table header')
+        f.seek(offset)
+        block_size, count = struct.unpack('<II', f.read(8))
+        if count > (size - f.tell()) // 8: red(f'{path}: truncated KPKA block table')
+        if count and not block_size: red(f'{path}: KPKA block size is zero')
+        return block_size, [(b & ((1 << 42) - 1), b >> 42) for b in struct.unpack(f'<{count}Q', f.read(8 * count))]
+
+def kpka_block_data(d, e, blocks, head=None):
+    """Read an entry from its consecutive stored or Zstandard blocks."""
+    block_size, offsets = blocks
+    key, first, _, length, _ = e
+    out = bytearray()
+    want = min(head or length, length)
+    for i in range(first, first + (want + block_size - 1) // block_size):
+        if not 0 <= i < len(offsets): red(f'PAK entry {key:016x}: block {i} is outside the block table ({len(offsets)} blocks)')
+        offset, stored = offsets[i]
+        raw = span(d, offset, stored, f'PAK entry {key:016x} block {i}')
+        decoded = raw if stored == block_size else zstd_mod().decompress(raw)
+        if len(decoded) != block_size: red(f'PAK entry {key:016x}: block {i} decoded to {len(decoded)} bytes, expected {block_size}')
+        out.extend(decoded)
+    return bytes(out[:want])
+
+def kpka_data(d, e, head=None, blocks=None):
+    """An entry's data (head: only its first bytes); blocks: kpka_blocks of its PAK, for an entry with attribute KPKA_IN_BLOCKS"""
     import zlib
-    _, off, csz, usz, attr = e; raw = d[off:off + csz]
-    if attr & 0xf == 0: return raw[:head] if head else raw
-    if attr & 0xf == 1: return zlib.decompressobj(-15).decompress(raw, head or 0)
-    if attr & 0xf == 2:
-        zstd = zstd_mod()
-        if not head: return zstd.decompress(raw)
-        return zstd.ZstdDecompressor().decompress(raw, max_length=head)
+    _, off, csz, _, attr = e
+    if attr & KPKA_IN_BLOCKS:
+        if not blocks or not blocks[1]: red(f'PAK entry {e[0]:016x}: its data is in blocks, but its PAK has no blocks')
+        if attr & 0xf: red(f'PAK entry {e[0]:016x}: compression {attr & 0xf} inside blocks is not known')
+        return kpka_block_data(d, e, blocks, head)
+    if attr & 0xf == 0: return d[off:off + min(csz, head or csz)]
+    if attr & 0xf in (1, 2):
+        compressed = attr & 0xf
+        if not head:
+            raw = d[off:off + csz]
+            return zlib.decompressobj(-15).decompress(raw) if compressed == 1 else zstd_mod().decompress(raw)
+        decoder = zlib.decompressobj(-15) if compressed == 1 else zstd_mod().ZstdDecompressor()
+        prefix = bytearray()
+        for at in range(off, off + csz, 4096):
+            prefix += decoder.decompress(d[at:min(at + 4096, off + csz)], head - len(prefix))
+            if len(prefix) == head or decoder.eof: break
+        return bytes(prefix)
     red(f'PAK entry {e[0]:016x}: compression {attr & 0xf} is not known')
 
 def kpka_jobs(files, parts=64):
     """The game reads its PAKs as one view: a path in a later patch PAK (re_chunk_000.pak.patch_NNN.pak, in name order after re_chunk_000.pak) replaces the same path hash in earlier ones.
     Only the newest copy of each path is scanned, so shaders of replaced files do not enter the tables. → ([(path, rel, entries), …] in about equal stored sizes, the PAK paths taken)"""
-    paks = [(p, r) for p, r in files if p.endswith('.pak') and kpka_entries(p) is not None]
+    paks = [(p, r, entries) for p, r in files if p.endswith('.pak') and (entries := kpka_entries(p)) is not None]
     if not paks: return [], set()
     view = {}
-    for p, r in sorted(paks, key=lambda x: x[1]):
-        for e in kpka_entries(p): view[e[0]] = (p, r, e)
+    for p, r, entries in sorted(paks, key=lambda x: x[1]):
+        for e in entries: view[e[0]] = (p, r, e)
     jobs, cur, size, step = [], collections.defaultdict(list), 0, sum(e[2] for _, _, e in view.values()) / parts
     for p, r, e in sorted(view.values(), key=lambda x: (x[1], x[2][1])):
         cur[(p, r)].append(e); size += e[2]
         if size >= step: jobs += [(p_, r_, tuple(es)) for (p_, r_), es in cur.items()]; cur, size = collections.defaultdict(list), 0
     jobs += [(p_, r_, tuple(es)) for (p_, r_), es in cur.items()]
-    return jobs, {p for p, _ in paks}
+    return jobs, {p for p, _, _ in paks}
+
+SDF_LAYOUTS = ((0x10, 0x108, 0, 8), (0x18, 0x110, 8, 0x58), (0x18, 0x110, 8, 0x60))   # (first entry, entry length, the stage record's lengths at, its control section at), sdf_shaders
+def sdf_layout(d, n, label):
+    """The one SDF_LAYOUTS entry under which every stage offset of every entry leads to a control section; every layout is SDF version 1"""
+    def fits(lay):
+        base, size, lens, at = lay
+        if base + size * n > len(d): return False
+        offs = [o for i in range(n) for o in struct.unpack_from('<6Q', d, base + size * i + 0x10) if o]
+        return bool(offs) and all(o + at + 4 <= len(d) and d[o + at:o + at + 4] == CTL_MAGIC for o in offs)
+    lay = [x for x in SDF_LAYOUTS if fits(x)]
+    if len(lay) != 1: red(f'{label}: the SDF entries fit {len(lay)} of the {len(SDF_LAYOUTS)} known layouts')
+    return lay[0]
 
 def sdf_shaders(d, label):
-    """RE Engine shader definition ('SDF\\0', 2,685 entries in Monster Hunter Rise's PAKs): u16 version 1, u16 entry count, u64, then 0x108-byte entries from +0x10. Entry +0x10: six u64 offsets
-    (vertex, hull, domain, geometry, pixel, compute; 0 = no stage), each to {u32 control length, u32 code length} followed by the control section and the code area. Compute code has no header.
+    """RE Engine shader definition ('SDF\\0'): u16 version 1, u16 entry count, then one of three layouts (sdf_layout picks the one the file's offsets fit). Each entry has six u64 offsets at +0x10
+    (vertex, hull, domain, geometry, pixel, compute; 0 = no stage), each to a stage record of {u32 control length, u32 code length} followed by the control section and the code area. Compute code has no header.
+    · Monster Hunter Rise (2,685 SDF files in its PAKs, SDK 11) and Ghost Trick: a u64, then 0x108-byte entries from +0x10; the record is the two lengths, then the control section.
+    · PRAGMATA (759 files, Switch 2, NVN2): two u64s, then 0x110-byte entries from +0x18 (entry +0: the offset of its name); the record is a 0x58-byte header, the lengths at +8 after a u64 hash,
+      then the control section.
+    · Resident Evil 4 (Switch 2, NVN2; 23 of its 821 SDF files hold entries, 20,311 stage records): PRAGMATA's entries, with a 0x60-byte record header (the control section at +0x60).
     The stages of one entry form a program, so its vertex / pixel stages are a pair"""
     ver, n = field(d, '<HH', 4, f'{label} SDF header'); out = []
     if not ver and not n: return out   # an empty definition: 16 bytes, version 0, no entries
     if ver != 1: red(f'{label}: SDF version {ver}')
+    if not n: return out
+    base, size, lens, at = sdf_layout(d, n, label)
     for i in range(n):
-        offs = field(d, '<6Q', 0x10 + 0x108 * i + 0x10, f'{label} SDF entry {i}')
+        offs = field(d, '<6Q', base + size * i + 0x10, f'{label} SDF entry {i}')
         for st, o in zip(SDF_STAGES, offs):
             if not o: continue
-            nctl, ncode = field(d, '<II', o, f'{label} SDF entry {i} {st}'); b = span(d, o + 8, nctl + ncode, f'{label} SDF entry {i} {st}'); ctl, code = b[:nctl], b[nctl:]
+            nctl, ncode = field(d, '<II', o + lens, f'{label} SDF entry {i} {st}'); b = span(d, o + at, nctl + ncode, f'{label} SDF entry {i} {st}'); ctl, code = b[:nctl], b[nctl:]
+            stage = st
             why = check(label, st, ctl, code)
-            if not why and st != 'cs' and sph_stage(code) != st: why = 'the SPH stage does not match the entry slot'
+            if not why and nvn2_ctl(ctl):   # NVN2: the stage from the control section or the SPH (nvn2_stage); PRAGMATA keeps its 1,407 mesh shaders in the hull slot
+                got = nvn2_stage(ctl, code)
+                if got == st or (st, got) == ('hs', 'ms'): stage = got
+                else: why = f'the stage ({got}) does not match the entry slot'
+            elif not why and st != 'cs' and sph_stage(code) != st: why = 'the SPH stage does not match the entry slot'
             if why: red(f'{label} SDF entry {i} {st}: {why}')
-            out.append((f'{label}#SDF#var{i}', st, ctl, code))
+            out.append((f'{label}#SDF#var{i}', stage, ctl, code))
     return out
 
 def kpka_shaders(path, rel, ents, out):
+    blocks = kpka_blocks(path)
     from romfs import mmap
     with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
         for e in ents:
-            if e[3] >= 0x10 and kpka_data(d, e, 4) == b'SDF\0': out.extend(sdf_shaders(kpka_data(d, e), f'/{rel}#{e[0]:016x}'))
+            if e[3] < 0x10: continue
+            head = kpka_data(d, e, 4, blocks)
+            if head == b'SDF\0': out.extend(sdf_shaders(kpka_data(d, e, blocks=blocks), f'/{rel}#{e[0]:016x}'))
+            elif head == OCIO: out.extend(ocio_shaders(kpka_data(d, e, blocks=blocks), f'/{rel}#{e[0]:016x}'))
+
+OCIO = b'OCIO'
+def ocio_shaders(d, label):
+    """RE Engine's OpenColorIO pipelines ('OCIO'): the colour transforms the frame's last passes draw with (PRAGMATA: its tonemap and display transform; the frame's final composite had no shaders
+    without them, so the picture came out cyan-saturated with each new subtitle drawn over the old ones). Their shaders are stage records as in the game's SDF files (SDF_LAYOUTS): a header with the
+    control section's and the code area's lengths at +8 (0x58 bytes in PRAGMATA, 0x60 in Resident Evil 4), the control section, the code area. Found by scanning for NVN2 control sections whose
+    record header names their length and whose +0x44 names the code area's after them, since the file's own tables are not known. The records are packed: to 4 bytes in PRAGMATA's larger files
+    (8ae6c7ee83bc0563: 63 of its 65 records; compute 2ceb3ec288321a37 at 0x3a9f3c), to 1 in Resident Evil 4's (3472b3eda9a8c309: control sections at 0x3712f3, 0x37173b, ...), so any offset is
+    tried. Single stages: the program a pipeline pairs them into is in those tables"""
+    out, other = [], 0
+    for m in re.finditer(re.escape(CTL_MAGIC), d):
+        c = m.start()
+        for hl in (0x58, 0x60):   # the record header's length: its lengths are at c - hl + 8
+            if c < hl: continue
+            nctl, ncode = struct.unpack_from('<II', d, c - hl + 8)
+            ctl, code = d[c:c + nctl], d[c + nctl:c + nctl + ncode]
+            if len(code) == ncode and nctl and (not nvn2_ctl(ctl) or struct.unpack_from('<I', ctl, 0x44)[0] == ncode): break
+        else: continue
+        if not nvn2_ctl(ctl): other += 1; continue
+        st = nvn2_stage(ctl, code)
+        if (why := check(label, st, ctl, code)): red(f'{label} OCIO record @{c - hl:#x} {st}: {why}'); continue
+        out.append((f'{label}#OCIO@{c - hl:x}', st, ctl, code))
+    if other: print(f'[RED] {label}: {other} control sections of a GPU other than NVN2 in an OCIO file are left out (no such file has been read yet)', file=sys.stderr)
+    return out
 
 PKZL, PGDAT = b'pkzl', b'DAT\0'
 PG_STAGES = {b'VSO\0': 'vs', b'HSO\0': 'hs', b'DSO\0': 'ds', b'GSO\0': 'gs', b'PSO\0': 'ps', b'CSO\0': 'cs'}
@@ -2957,8 +3073,10 @@ def glslc_module(exefs):   # a module of the profile's that defines glslcCompile
 def ue_shaders(d, label):
     """An Unreal Engine shader code archive with every shader decoded (Octopath Traveler 0: the two .ushaderbytecode files of its pak, whose shaders are Oodle-compressed; the NSP script decodes them
     on the Mac with the game's own Oodle, uepak.py): each shader is an LSLG record holding one stage's code area and control section (uepak.lslg); the stage is the record's tag (SV vertex,
-    SP pixel, SC compute), checked against the archive entry's frequency. The engine combines vertex and pixel shaders per draw, so they are paired as single-stage programs (separable_pairs)"""
-    a, out = uepak.archive(d), []
+    SP pixel, SC compute), checked against the archive entry's frequency. The engine combines vertex and pixel shaders per draw, so they are paired as single-stage programs (separable_pairs).
+    NVN2 records carry their stage in the control section; the frequencies are numbered as the engine's EShaderFrequency, which differs between engine branches (uepak.NVN2_FREQ):
+    the one numbering every record of the archive agrees with is taken"""
+    a, out, recs = uepak.archive(d), [], []
     for i, (off, size, raw, fr) in enumerate(a['shaders']):
         where = f'{label}#UE{i}'
         if size != raw: red(f'{where}: shader is still compressed (an archive the NSP script has not decoded)')
@@ -2978,21 +3096,34 @@ def ue_shaders(d, label):
                 print(f'[RED] {where}: unsupported NVN2 ray shader (frequency {fr}), left out', flush=True)
                 continue
             st = nvn2_stage(ctl, code) if ctl[0x56] < 8 else None
-            expected = {**uepak.FREQ, 1: 'ms', 2: 'ts'}.get(fr)
+            if not st: red(f'{where}: NVN2 record of stage byte {ctl[0x56]} (frequency {fr})')
+            recs.append((where, fr, st, ctl, code)); continue
         if not st or st != expected: red(f'{where}: shader stage {st} disagrees with frequency {fr}')
         why = check(where, st, ctl, code)
         if why: red(f'{where} ({st}): {why}')
         out.append((where, st, ctl, code))
+    if recs:
+        freq = uepak.nvn2_freq({(fr, st) for _, fr, st, _, _ in recs})
+        if freq is None:
+            where, fr, st, _, _ = next(r for r in recs if all(n.get(r[1]) != r[2] for n in uepak.NVN2_FREQ))
+            red(f'{where}: shader stage {st} disagrees with frequency {fr} in every frequency numbering uepak.NVN2_FREQ knows')
+        for where, fr, st, ctl, code in recs:
+            why = check(where, st, ctl, code)
+            if why: red(f'{where} ({st}): {why}')
+            out.append((where, st, ctl, code))
     return out
 
 def mesh_facts(key, st, ctl, code, keys, mesh_pairs):
     """The translator's layout of an NVN2 task / mesh program (dmsh_xlate job "mesh", Ryujinx StructuredIr/MeshShaderInfo.cs; after azmasm/switch2mac nx2_split.py, MIT):
     "local" the workgroup (control +0x58 threads), "mesh" [max vertices (+0x60), max primitives (+0x62), task memory bytes (+0x5a), the per-vertex planes, then -1 and the
     per-primitive values]. The planes come from the SPH's output map in attribute-address order (byte 0x35 bit 3 the point size, bits 4..7 position x y z w, from byte 0x36
-    the generic vectors, 4 bits each): code 132 the point size, 0..3 position, 4 + 4 g + c generic g component c. "mesh_topology" the vertices per output primitive
+    the generic vectors, 4 bits each, byte 0x48 bits 0..7 the clip / cull distance slots): code 132 the point size, 0..3 position, 4 + 4 g + c generic g component c, 136 + i
+    clip distance slot i (control +0x90 the clip mask has bit i), 144 + i cull distance slot i (control +0x91 the cull mask has it; a slot in neither or both is a red line;
+    Final Fantasy VII Rebirth's 1,069 mesh programs write cull distance 7, Yoshi and the Mysterious Book's clip distance 0). "mesh_topology" the vertices per output primitive
     (control +0x5f: 3 triangles in Mario Kart World 1.8.0's 19 and Zelda's 8 triangle programs, 1 points in Zelda's 2582bd7ea6490d33 with one index byte per primitive;
-    2 lines is not seen and refused). The per-primitive values are the output map of the program's second header, at control +0x64 in the code area (0: none;
-    a geometry-type header, which NVK reads as a passthrough geometry stage's for per-primitive attributes; after pahorema/kartnative docs/reference/shaders-sm86.md, MIT).
+    2 lines, Final Fantasy VII Rebirth's 4, is refused: open). The per-primitive values are the output map of the program's second header, at control +0x64 in the code area (0: none;
+    a geometry-type header, which NVK reads as a passthrough geometry stage's for per-primitive attributes; after pahorema/kartnative docs/reference/shaders-sm86.md, MIT):
+    133 the primitive ID first, the generics, 134 the viewport mask (byte 0x4f bit 0, attribute 0x3a0) last.
     The flat inputs (pixel SPH from byte 0x18, 2 bits per component, 1 = flat) of the pixel shaders its BAHS variation draws it with (var_pairs) that the mesh does not write
     per vertex must be those values: Mario Kart World 1.8.0's 19 mesh programs agree; a difference is a red line. A task program has [0, 0, task memory bytes].
     "pair": the mesh's pixel shaders / the task's mesh programs, for the library build"""
@@ -3003,13 +3134,21 @@ def mesh_facts(key, st, ctl, code, keys, mesh_pairs):
     if not threads: return warn('control +0x58 thread count is 0')
     if st == 'ts': return {'local': [threads, 1, 1], 'shared': 0, 'mesh': [0, 0, payload], 'pair': pairs}
     # the planes follow the output map in attribute-address order (system values A at 0x32..0x34, B at 0x35: bit 0 primitive ID, 1 layer, 2 viewport, 3 point size,
-    # 4..7 position; the generics from 0x36; colours, clip distances and the rest of system values C, fixed-function textures at 0x46..0x4e), one plane per output
-    # component. Known: the point size (Zelda's point mesh 2582bd7ea6490d33 stores it in plane 0, before position), position and the generic vectors; any other
-    # output would be a plane whose meaning the translator does not know, shifting every one after it
-    if any(code[0x32:0x35]) or code[0x35] & 0x7 or any(code[0x46:0x50]): return warn('its SPH output map has outputs besides the point size, position and the generic vectors, whose planes are not known')
+    # 4..7 position; the generics from 0x36; colours at 0x46..0x47, the clip / cull distances at 0x48 (system values C, 0x2c0 + 4 i), the rest of system values C at 0x49,
+    # fixed-function textures at 0x4a..0x4f), one plane per output component. Known: the point size (Zelda's point mesh 2582bd7ea6490d33 stores it in plane 0, before
+    # position), position, the generic vectors and the distances (their plane after the generics: Final Fantasy VII Rebirth's 293513f9feeccd75 stores its cull distance at
+    # plane 27, its 27 other planes before it); any other output would be a plane whose meaning the translator does not know, shifting every one after it
+    if any(code[0x32:0x35]) or code[0x35] & 0x7 or any(code[0x46:0x48]) or any(code[0x49:0x50]):
+        return warn('its SPH output map has outputs besides the point size, position, the generic vectors and the clip / cull distances, whose planes are not known')
+    dist = []
+    for i in range(8):   # each written slot: a clip or a cull distance by the control section's masks (a mask bit without the output bit is no plane: Mario Tennis Fever's vertex shaders)
+        if not code[0x48] >> i & 1: continue
+        clip, cull = ctl[0x90] >> i & 1, ctl[0x91] >> i & 1
+        if clip == cull: return warn(f'clip / cull distance slot {i} is in {"both" if clip else "neither"} of the clip mask (control +0x90 {ctl[0x90]:#04x}) and the cull mask (+0x91 {ctl[0x91]:#04x})')
+        dist.append((136 if clip else 144) + i)
     topology = ctl[0x5f]
     if topology not in (1, 3): return warn(f'control +0x5f output topology {topology} (vertices per primitive) is neither points (1) nor triangles (3)')
-    planes = [132] * (code[0x35] >> 3 & 1) + [c for c in range(4) if code[0x35] >> (4 + c) & 1] + [4 + i for i in range(128) if code[0x36 + i // 8] >> (i % 8) & 1]
+    planes = [132] * (code[0x35] >> 3 & 1) + [c for c in range(4) if code[0x35] >> (4 + c) & 1] + [4 + i for i in range(128) if code[0x36 + i // 8] >> (i % 8) & 1] + dist
     layout = [maxv, maxp, payload, *planes]
     flats, reads = set(), set()
     for ps in pairs:
@@ -3022,9 +3161,15 @@ def mesh_facts(key, st, ctl, code, keys, mesh_pairs):
     second = struct.unpack_from('<I', ctl, 0x64)[0]
     if second and len(code) < second + 0x50: return warn(f'control +0x64 {second:#x} is past its code area ({len(code):#x} bytes)')
     h = code[second:second + 0x50] if second else bytes(0x50)
-    if any(h[0x32:0x35]) or h[0x35] & 0xf or any(h[0x46:0x50]): return warn('its per-primitive header has outputs besides position and the generic vectors')
-    prim = tuple(c for c in range(4) if h[0x35] >> (4 + c) & 1) + tuple(4 + i for i in range(128) if h[0x36 + i // 8] >> (i % 8) & 1)
-    if flats and next(iter(flats)) != prim: print(f'[RED] mesh program {key}: per-primitive values {list(prim)} (second header) are not the flat inputs {list(next(iter(flats)))} of its pixel shaders {pairs}', flush=True)
+    # the primitive ID (system values B bit 0, attribute 0x60, before position): code 133, the translator's BuiltIn PrimitiveId per primitive (MeshShaderInfo.PrimitiveIdPlane;
+    # Resident Evil Requiem's 1,346 mesh programs write it); the viewport mask (system values D bit 0, attribute 0x3a0, after the generics): code 134, the translator's
+    # CullPrimitiveEXT = (mask & 1) == 0 (MeshShaderInfo.ViewportMaskPlane; Final Fantasy VII Rebirth's 306 mesh programs write 0 or 1, Mesa NAK's lowering of
+    # gl_CullPrimitiveEXT); the layer, the viewport index, the second mask, the barycentrics and the rest are not known
+    if any(h[0x32:0x35]) or h[0x35] & 0xe or any(h[0x46:0x4f]) or h[0x4f] & 0xfe: return warn('its per-primitive header has outputs besides the primitive ID, position, the generic vectors and the viewport mask')
+    # (a point program culls the points past its count through the same flag, so the translator refuses a viewport mask beside it: MeshShaderInfo.cs; none is known)
+    if topology == 1 and h[0x4f] & 1: return warn('a point mesh program with a viewport mask is not known')
+    prim = (133,) * (h[0x35] & 1) + tuple(c for c in range(4) if h[0x35] >> (4 + c) & 1) + tuple(4 + i for i in range(128) if h[0x36 + i // 8] >> (i % 8) & 1) + (134,) * (h[0x4f] & 1)
+    if flats and next(iter(flats)) != tuple(c for c in prim if c not in (133, 134)): print(f'[RED] mesh program {key}: per-primitive values {list(prim)} (second header) are not the flat inputs {list(next(iter(flats)))} of its pixel shaders {pairs}', flush=True)
     if prim: layout += [-1, *prim]
     # -2: generic vectors the pixel shaders read that the mesh writes neither per vertex nor per primitive, given as (0, 0, 0, 1) like a vertex shader's padded outputs
     have = {(c - 4) // 4 for c in planes + list(prim) if 4 <= c < 132}

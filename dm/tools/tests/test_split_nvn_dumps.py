@@ -77,6 +77,57 @@ class TaskMesh(unittest.TestCase):
         t = ss.mesh_facts('t', 'ts', nvn2(6)[0], code, keys, {('t', 'm', 'task')})
         self.assertEqual(t['mesh'], [0, 0, 0]); self.assertEqual(t['pair'], ['m'])
 
+    def test_per_primitive_primitive_id(self):
+        # Resident Evil Requiem's 1,346 mesh programs: the second header writes the primitive ID (0x35 bit 0) and generic 1 x. Code 133, before the generic values;
+        # the flat inputs of the pixel shader are still compared without it. The layer (bit 1) per primitive stays unknown: a red line and no layout
+        ctl, code = self.mesh(); code = bytearray(code); code[0x80 + 0x35] = 0x01
+        ps = bytearray(0x100); ps[0x18] = 0x02 | 0x08; ps[0x19] = 0x01   # generic 0 x y perspective, generic 1 x flat
+        keys = {'m': ('/a', 'ms', ctl, bytes(code)), 'p': ('/a', 'ps', b'', bytes(ps))}
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            f = ss.mesh_facts('m', 'ms', ctl, bytes(code), keys, {('m', 'p', 'mesh')})
+        self.assertEqual(f['mesh'], [128, 64, 256, 0, 1, 2, 3, 4, 5, -1, 133, 8]); self.assertNotIn('[RED]', log.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            code[0x80 + 0x35] = 0x03; g = ss.mesh_facts('m', 'ms', ctl, bytes(code), keys, {('m', 'p', 'mesh')})
+        self.assertIn('[RED] ms program m', log.getvalue()); self.assertNotIn('mesh', g)
+
+    def test_viewport_mask_per_primitive(self):
+        # Final Fantasy VII Rebirth's 306 mesh programs: the second header's byte 0x4f bit 0 (the viewport mask, attribute 0x3a0) is code 134, after the generic values;
+        # the flat inputs are compared without it. Bits 1..7 (the second mask, barycentrics) stay unknown: a red line and no layout
+        ctl, code = self.mesh(); code = bytearray(code); code[0x80 + 0x4f] = 0x01
+        ps = bytearray(0x100); ps[0x18] = 0x02 | 0x08; ps[0x19] = 0x01
+        keys = {'m': ('/a', 'ms', ctl, bytes(code)), 'p': ('/a', 'ps', b'', bytes(ps))}
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            f = ss.mesh_facts('m', 'ms', ctl, bytes(code), keys, {('m', 'p', 'mesh')})
+        self.assertEqual(f['mesh'], [128, 64, 256, 0, 1, 2, 3, 4, 5, -1, 8, 134]); self.assertNotIn('[RED]', log.getvalue())
+        code[0x80 + 0x36] = 0   # the mask alone (288 of the 306)
+        self.assertEqual(ss.mesh_facts('m', 'ms', ctl, bytes(code), {}, set())['mesh'], [128, 64, 256, 0, 1, 2, 3, 4, 5, -1, 134])
+        for bad in (0x03, 0x02):
+            with self.subTest(byte=bad), contextlib.redirect_stdout(io.StringIO()) as log:
+                code[0x80 + 0x4f] = bad; g = ss.mesh_facts('m', 'ms', ctl, bytes(code), {}, set())
+            self.assertIn('[RED] ms program m', log.getvalue()); self.assertNotIn('mesh', g)
+        with contextlib.redirect_stdout(io.StringIO()) as log:   # per vertex the mask is not known
+            code[0x80 + 0x4f] = 0; code[0x4f] = 0x01; g = ss.mesh_facts('m', 'ms', ctl, bytes(code), {}, set())
+        self.assertIn('[RED] ms program m', log.getvalue()); self.assertNotIn('mesh', g)
+
+    def test_clip_cull_distances(self):
+        # SPH byte 0x48 bit i: distance slot i, a plane after the generics; clip (136 + i) when control +0x90 has bit i, cull (144 + i) when +0x91 has it
+        # (Final Fantasy VII Rebirth: 0x48 = 0x80, +0x90 = 0, +0x91 = 0x80; Yoshi and the Mysterious Book: 0x48 = 0x01, +0x90 = 0x01, +0x91 = 0)
+        ctl, code = self.mesh(); code = bytearray(code); ctl = bytearray(ctl)
+        code[0x80 + 0x36] = 0; struct.pack_into('<I', ctl, 0x64, 0)   # no per-primitive values
+        for sph, clip, cull, planes in ((0x80, 0x00, 0x80, [151]), (0x01, 0x01, 0x00, [136]), (0x81, 0x01, 0x80, [136, 151]), (0x01, 0x03, 0x00, [136])):   # (a mask bit without the output: no plane)
+            with self.subTest(sph=sph, clip=clip, cull=cull), contextlib.redirect_stdout(io.StringIO()) as log:
+                code[0x48] = sph; ctl[0x90] = clip; ctl[0x91] = cull
+                f = ss.mesh_facts('m', 'ms', bytes(ctl), bytes(code), {}, set())
+            self.assertEqual(f['mesh'], [128, 64, 256, 0, 1, 2, 3, 4, 5, *planes]); self.assertNotIn('[RED]', log.getvalue())
+        for clip, cull, why in ((0x00, 0x00, 'neither'), (0x01, 0x01, 'both')):   # a written slot in neither mask or in both: a red line and no layout
+            with self.subTest(why=why), contextlib.redirect_stdout(io.StringIO()) as log:
+                code[0x48] = 0x01; ctl[0x90] = clip; ctl[0x91] = cull
+                g = ss.mesh_facts('m', 'ms', bytes(ctl), bytes(code), {}, set())
+            self.assertIn(f'is in {why} of the clip mask', log.getvalue()); self.assertNotIn('mesh', g)
+        with contextlib.redirect_stdout(io.StringIO()) as log:   # colours (0x46) are still not known
+            code[0x48] = 0; code[0x46] = 0x01; g = ss.mesh_facts('m', 'ms', bytes(ctl), bytes(code), {}, set())
+        self.assertIn('[RED] ms program m', log.getvalue()); self.assertNotIn('mesh', g)
+
     def test_points_with_point_size(self):
         # Zelda's 2582bd7ea6490d33: output map 0x35 = 0xf8 (point size, then position), control +0x5f = 1 (points): the point size is plane 132, before position
         ctl, code = self.mesh(); code = bytearray(code); ctl = bytearray(ctl)
@@ -89,6 +140,9 @@ class TaskMesh(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as log:   # the layer (0x35 bit 1) is still an output whose plane is not known
             ctl[0x5f] = 1; code[0x35] = 0xfa; g = ss.mesh_facts('m', 'ms', bytes(ctl), bytes(code), {}, set())
         self.assertIn('[RED] ms program m', log.getvalue()); self.assertNotIn('mesh', g)
+        with contextlib.redirect_stdout(io.StringIO()) as log:   # a viewport mask beside points, which the translator refuses (MeshShaderInfo.cs): a red line and no layout
+            code[0x35] = 0xf8; code[0x80 + 0x4f] = 0x01; g = ss.mesh_facts('m', 'ms', bytes(ctl), bytes(code), {}, set())
+        self.assertIn('a point mesh program with a viewport mask', log.getvalue()); self.assertNotIn('mesh', g)
 
 
 class RuntimeShaders(unittest.TestCase):

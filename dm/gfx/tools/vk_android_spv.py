@@ -1830,21 +1830,80 @@ def _const32(m, i):   # the value of a 32-bit integer constant, else None (value
     return m.consts[i][1][0] if i > 0 and i in m.consts and len(m.consts[i][1]) == 1 and (m.int_type(m.consts[i][0]) or (0,))[0] == 32 else None
 
 
+def _align_bits(m, V, v, depth=0):   # how many low bits of value number v are known zero (at most 31)
+    c = _const32(m, v)
+    if c is not None: return 32 if c == 0 else min(31, (c & -c).bit_length() - 1)
+    d = V.ops.get(v)
+    if d is None or depth > 8: return 0
+    op, a = d
+    if op == OP_SHL_LOGICAL and len(a) == 2 and _const32(m, a[1]) is not None: return min(31, _align_bits(m, V, a[0], depth + 1) + (_const32(m, a[1]) & 31))
+    if op == OP_BITWISE_AND and len(a) == 2: return max(_align_bits(m, V, a[0], depth + 1), _align_bits(m, V, a[1], depth + 1))
+    if op in (OP_IADD, OP_ISUB, OP_BITWISE_OR, OP_BITWISE_XOR) and len(a) == 2: return min(_align_bits(m, V, a[0], depth + 1), _align_bits(m, V, a[1], depth + 1))
+    if op == OP_IMUL and len(a) == 2: return min(31, _align_bits(m, V, a[0], depth + 1) + _align_bits(m, V, a[1], depth + 1))
+    return 0
+
+
+def _dyn_offset(m, V, v, depth=0):
+    """(d, k) when the 32-bit value number v is d + k exactly (mod 2^32), k a constant: v = d + k, or v = (d + k) & mask with mask = ~(2^j - 1) and d's low j bits
+    known zero (then v = d + (k & mask): Ampere's ALdcBindless offset ((Rb << 4) + off) & -4), each d itself taken apart the same way (the second word of a 64-bit
+    read is (((Rb << 4) + off) & -4) + 4). Else None"""
+    d = V.ops.get(v)
+    if d is None or depth > 8: return None
+    op, a = d
+    if op == OP_IADD and len(a) == 2:
+        k0, k1 = _const32(m, a[0]), _const32(m, a[1])
+        if (k0 is None) != (k1 is None):
+            x, k = (a[1], k0) if k0 is not None else (a[0], k1)
+            inner = _dyn_offset(m, V, x, depth + 1)
+            return (inner[0], (inner[1] + k) & 0xffffffff) if inner else (x, k)
+    if op == OP_BITWISE_AND and len(a) == 2:
+        for t, mk in ((a[0], a[1]), (a[1], a[0])):
+            mask = _const32(m, mk)
+            if mask is None or mask == 0: continue
+            j = (mask & -mask).bit_length() - 1
+            if mask != (0xffffffff >> j << j): continue   # (ones from bit j up)
+            inner = _dyn_offset(m, V, t, depth + 1)
+            if inner and _align_bits(m, V, inner[0]) >= j: return (inner[0], inner[1] & mask)
+    return None
+
+
 def _address_parts(m, V, defs, lo, hi):
     """(B, H, c): the 64-bit address (lo, hi) is (H:B) + c, c a 32-bit constant, when its low word is B + c and its high word H + (B + c < B ? 1 : 0), as the translator
-    writes an address with an offset; else the two words as they are and c = 0. B and H are value numbers of V (equal numbers hold equal bits)"""
+    writes an address with an offset; else the two words as they are and c = 0. B and H are value numbers of V (equal numbers hold equal bits).
+    An offset that is a dynamic part d plus a constant k (_dyn_offset), added with its sign (the high word H + (o >> 31, arithmetic) + the carry: Ampere's bindless
+    reads, o = ((Rb << 4) + k) & -4), gives (B', H, k), B' a number of its own for (B, d): words at one B' are at (H:B) + d + k, k apart. That holds while d + k
+    does not wrap past 2^31 between two words of a run (offsets past 2 GB less GMEM_RUN_SPAN)"""
     vl, vh = V(lo), V(hi)
     sl, sh = V.adds.get(vl), V.adds.get(vh)
-    k0, k1 = (_const32(m, sl[0]), _const32(m, sl[1])) if sl else (None, None)
-    b, c = (sl[1], k0) if sl and k0 is not None and k1 is None else (sl[0], k1) if sl and k1 is not None and k0 is None else (None, None)
-    if sh and c is not None:   # (exactly one of the low word's addends a constant)
+    if not sl or not sh: return (vl, vh, 0)
+    def carry_of(s, b):   # whether number s is (vl < b ? 1 : 0)
+        d = V.ops.get(s)
+        if d is None or d[0] != OP_SELECT or _const32(m, d[1][1]) != 1 or _const32(m, d[1][2]) != 0: return False
+        lt = V.ops.get(d[1][0])
+        return lt is not None and lt[0] == OP_ULESS_THAN and lt[1] == (vl, b)
+    k0, k1 = _const32(m, sl[0]), _const32(m, sl[1])
+    if (k0 is None) != (k1 is None):   # (exactly one of the low word's addends a constant)
+        b, c = (sl[1], k0) if k0 is not None else (sl[0], k1)
         for h, s in ((sh[0], sh[1]), (sh[1], sh[0])):
-            s = defs.get(s)
-            if s is None or s[0] & 0xffff != OP_SELECT or _const32(m, s[4]) != 1 or _const32(m, s[5]) != 0: continue
-            lt = defs.get(V(s[3]))
-            if lt is not None and lt[0] & 0xffff == OP_ULESS_THAN and V(lt[3]) == vl and V(lt[4]) == b: return (b, h, c)
+            if carry_of(s, b): return (b, h, c)
+        return (vl, vh, 0)
+    for b, o in ((sl[0], sl[1]), (sl[1], sl[0])):
+        dk = _dyn_offset(m, V, o)
+        if dk is None: continue
+        for hs, s in ((sh[0], sh[1]), (sh[1], sh[0])):
+            if not carry_of(s, b): continue
+            hp = V.adds.get(hs)   # H + (o >> 31)
+            if not hp: continue
+            for h, g in ((hp[0], hp[1]), (hp[1], hp[0])):
+                sg = V.ops.get(g)
+                if sg and sg[0] == OP_SHR_ARITH and sg[1][0] == o and _const32(m, sg[1][1]) == 31: return (V.num('dyn', b, dk[0]), h, dk[1])
     return (vl, vh, 0)
 
+
+# operations _Numbers numbers by their operands: no memory access, no side effect, their result a function of their operands' bits (OpSNegate, OpISub, OpIMul, the
+# shifts, OpBitwiseOr / Xor / And, OpNot, OpSelect, the logical operations and the integer comparisons)
+_PURE_OPS = {126, OP_ISUB, OP_IMUL, OP_SHR_LOGICAL, OP_SHR_ARITH, OP_SHL_LOGICAL, OP_BITWISE_OR, OP_BITWISE_XOR, OP_BITWISE_AND, 200, OP_SELECT} | set(range(164, 169)) \
+    | set(range(170, 180))
 
 # instructions that may not lie between the calls of one run: they write memory, order memory, end the invocation or call something else
 _RUN_BREAKERS = {63, 64, OP_IMAGE_WRITE, 218, 219, 220, 221, OP_CONTROL_BARRIER, OP_MEMORY_BARRIER, OP_KILL, 4416, 4448, 5294, 5295, 5364, 5365, 5380} | set(range(227, 243))
@@ -1859,8 +1918,11 @@ class _Numbers:
     """Value numbers of one function's values for cache_raw_loads' addresses, by BlockValues' rules (a load of a Function variable is the value last stored to it in
     the block, or its (variable, version, block), a version every store, copy and call taking the variable moves; a bit cast or copy is its operand; an OpIAdd is
     its operands' numbers), each number one integer: an id, or a negative number for a load or a sum. Two values with one number hold the same bits; comparing two
-    numbers is one comparison whatever the expression's depth (BlockValues' numbers are nested tuples). see(x) for every instruction of the function, in order"""
-    def __init__(self): self.tab, self.adds, self.vn, self.fvars, self.fbase, self.ver, self.stored, self.blk = {}, {}, {}, set(), {}, {}, {}, 0
+    numbers is one comparison whatever the expression's depth (BlockValues' numbers are nested tuples). The other pure operations (_PURE_OPS: shifts, masks, selects,
+    comparisons) are numbered by their opcode, result type and operands' numbers too, so a value the translator computes again from the same operands (Ampere's
+    bindless base, decoded again at every read through one handle) has one number; ops maps such a number to (opcode, operand numbers). see(x) for every instruction of
+    the function, in order"""
+    def __init__(self): self.tab, self.adds, self.ops, self.vn, self.fvars, self.fbase, self.ver, self.stored, self.blk = {}, {}, {}, {}, set(), {}, {}, {}, 0
     def __call__(self, i): return self.vn.get(i, i)
     def num(self, *k): return self.tab.setdefault(k, -1 - len(self.tab))
     def bump(self, p):
@@ -1877,7 +1939,10 @@ class _Numbers:
         elif op in (OP_BITCAST, OP_COPY_OBJECT): self.vn[x[2]] = self(x[3])
         elif op == OP_IADD:
             a, b = self(x[3]), self(x[4])
-            self.vn[x[2]] = v = self.num(OP_IADD, a, b); self.adds[v] = (a, b)
+            self.vn[x[2]] = v = self.num(OP_IADD, a, b); self.adds[v] = (a, b); self.ops[v] = (op, (a, b))
+        elif op in _PURE_OPS:
+            a = tuple(self(i) for i in x[3:])
+            self.vn[x[2]] = v = self.num(op, x[1], *a); self.ops[v] = (op, a)
         elif op == OP_FUNCTION_CALL:
             for p in x[4:]:
                 if p in self.fvars or p in self.fbase: self.bump(p)
@@ -1888,8 +1953,9 @@ def cache_raw_loads(m, helpers):
     (_cached_load_fn), which reads through the pool table entry of the last access: its start, the end of what it alone answers for and its delta, kept in six
     Function variables of the calling function and passed by pointer. A run is up to GMEM_RUN_WORDS consecutive calls of one helper in one block at one 64-bit
     address + increasing word offsets (the translator splits a 128-bit load into four calls and computes each high word with its carry; the fields of one structure
-    may have gaps between them, after Banana Native 951c8adc, MIT), with nothing between them that writes
-    or orders memory, ends the invocation or calls anything; its words are read by one call at the first one's place. A run inside the kept entry reads no table
+    may have gaps between them, after Banana Native 951c8adc, MIT; or one dynamic offset plus constants, _address_parts), with nothing between them that writes
+    or orders memory, ends the invocation or calls anything (a store into Function or Private memory may: no physical pointer reaches the invocation's own
+    variables; the translator writes its registers there between Resident Evil Requiem's reads); its words are read by one call at the first one's place. A run inside the kept entry reads no table
     word and takes one branch; any other looks each word up as the helper does and keeps the entry it finds. The helper's 12-step search ran at every call:
     Ocarina of Time's mesh shader 17c8ab6419068d4b has 506 of them, each two table reads a step.
     The cache is Function variables, not Private ones (Banana Native's are Private): Qualcomm's 891.x drivers mixed Private temporaries between invocations in the
@@ -1917,7 +1983,7 @@ def cache_raw_loads(m, helpers):
                 else:
                     if cur: runs.append((f, cur))
                     cur = [(k, x, ad)]
-            elif op == OP_LABEL or op in _RUN_BREAKERS or op == OP_FUNCTION_CALL or (op == OP_STORE and _store_class(m, defs, x[1]) != SC_FUNCTION):
+            elif op == OP_LABEL or op in _RUN_BREAKERS or op == OP_FUNCTION_CALL or (op == OP_STORE and _store_class(m, defs, x[1]) not in (SC_FUNCTION, SC_PRIVATE)):
                 if cur: runs.append((f, cur))
                 cur = []
             V.see(m, x)
