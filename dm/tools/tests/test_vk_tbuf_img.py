@@ -38,7 +38,11 @@ class TbufImg(unittest.TestCase):
     def test_copy_regions(self):
         f = body(self.t, 'void vka_tbuf_img_refresh(')
         self.assertIn('rg[nr++] = (VkBufferImageCopy){off, ROW, full,', f)
-        self.assertIn('off + (VkDeviceSize)full * ROW * t.texel, rem, 1,', f)
+        # pieces in several segments: a partial first row at its column, whole rows, a partial last row; each piece on a texel boundary
+        self.assertIn('{(int32_t)c, (int32_t)r, 0}, {m, 1, 1}', f)
+        self.assertIn('{0, (int32_t)r, 0}, {(uint32_t)k, 1, 1}', f)
+        self.assertIn('got % t.texel', f)
+        self.assertIn('vk.vkCmdCopyBufferToImage(cb, pbuf,', f)
         i, j, k = f.index('vka_barrier(cb);'), f.index('vk.vkCmdCopyBufferToImage(cb'), f.rindex('vka_barrier(cb);')
         self.assertTrue(i < j < k, 'the copy sits between two full barriers')
 
@@ -51,7 +55,7 @@ class TbufImg(unittest.TestCase):
         m = body(self.d, 'static int make_images(')
         self.assertIn('tbuf_imgs(st, dry)', m)
         disp = body(self.d, 'void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {')
-        a, b, c = disp.index('g_rt5 = rt.b[0] ? &rt : NULL;'), disp.index('tbuf_imgs(5, 0);'), disp.index('bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE')
+        a, b, c = disp.index('g_rt[5] = rt; g_rt_on = rt.b[0] ? 1u << 5 : 0;'), disp.index('tbuf_imgs(5, 0);'), disp.index('bind_sets(d, sh, &lay, VK_PIPELINE_BIND_POINT_COMPUTE')
         self.assertTrue(a < b < c)
         w = body(self.d, 'static int stage_writes(')
         self.assertLess(w.index('vka_tbuf_img_view(tid, dim, tbf)'), w.index('vka_tex_id_view_samp_rec(tid, storage ? 0 : r[i].sid, g_cb, dim'))

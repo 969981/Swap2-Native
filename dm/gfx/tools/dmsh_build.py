@@ -510,10 +510,20 @@ def job_for(key, name, rec, w):
         code = code[:dmsh_ampere.inst_len(rec[ci:])]
         extra['arch'] = 'sm86'
         # compute lays out its driver constants in c[0] per shader: the control section gives its push-constant root tables' words (+0xa9..+0xb0, up to 8 tables),
-        # counts its uniform buffer, storage buffer and texture entries (+0xb1, +0xb2, +0xb3) and gives the size (+0xba); the translator maps them to c[24..31] and
-        # NVN's fixed tables (InstEmitAmpere.cs AMapC0). Graphics keeps NVN's tables
-        if stage == 'cs': extra['nvn2_cs'] = [rec[ci + 0xb1], rec[ci + 0xb2], rec[ci + 0xb3], struct.unpack_from('<H', rec, ci + 0xba)[0], *(rec[ci + 0xa9 + k] * 4 for k in range(8))]
+        # counts its uniform buffer, storage buffer, combined texture, separate texture, separate sampler and image entries (+0xb1..+0xb6, in that order in c[0])
+        # and gives the size (+0xba); the translator maps them to c[24..31] and NVN's fixed tables (InstEmitAmpere.cs AMapC0). Job nvn2_cs: +0xb1, +0xb2, +0xb3,
+        # the size, the eight tables' bytes, then +0xb4, +0xb5, +0xb6. The size is 0x10 + the tables (each rounded up to 0x10) + 0x10 per uniform and storage entry
+        # + 8 per handle in all 59,112 compute shaders of the eleven Switch 2 games scanned (2026-12-23); a section that does not add up has a layout this does not know.
+        # Graphics keeps NVN's tables (its +0xb1..+0xb6 are 0)
+        if stage == 'cs':
+            cs = rec[ci:]; push = [cs[0xa9 + k] * 4 for k in range(8)]; size = struct.unpack_from('<H', cs, 0xba)[0]
+            if size != 0x10 + sum((p + 0xf) & ~0xf for p in push) + 0x10 * (cs[0xb1] + cs[0xb2]) + 8 * sum(cs[0xb3:0xb7]):
+                print(f'[RED] {key}: NVN2 compute c0 layout does not add up to its size {size:#x} (control +0xa9..+0xbb {cs[0xa9:0xbc].hex()}): its handles may be mapped to the wrong tables', flush=True)
+            extra['nvn2_cs'] = [cs[0xb1], cs[0xb2], cs[0xb3], size, *push, cs[0xb4], cs[0xb5], cs[0xb6]]
         if stage == 'cs' and (lmem := dmsh_ampere.compute_local_memory(rec[ci:])): extra['lmem'] = lmem   # without it the translator takes 0x1000 bytes, and what a shader keeps past them is lost
+        # a mesh program's shared area (control +0x5c bytes): the stage memory after its output planes, which it reads and writes with mode 0xb800 as workgroup memory
+        # (Ryujinx StructuredIr/MeshShaderInfo.cs; Final Fantasy VII Rebirth's 376 mesh programs keep 384 bytes there, Resident Evil Requiem's 3 2-3 KiB)
+        if stage == 'ms' and (msh := struct.unpack_from('<H', rec, ci + 0x5c)[0]): extra['mesh_shared'] = msh   # without it a mesh program that uses the mode is refused
     else:
         c1o, c1t = struct.unpack_from('<2I', rec, ci + 0x700)   # control segment +0x700: c1 relative to the start of the instruction area, +0x704: total length of the instruction area (c1 = what lies between the two; lengths across the whole library are 0 / 256 / 512 / 768)
         c1 = rec[0x38 + c1o:0x38 + c1t]

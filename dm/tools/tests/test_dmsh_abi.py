@@ -146,6 +146,13 @@ class Host(unittest.TestCase):
         self.assertEqual(int(m.group(1)), abi.C2_SEP_SLOTS)
         self.assertEqual(abi.C2_ROW, 8)
 
+    def test_ampere_frontend_agrees(self):   # InstEmitAmpere.cs AMapC0 maps NVN2 compute's c0 handles and tables onto the same tables, from its own copy
+        src = (REPO / 'dm/third_party/ryujinx/src/Ryujinx.Graphics.Shader/Instructions/InstEmitAmpere.cs').read_text()
+        m = re.search(r'const int C2Tex = (\w+), C2Img = (\w+), C2ImgSlots = (\w+), C2SepTex = (\w+), C2Samp = (\w+), C2SepSlots = (\w+), C0CsUbo = (\w+), C0CsSsbo = (\w+);', src)
+        assert m, 'InstEmitAmpere.cs c2 / c0 layout line not found'
+        self.assertEqual([int(x, 0) for x in m.groups()],
+                         [abi.C2_TEX, abi.C2_IMG, abi.C2_IMG_SLOTS, abi.C2_SEPTEX, abi.C2_SAMP, abi.C2_SEP_SLOTS, abi.C0_CS_UBO, abi.C0_SSBO_CS])
+
 
 class Ratchet(unittest.TestCase):
     def test_no_new_abi_literals(self):

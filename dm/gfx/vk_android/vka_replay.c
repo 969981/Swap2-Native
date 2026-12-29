@@ -14,6 +14,7 @@
 #include "../nvn/nvn_dirty.h"
 #include "../nvn/nvn_hmap.h"
 void nvn_pool_note(const void *pool);   // hle_nvn.c: the replay reads pools only through the live pool table
+int nvn_sparse_addr(uint64_t a); int nvn_sparse_restore(void *pool); int nvn_sparse_restore_map(void *pool, uint64_t voff, uint64_t len, const void *phys);   // hle_nvn.c: a captured sparse pool's page table (CAP_VMAP)
 #include "../nvn/dmsh_chain.h"
 #include <fcntl.h>
 #include <spawn.h>
@@ -235,7 +236,9 @@ static void check_programs(const char *cap_chain) {
         for (int st = 0; st < 6; st++) {
             if (now[st] == rp_prc[i].iface[st]) continue;
             if (!now[st] || !rp_prc[i].iface[st]) { missing++; printf("[RED] nxreplay: program #%u stage %d: %s in this build's library than at capture\n", i, st, now[st] ? "a shader now, none" : "no shader now, one"); continue; }
-            RFAIL("program #%u stage %d: the library's binding records differ from the ones the records were captured against (capture chain %s, this build %s): not replaying", i, st, cap_chain, DMSH_CHAIN);
+            // DM_RP_IFACE_ANY=1 (diagnostic): replays on, to see what a translator change does to a frame captured before it; the records only hold what the old bindings named
+            if (getenv("DM_RP_IFACE_ANY")) { printf("[RED] nxreplay: program #%u stage %d: the library's binding records differ from the capture's (capture chain %s, this build %s): replayed anyway (DM_RP_IFACE_ANY)\n", i, st, cap_chain, DMSH_CHAIN); continue; }
+            RFAIL("program #%u stage %d: the library's binding records differ from the ones the records were captured against (capture chain %s, this build %s): not replaying (DM_RP_IFACE_ANY=1 replays anyway)", i, st, cap_chain, DMSH_CHAIN);
         }
     }
     if (missing) RFAIL("%d program stages resolve differently than at capture: the same shader library is needed (DM_VK_SHLIB)", missing);
@@ -464,6 +467,72 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
             if (rp_bad != b0) { printf("pool object #%u: its memory is in no captured region (a finalized pool a stale texture names): replayed without memory\n", p.index); rp_bad = b0; m = 0; }
             rp_po[p.index] = (pool_t){MAGIC('P', 'O', 'O', 'L'), p.flags, (uint8_t *)(uintptr_t)m, p.size, NULL, p.vmode}; nvn_pool_note(&rp_po[p.index]); }
     }
+    {   // sparse pools: the live run's range and page table again, the physical pages now in the replay's regions (records name their addresses as they were)
+        uint32_t npool = 0; uint64_t nrun = 0, bytes = 0, lost = 0;
+        for (size_t i = 0; i < rp_nch; i++) {
+            cap_chunk *c = &rp_ch[i].c; const uint8_t *d = rp_ch[i].d; if (c->tag != CAP_VMAP) continue;
+            for (size_t o = 0; o + sizeof(cap_vmap) <= c->raw;) {
+                cap_vmap h; memcpy(&h, d + o, sizeof h); o += sizeof h;
+                if (o + (size_t)h.n * sizeof(cap_vrun) > c->raw) RFAIL("short sparse pool chunk");
+                pool_t *po = h.pool < rp_npo ? &rp_po[h.pool] : NULL;
+                if (!po || !nvn_sparse_restore(po)) { printf("[RED] nxreplay: sparse pool object #%u cannot be made again: its %u runs are holes\n", h.pool, h.n); o += (size_t)h.n * sizeof(cap_vrun); continue; }
+                npool++;
+                for (uint32_t k = 0; k < h.n; k++, o += sizeof(cap_vrun)) {
+                    cap_vrun r; memcpy(&r, d + o, sizeof r); uint64_t ph = r.phys, b0 = rp_bad;
+                    dec_addr(NULL, &ph, r.len, 0);
+                    if (rp_bad != b0 || !ph || !nvn_sparse_restore_map(po, r.voff, r.len, (const void *)(uintptr_t)ph)) { rp_bad = b0; lost += r.len; continue; }
+                    nrun++; bytes += r.len;
+                }
+            }
+        }
+        if (npool) printf("sparse pools: %u made again, %llu runs of physical pages (%.1f MB)%s\n", npool, (unsigned long long)nrun, bytes / 1048576.0, lost ? " [RED] some runs were not in the capture's regions" : "");
+        // DM_RP_TREG_FIND=<serial> (diagnostic): the texture IDs the captured registry gives that texture (every registry chunk, with its submit), and the IDs over the same storage
+        if (getenv("DM_RP_TREG_FIND")) { uint64_t want = strtoull(getenv("DM_RP_TREG_FIND"), NULL, 0); const uint8_t *mem = NULL; int nf = 0;
+            for (int pass = 0; pass < 2; pass++) for (size_t i = 0; i < rp_nch; i++) if (rp_ch[i].c.tag == CAP_TREG) for (size_t o = 0; o + sizeof(cap_treg) <= rp_ch[i].c.raw; o += sizeof(cap_treg)) {
+                const cap_treg *e = (const cap_treg *)(rp_ch[i].d + o);
+                if (!pass) { if (e->t.serial == want && !mem) mem = e->t.mem; continue; }
+                if ((e->t.serial == want || (mem && e->t.mem == mem)) && nf++ < 64)
+                    printf("DM_RP_TREG_FIND: submit %u ID %d = serial %llu (mem %p format %#x %ux%u, ok %u view %u gone %u)\n", rp_ch[i].c.submit, e->tid, (unsigned long long)e->t.serial, (const void *)e->t.mem,
+                           (unsigned)e->t.d.format, e->t.d.width, e->t.d.height, e->ok, e->has_v, e->gone);
+            }
+            printf("DM_RP_TREG_FIND: %d entries\n", nf);
+        }
+        // DM_RP_SPARSE_ALIAS=<n> (diagnostic): the first n places where two virtual ranges (in one sparse pool or two) map the same physical pages, from the captured page tables
+        if (getenv("DM_RP_SPARSE_ALIAS")) {
+            typedef struct { uint64_t va, len, ph; } run_t; run_t *rs = NULL; size_t nr = 0, cap = 0;
+            for (size_t i = 0; i < rp_nch; i++) {
+                cap_chunk *c = &rp_ch[i].c; const uint8_t *d = rp_ch[i].d; if (c->tag != CAP_VMAP) continue;
+                for (size_t o = 0; o + sizeof(cap_vmap) <= c->raw;) {
+                    cap_vmap h; memcpy(&h, d + o, sizeof h); o += sizeof h;
+                    const pool_t *po = h.pool < rp_npo ? &rp_po[h.pool] : NULL;
+                    for (uint32_t k = 0; k < h.n && o + sizeof(cap_vrun) <= c->raw; k++, o += sizeof(cap_vrun)) {
+                        cap_vrun r; memcpy(&r, d + o, sizeof r);
+                        if (nr == cap) { cap = cap ? 2 * cap : 1024; rs = realloc(rs, cap * sizeof *rs); }
+                        rs[nr++] = (run_t){(uint64_t)(uintptr_t)(po ? po->mem : NULL) + r.voff, r.len, r.phys};   // (phys as recorded: one encoding for all)
+                    }
+                }
+            }
+            for (size_t i = 1; i < nr; i++) for (size_t j = i; j > 0 && rs[j - 1].ph > rs[j].ph; j--) { run_t t = rs[j]; rs[j] = rs[j - 1]; rs[j - 1] = t; }
+            int lim = atoi(getenv("DM_RP_SPARSE_ALIAS")), na = 0; uint64_t abytes = 0;
+            for (size_t i = 0; i + 1 < nr; i++) for (size_t j = i + 1; j < nr && rs[j].ph < rs[i].ph + rs[i].len; j++) {
+                uint64_t lo = rs[j].ph, hi = MIN(rs[i].ph + rs[i].len, rs[j].ph + rs[j].len); abytes += hi - lo;
+                if (na++ < lim) printf("DM_RP_SPARSE_ALIAS: virtual %#llx+%#llx and %#llx+%#llx share %#llx bytes of physical pages\n", (unsigned long long)(rs[i].va + (lo - rs[i].ph)), (unsigned long long)rs[i].len,
+                                       (unsigned long long)rs[j].va, (unsigned long long)rs[j].len, (unsigned long long)(hi - lo));
+            }
+            printf("DM_RP_SPARSE_ALIAS: %zu runs, %d overlaps, %.1f MB of physical pages mapped twice or more\n", nr, na, abytes / 1048576.0);
+            free(rs);
+        }
+        // DM_RP_SPARSE_WHERE=<address>[,...] (diagnostic): where a sparse pool's addresses land, as the replay's host address of the physical page (0: a hole) and its region,
+        // to see two of the game's textures that share physical pages through different virtual ranges
+        uint64_t nvn_sparse_run(uint64_t a, uint64_t n, uint64_t *physical);
+        for (const char *e = getenv("DM_RP_SPARSE_WHERE"); e && *e;) {
+            char *end; uint64_t a = strtoull(e, &end, 0), ph = 0, run = nvn_sparse_run(a, 1ull << 30, &ph); int reg = -1;
+            for (uint32_t r = 0; r < rp_nrg && run; r++) if (rp_rg[r].mem && ph >= (uint64_t)(uintptr_t)rp_rg[r].mem && ph < (uint64_t)(uintptr_t)rp_rg[r].mem + rp_rg[r].size) { reg = (int)r; break; }
+            printf("DM_RP_SPARSE_WHERE %#llx: physical %#llx (region %d, offset %#llx), %#llx contiguous bytes\n", (unsigned long long)a, (unsigned long long)ph, reg,
+                   reg >= 0 ? (unsigned long long)(ph - (uint64_t)(uintptr_t)rp_rg[reg].mem) : 0ull, (unsigned long long)run);
+            if (end == e) break; e = *end == ',' ? end + 1 : end;
+        }
+    }
     for (size_t i = 0; i < rp_nch; i++) {
         cap_chunk *c = &rp_ch[i].c; const uint8_t *d = rp_ch[i].d;
         if (c->tag == CAP_TOBJ) for (size_t o = 0; o + 8 + sizeof(tex_t) <= c->raw; o += 8 + sizeof(tex_t)) { uint32_t idx; memcpy(&idx, d + o, 4); memcpy(&rp_to[idx], d + o + 8, sizeof(tex_t)); }
@@ -486,7 +555,7 @@ __attribute__((visibility("default"))) int nxhost_replay(int argc, char **argv) 
     for (size_t i = 0; i < rp_nch; i++) if (rp_ch[i].c.tag == CAP_TREG) for (size_t o = 0; o + sizeof(cap_treg) <= rp_ch[i].c.raw; o += sizeof(cap_treg)) {
         cap_treg *e = (cap_treg *)(rp_ch[i].d + o); if (!e->ok) continue;
         uint64_t b0 = rp_bad, m0 = (uint64_t)(uintptr_t)e->t.mem; cap_tex_fields(&e->t, &rp_dec, NULL);
-        if (m0 && !cap_is_addr(m0)) rp_bad++;   // a live address the capture could not place (outside every pool)
+        if (m0 && !cap_is_addr(m0) && !nvn_sparse_addr(m0)) rp_bad++;   // a live address the capture could not place (outside every pool; a sparse pool's is its own, CAP_VMAP)
         if (rp_bad != b0) { if (ntreg_bad++ < 4) printf("[RED] nxreplay: texture registry entry %d (ser=%llu): its storage is in no captured region: left unregistered\n", e->tid, (unsigned long long)e->t.serial); e->ok = 0; rp_bad = b0; } }
     for (size_t i = 0; i < rp_nch; i++) if (rp_ch[i].c.tag == CAP_PADD && rp_ch[i].c.submit <= 1) add_pools(rp_ch[i].d, rp_ch[i].c.raw);
     int placed_metadata = 0;

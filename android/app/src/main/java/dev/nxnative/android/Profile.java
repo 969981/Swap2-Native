@@ -32,6 +32,7 @@ final class Profile {
     String fpsHold = "";   // the frame hold (build.gradle fpsHoldOf): the profile's fps_hold row, "on" / "off", or "" (the pack's own); the launcher passes it as DM_FPS_HOLD
     String eventGate = "";   // the CPU gates (build.gradle eventGateOf): the profile's event_gate row, "on" / "off", or "" (off); the launcher passes it as DM_VK_EVENT_GATE
     String imgPark = "", imgSupersede = "";   // the image cache's give-back (build.gradle imgParkOf, imgSupersedeOf): frames, "on" / "off", or "" (the host's default, off); the launcher passes them as DM_VK_IMG_PARK / DM_VK_IMG_SUPERSEDE
+    String earlyStores = "";   // early depth tests of pixel shaders that store to memory (build.gradle earlyStoresOf): the profile's early_stores row, "on" / "off", or "" (the host's default: none)
     String eventWait = "";   // the GPU waits across NVN queues (build.gradle eventWaitOf): the profile's event_wait row, "on" / "off", or "" (on); the launcher passes off as DM_VK_EVENT_WAIT=0
     String texSoft = "";   // soft textures (build.gradle texSoftOf): the profile's tex_soft row, "on" / "off", or "" (off); the Texture detail option's game default (GameGraphics)
     String foliage = "";   // the Ground foliage (build.gradle foliageOf): "<level>=<keys, ','>|…" from foliage_off rows, or "" (not offered)
@@ -61,6 +62,7 @@ final class Profile {
         if (!d.eventGate.isEmpty()) eventGate = d.eventGate;   // (a game.tsv from before the row leaves the APK's)
         if (!d.texSoft.isEmpty()) texSoft = d.texSoft;
         if (!d.eventWait.isEmpty()) eventWait = d.eventWait;
+        if (!d.earlyStores.isEmpty()) earlyStores = d.earlyStores;
     }
 
     /** Whether Game resolution does something for this game (its profile has window_fn, res_levels or graphics_scale rows, or ue_set's scene sizes) */
@@ -229,6 +231,7 @@ final class Profile {
             p.overlayBlock = c.length > 27 ? c[27] : "";
             p.nativeSceneBuilds = c.length > 28 ? c[28] : "";
             p.shaderFirst = c.length > 29 && c[29].matches("[0-9]{1,6}") ? Integer.parseInt(c[29]) : 0;
+            p.earlyStores = c.length > 30 && c[30].matches("on|off") ? c[30] : "";
             out.add(p);
         }
         return Collections.unmodifiableList(out);
@@ -294,7 +297,7 @@ final class Profile {
                 rows.add(c);
             }
         } catch (IOException e) { return null; }
-        String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "", texSoft = "", eventWait = "";
+        String name = id, ndsrInput = "linear", scene = "", upscaler = "", fpsHold = "", release = "", lowRamPart = "", lowRamImg = "", eventGate = "", imgPark = "", imgSupersede = "", texSoft = "", eventWait = "", earlyStores = "";
         List<String> presets = new ArrayList<>(), foliage = new ArrayList<>(), grass = new ArrayList<>(), plants = new ArrayList<>(), effects = new ArrayList<>();
         List<String> builds = new ArrayList<>(), scale = new ArrayList<>();
         java.util.LinkedHashSet<String> ueSizes = new java.util.LinkedHashSet<>();   // ue_set rows of a scene size (DM_UE_RES_<W>X<H>), each size once
@@ -312,6 +315,7 @@ final class Profile {
             if (c[0].equals("img_supersede") && c.length > 1 && c[1].matches("on|off")) imgSupersede = c[1];
             if (c[0].equals("event_gate") && c.length > 1 && c[1].matches("on|off")) eventGate = c[1];
             if (c[0].equals("tex_soft") && c.length > 1 && c[1].matches("on|off")) texSoft = c[1];
+            if (c[0].equals("early_stores") && c.length > 1 && c[1].matches("on|off")) earlyStores = c[1];
             if (c[0].equals("event_wait") && c.length > 1 && c[1].matches("on|off")) eventWait = c[1];
             if (c[0].equals("foliage_off") && c.length > 2 && c[1].matches("[A-Za-z0-9_]+") && c[2].matches("[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*"))
                 foliage.add(c[1] + "=" + c[2]);
@@ -351,6 +355,7 @@ final class Profile {
         p.imgSupersede = imgSupersede;
         p.texSoft = texSoft;
         p.eventWait = eventWait;
+        p.earlyStores = earlyStores;
         p.release = release;
         return p;
     }

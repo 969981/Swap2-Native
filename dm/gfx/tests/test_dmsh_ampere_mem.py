@@ -174,6 +174,33 @@ class GuardedHandles(Translated):
         self.assertNotIn('cb65560', msl)
 
 
+class HandlesFromGameMemory(Translated):
+    """A bindless handle read from global memory (BindlessElimination.cs GenerateBindlessAccess): Resident Evil Requiem's material pixel shaders read each texture ID from the game's
+    buffers, through the memory pool table, and OR a sampler word onto it; the read was deleted and its result 0 (a black base colour)"""
+    # LDG.E R124, [R4.64] (Resident Evil Requiem's encoding, register changed); TEX bindless R12 through R124 (its 0x36d, result register changed); the result's atomic add keeps it
+    CODE = [(0x000ea2000c1eab00, 0x00000004047c7981), (0x000f4400001e0e77, 0x2800007c0e0c736d), (0x020ea200001ee000, 0x00000c0c030c7593), EXIT]
+
+    def test_a_sampled_texture_indexes_the_pool(self):
+        msl = self.translate(b''.join(inst(*c) for c in self.CODE))
+        self.assertIn('.sample(', msl)
+        self.assertNotIn('Failed to find handle source', json.dumps(self.res))
+
+
+class GuardedLoads(Translated):
+    """A guarded global load whose destination is its address register. After upstream nxnative 9507c221 (MIT)"""
+    def test_the_address_is_read_before_the_false_guards_zero(self):
+        # R5 = c4[0]; R5 <<= 4; UR4 = c3[0x10]; P0 = R5 >= c3[0x18]; LDG.!P0 R5, [R5 + UR4], Unreal Engine 5.4's bounds-checked read of its scene data: with R5 zeroed first it read at the
+        # table's start, every instance with the first one's data. The last instruction waits for the load's barrier and adds its result atomically, so the load stays
+        code = [(0x000fe20000000f00, 0x0100000000057a02), (0x000fe400000006ff, 0x0000000405057819), (0x000fe20000000a00, 0x00c0040000047ab9), (0x000fda0003f06070, 0x00c0060005007a0c),
+                (0x000ea200081e890f, 0x0000000405057981), (0x004ea200001ee000, 0x00000c05050c7593), EXIT]
+        msl = self.translate(b''.join(inst(*c) for c in code))
+        self.assertEqual([(s['cb_slot'], s['cb_offset'] * 4) for s in self.res['sbufs']], [(3, 0x10)])
+        shifted = re.search(r'(\w+) = [^;]*cp_c4\)\._m0\[0\]\.x[^;]*<< [^;]*4', msl).group(1)
+        index = re.search(r'cp_s\w*\)\._m0\[(?:int\()?(\w+)', msl).group(1)
+        if index.startswith('_') and index != shifted: self.assertRegex(msl, rf'{index} = [^;]*\b{shifted}\b')   # the word read depends on R5
+        else: self.assertEqual(index, shifted)
+
+
 class LocalMemory(Translated):
     """The compute job's lmem (dmsh_ampere.compute_local_memory: control +0x68) sizes the local memory array. After upstream nxnative 14decbda (MIT)"""
     # R3 = c4[0]; STL [RZ], R3; LDL R4, [RZ]; the atomic keeps R4 live

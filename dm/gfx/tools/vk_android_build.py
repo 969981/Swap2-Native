@@ -14,7 +14,7 @@
 #        vk_android_build.py --header    rewrite dm/gfx/nvn/dmsh_chain_vk.h (after changing any of the files above, or after DMSH_CHAIN changed; commit it)
 #        vk_android_build.py --version   print DMSH_VK_CHAIN;  --digest   print the tools digest
 #        vk_android_build.py --check <dmsh_vk.lib>   read a library back as the replay does and run spirv-val on every module it holds
-# Environment: DM_GAME (required), XLATE (default the in-repo dmsh_xlate_bin), SPIRV_VAL (default spirv-val on PATH), J (concurrency, default 8), WORK (temporary folder),
+# Environment: DM_GAME (required), XLATE (default the in-repo dmsh_xlate_bin), SPIRV_VAL (default spirv-val on PATH), J (concurrency, default 8; with worker processes the core count, at most 16), WORK (temporary folder),
 #   DMSH_VK_LOOSE=1 also writes each module as spv/<key>[_gl].spv beside the library (for spirv-dis)
 #   DMSH_VK_ABSENT_FILE a file of shader keys (one a line) the dump lacks, which the vertex / pixel pair expansion leaves out (vk_android_delta.py package_keys)
 #   XLATE / SPIRV_VAL naming a shared library (.so / .dylib) call it in this process through ctypes instead of starting a program (the phone, android/ONDEVICE.md): XLATE the
@@ -23,6 +23,7 @@
 #   written to (JSON, replaced by rename), DMSH_VK_KEEP=0 deletes the result folder once the library is written, DMSH_VK_XLATE_J translator calls at once (default 1
 #   for the library form, J for the program), DMSH_VK_REQUIRE_ALL=1 writes no library unless every shader built (exit 1) but
 #   those the profile's manifest of this version (vk_delta.tsv, a full Mac build) has as "-": every shader the Mac's build holds
+#   DMSH_VK_PROCS=0 runs the batches in J threads of this process where they would run in J forked worker processes (see PROCS)
 # Resumable: each shader's result (its modules, compressed, and its reflection) is one file <results>/<key>.r, written to a temporary name and renamed, stamped with
 #   the tools digest, the profile inputs digest, the validator's version and the key; a rerun skips every key with a valid result (a killed build resumes; a later build of the same version is a cache hit)
 #   and the library is written from the result files. Pixel shaders go first; the vertex shaders' padding reads their inputs from the pixel shaders' results.
@@ -33,7 +34,7 @@
 #   and a key the package does not hold stops the build before any translation (locate)
 # Output: dmsh_vk.lib (the library), index.json (the same reflection as JSON, for tools), inputs.tsv (game and profile inputs, as the Apple libraries' stamp),
 #   _vk_build.json (each key's status), and a summary on stdout: counts, failure reasons, what the device must support
-import ast, collections, concurrent.futures as cf, ctypes, hashlib, json, mmap, os, re, shutil, struct, subprocess, sys, tempfile, threading
+import ast, collections, concurrent.futures as cf, ctypes, gc, hashlib, json, mmap, multiprocessing, os, re, shutil, struct, subprocess, sys, tempfile, threading
 HERE = os.path.dirname(os.path.abspath(__file__)); GFX = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import dmsh_chain, dmsh_abi as abi, dmsh_ampere, tool_lock, vk_android_spv as spv, vk_android_delta as delta, vk_android_mesh
@@ -380,14 +381,20 @@ for _k, _f in FACTS.items():
     _s = set()
     if -1 in _l[3:]:
         _e = _l.index(-2, _l.index(-1, 3)) if -2 in _l[_l.index(-1, 3):] else len(_l)
-        _s = {(c - 4) // 4 for c in _l[_l.index(-1, 3) + 1:_e] if c >= 4}
+        _s = {(c - 4) // 4 for c in _l[_l.index(-1, 3) + 1:_e] if 4 <= c < 132}   # 133 the primitive ID: a built-in, no location
     for _p in _f.get('pair', ()): MESH_PRIM[_p] |= _s; _prim_of[_p][_k] = _s
 for _p, _m in _prim_of.items():   # every mesh program drawn with one pixel shader must write the same inputs per primitive, or one of them mismatches its decorations
     if len({frozenset(s) for s in _m.values()}) > 1: print(f'[RED] pixel shader {_p}: its mesh programs write different inputs per primitive ' + ', '.join(f'{k} {sorted(s)}' for k, s in sorted(_m.items())), flush=True)
+# pixel shaders drawn with mesh programs that write the primitive ID (code 133): F_MESH_PRIM, so the compute fallback's fragment rewrite reads it from the location the
+# pulling vertex stage writes it to (DMSH_VK_MESH_PRIMITIVE_ID_LOCATION); not one also drawn with vertex shaders, whose PrimitiveId is the hardware's
+MESH_PRIM_ID = {_p for _k, _f in FACTS.items() if 133 in (_f.get('mesh') or [])[3:] for _p in _f.get('pair', ())}
 MESH_PRIM = collections.defaultdict(set, {p: s for p, s in MESH_PRIM.items() if s})
 for _p in [p for p in MESH_PRIM if VS_OF.get(p)]:
     print(f'[RED] pixel shader {_p} is drawn with mesh programs (per-primitive inputs {sorted(MESH_PRIM[_p])}) and with vertex shaders {sorted(VS_OF[_p])[:3]}: its inputs are left per vertex', flush=True)
     del MESH_PRIM[_p]
+for _p in sorted(p for p in MESH_PRIM_ID if VS_OF.get(p)):
+    print(f'[RED] pixel shader {_p} is drawn with mesh programs that write the primitive ID and with vertex shaders {sorted(VS_OF[_p])[:3]}: the compute fallback gives it the hardware primitive ID', flush=True)
+    MESH_PRIM_ID.discard(_p)
 KIND = {abi.KIND_CBUF: 'CBUF', abi.KIND_C1: 'C1', abi.KIND_DRVCB: 'DRVCB', abi.KIND_SUPPORT: 'SUPPORT', abi.KIND_SBUF: 'SBUF', abi.KIND_SBUF_UBO: 'SBUF_UBO', abi.KIND_UBO_PTR: 'UBO_PTR',
         abi.KIND_TEX: 'TEX', abi.KIND_TBUF: 'TBUF', abi.KIND_IMG: 'IMG', abi.KIND_SAMP: 'SAMP', abi.KIND_SAMP_TEX: 'SAMP_TEX', abi.KIND_SAMP_ID: 'SAMP_ID', abi.KIND_TEX_UBO: 'TEX_UBO',
         abi.KIND_SAMP_UBO: 'SAMP_UBO', abi.KIND_TEX_C2A: 'TEX_C2A', abi.KIND_SAMP_C2A: 'SAMP_C2A', abi.KIND_TEX_POOL: 'TEX_POOL', abi.KIND_SAMP_POOL: 'SAMP_POOL',
@@ -581,9 +588,18 @@ def validate(data, w, tag):
     return None if err is None else err[:200]
 
 
+# Where the batches run (run_batch: the jobs, the translator call, the post passes, the zstd frames, the result files). In threads of this process the Python half of
+# every batch shares one interpreter lock: a full RE Requiem build on a 15-core Mac held a load near 4 for 3-5 h, its threads waiting on the lock, about one translator
+# running at a time. So where the translator is a program and os.fork exists (the Mac, Linux), each batch runs in one of J worker processes forked from this one, which
+# take every table made above as it is; a result file is the same bytes whichever process writes it. The library form (XLATE a .so / .dylib) stays in threads: the
+# phone's app process must not fork (PackService.java runs this tool in it), and DMSH_VK_PROCS=0 asks for threads anywhere
+PROCS = XLATE_LIB is None and hasattr(os, 'fork') and os.environ.get('DMSH_VK_PROCS', '1') != '0'
+MP = multiprocessing.get_context('fork') if PROCS else None
+NJ = int(os.environ.get('J') or (min(os.cpu_count() or 8, 16) if PROCS else 8))   # (processes: a batch a core; J=14 against 8 took Star Fox's full build from 87 to 67 s)
 # Translator calls at once: DMSH_VK_XLATE_J, default 1 for the library form (on the phone threads of one process made the translator slower, not faster:
-# android/ONDEVICE.md, The translator on the phone; the other J threads still validate, compress and run the Python half), J for the program form
-XLATE_GATE = threading.Semaphore(max(1, int(os.environ.get('DMSH_VK_XLATE_J') or (1 if XLATE_LIB else int(os.environ.get('J', '8'))))))
+# android/ONDEVICE.md, The translator on the phone; the other J threads still validate, compress and run the Python half), J for the program form. With worker
+# processes the semaphore is one the processes share (made before they are forked)
+XLATE_GATE = (MP or threading).Semaphore(max(1, int(os.environ.get('DMSH_VK_XLATE_J') or (1 if XLATE_LIB else NJ))))
 
 
 def translate(jobs_list, w, tag):
@@ -676,7 +692,8 @@ def finish(key, w, job, c1):
     if gl: fa['flags'] |= VK['F_GL_DEPTH']
     if alpha: fa['flags'] |= VK['F_ALPHA_TEST']
     if vcull: fa['flags'] |= VK['F_VIEWPORT_CULL']
-    if prim or (stage == 'ms' and (res.get('mesh') or {}).get('primitive_locations')): fa['flags'] |= VK['F_MESH_PRIM']
+    if prim or (stage == 'ps' and key in MESH_PRIM_ID) or (stage == 'ms' and ((res.get('mesh') or {}).get('primitive_locations') or 133 in (FACTS.get(key, {}).get('mesh') or [])[3:])):
+        fa['flags'] |= VK['F_MESH_PRIM']   # (a mesh program that writes the primitive ID too: vka_draw.c skips a pixel shader with the flag drawn with a mesh entry without it)
     fa['uint_mask'] = uint_mask; fa['variants'] = [v for v, _ in mods]
     name, k = loc[key]
     shared = (job.get('shared') or 0) + (defer['bytes'] if defer else 0)   # (the plane copy: workgroup memory the compute fallback takes too)
@@ -820,7 +837,7 @@ absent = set()
 if absent_file := os.environ.get('DMSH_VK_ABSENT_FILE'):
     with open(absent_file, encoding='utf-8') as f: absent = set(f.read().split())
 keys = delta.package_keys(set(want), loc, PAIRS, absent, NS['build_keys']) if want else sorted(set(loc) - absent)
-NJ = int(os.environ.get('J', '8')); BATCH = max(1, int(os.environ.get('DMSH_VK_BATCH', '64')))
+BATCH = max(1, int(os.environ.get('DMSH_VK_BATCH', '64')))
 STAGE_OF = {k: loc[k][0][:2] for k in keys}   # the package file's name gives the stage (dmsh_build.py job_for)
 ORDER = [k for k in keys if STAGE_OF[k] != 'vs'] + [k for k in keys if STAGE_OF[k] == 'vs']   # pixel shaders first: their inputs pad their vertex shaders' outputs
 RAW = zstd is None or os.environ.get('DMSH_VK_RAW') == '1'
@@ -997,7 +1014,8 @@ def fin(key, bd, job, c1, xerr):
 
 
 def run_batch(batch):
-    """Translate a batch of shaders in one translator call, finish each (fin) and write its result file"""
+    """Translate a batch of shaders in one translator call, finish each (fin) and write its result file. → (shaders done, {pixel shader key: its input locations}):
+    the inputs finish() found, which a worker process hands back to this one's PS_INPUTS"""
     bd = tempfile.mkdtemp(prefix='b_', dir=w); jobs, c1s = {}, {}
     for key in batch:
         name, k = loc[key]
@@ -1012,12 +1030,14 @@ def run_batch(batch):
     if r.returncode not in (0, 1):   # the translator itself failed (killed, crashed): nothing of this batch is a result
         shutil.rmtree(bd, ignore_errors=True)
         raise RuntimeError(f'translator exit code {r.returncode} on {len(batch)} shaders from {batch[0]}: ' + (r.stderr.strip().splitlines() or [''])[-1][:200])
+    ps_in = {}
     for key in batch:
         res = fin(key, bd, jobs[key], c1s[key], xerr)
         if res[1] == 'translation failed' and key not in xerr: continue   # neither a module nor the translator's reason: not a result (a rerun translates it again)
         write_result(key, *res[1:], PS_INPUTS.get(key) if STAGE_OF[key] != 'vs' else None)
+        if STAGE_OF[key] != 'vs' and key in PS_INPUTS: ps_in[key] = PS_INPUTS[key]
     shutil.rmtree(bd, ignore_errors=True)
-    progress('translate', len(batch))
+    return len(batch), ps_in
 
 
 try:   # the package descriptors are closed however the translation ends (the phone runs this in a long-lived interpreter)
@@ -1033,8 +1053,24 @@ try:   # the package descriptors are closed however the translation ends (the ph
                         _b = next(m for m in _r[1] if m[0] == VK['MOD_BASE'])
                         PS_INPUTS[k] = spv.io_locations(spv.Module(delta.spirv(stored_bytes(_b[2]), _b[3], zstd)), spv.SC_INPUT)
         batches = [_phase[i:i + BATCH] for i in range(0, len(_phase), BATCH)]
-        with cf.ThreadPoolExecutor(NJ) as ex:
-            for _ in ex.map(run_batch, batches): pass
+        if not batches: continue   # (every result of the phase there already: a rerun)
+        # Worker processes are forked per phase, so the vertex shaders' workers have every pixel shader's inputs. gc.freeze: the tables made so far (the facts, the
+        # map, the borrowed functions) leave the collector's sight before the fork, so a worker's collections neither walk them nor copy their pages (RE Requiem,
+        # 827 shaders: the workers' collections took 19.7 s with it, 39.1 s without)
+        if PROCS: gc.freeze()
+        try:
+            with (cf.ProcessPoolExecutor(min(NJ, len(batches)), mp_context=MP) if PROCS else cf.ThreadPoolExecutor(NJ)) as ex:
+                _futs = [ex.submit(run_batch, b) for b in batches]
+                try:
+                    for _f in cf.as_completed(_futs):
+                        _n, _ps = _f.result()
+                        PS_INPUTS.update(_ps)
+                        progress('translate', _n)
+                except BaseException:   # a batch failed (the translator crashed): the batches not started are not run
+                    for _f in _futs: _f.cancel()
+                    raise
+        finally:
+            if PROCS: gc.unfreeze()
 finally:
     for _fd, _ in packs.values(): os.close(_fd)
     packs.clear()

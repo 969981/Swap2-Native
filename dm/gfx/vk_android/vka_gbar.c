@@ -96,6 +96,9 @@ void vka_gbar_pass_end(VkCommandBuffer cb) {
     if (!cb || cb != atomic_load_explicit(&g_tcb, memory_order_relaxed) || !VKA_ENV("DM_VK_RP_SCOPE_NARROW", 1)) return;
     int ind; (void)vkgb_cmd(&G, VKGB_C_FULL, &ind, &GS);
 }
+// Between two dispatches with no barrier between them (vka_draw.c DM_VK_DISPATCH_CHAIN=1, diagnostic): the compute-to-compute barrier a game barrier between them
+// would get, recorded straight to the next layer so this wrapper's state is left as it is (the earlier dispatch's barrier stays pending for other work, vka_disp_pend)
+void vka_gbar_chain(VkCommandBuffer cb, int ind) { if (N.vkCmdPipelineBarrier) rec(cb, VKGB_B_NARROW, ind); else vka_barrier(cb); }
 // The replay statistics line (vka_exec.c, every 300 frames)
 void vka_gbar_stats(char *b, size_t n, double frames) {
     vkgb_stats d = {GS.full - GS0.full, GS.narrow - GS0.narrow, GS.merged - GS0.merged, GS.settled - GS0.settled, GS.owed - GS0.owed, GS.indirect - GS0.indirect};

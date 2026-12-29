@@ -2,6 +2,7 @@
 // Feature and extension choices follow the probe of android/spike (results/honor-pnm-n49.md): placed memory maps, buffer device addresses, update-after-bind arrays, display timing
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_sparsebatch.h"
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <stdio.h>
@@ -13,6 +14,7 @@ static int g_nanp;   // DM_VK_NAN_PRESERVE (host_csm)
 #include "vka_fd_alias.h"
 #include "vka_ahb_alias.h"
 #include "vka_memreport.h"   // DM_VK_MEMREPORT: the driver's memory by object type (DroidPlay Core 151f1557)
+#include "vka_keepmap.h"   // Qualcomm's first CPU map, never taken down
 #include "vka_remap_probe.h"   // advertised placed maps that refuse the pools' remaps (Banana Native v0.3.44)
 #include "vka_shmcap.h"   // a Qualcomm GPU's real compute shared memory
 #include "vka_auto.h"   // vka_qcom_old: Qualcomm's own driver before 512.800 (DM_VK_DESC_LOCK)
@@ -609,6 +611,10 @@ static int init_once(void) {
         if (V.placed) { VLOG("guest memory: this driver has no alias to take in place of its placed maps: placed maps this run"); vka_mem_backing_note(""); }
     }
     vka_placed_unused = keep_placed && !V.placed;
+    if (V.placed) {   // DM_VK_KEEPMAP=0 (restart): the first map is left to the driver on every driver (never taken down unasked: on a driver that does it itself the address may be another thread's)
+        V.map_kept = VKA_ENV("DM_VK_KEEPMAP", 1) && vka_keepmap_probe(&vk, V.dev, vka_mem_type(~0u, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0), (size_t)V.placed_align);
+        if (V.map_kept) VLOG("guest memory: this driver forgets a memory's first CPU map once it is mapped again, and leaves it in the process: the host takes a pool's down itself (DM_VK_KEEPMAP=0: not)");
+    }
     vka_host_compile_fns();
     vka_shader_pfb_hook();   // (over the FPCR wrapper: the module it makes is the rewritten one; vka_shader.c "Texture pool reads")
     vk.vkGetDeviceQueue(V.dev, V.qf, 0, &V.q);
@@ -1632,6 +1638,17 @@ static uintptr_t g_kf_mark[KG_MARK]; static int g_kf_nmark = -1, g_kf_libs, g_kf
 static _Atomic unsigned g_kf_added, g_kf_ctx, g_kf_drop;
 static int kg_is_dev(int fd) { char p[40], to[24]; snprintf(p, sizeof p, "/proc/self/fd/%d", fd); ssize_t n = readlink(p, to, sizeof to - 1); return n > 12 && !strncmp(to, "/dev/kgsl-3d", 12); }
 static int kg_ours(unsigned id) { for (int k = 0; k < g_kg_n; k++) if (g_kg[k].id == id) return 1; return 0; }
+// A sparse bind (IOCTL_KGSL_GPU_AUX_COMMAND, type 9 number 0x57) refused with ENOMEM is made again, a little later: Turnip takes the error for a lost device, and the kernel
+// gives up at the first try when no page is free (vka_sparsebatch.h). With ENOMEM the kernel has queued nothing, so the same call may go again; any other error is passed on.
+// At most DM_VK_SPARSE_RETRY_MS of waiting (1000; 0 = none)
+static int kg_aux(int fd, int req, void *arg) {
+    uint32_t spent = 0, n = 0, ms, max = (uint32_t)(VKA_ENV("DM_VK_SPARSE_RETRY_MS", 1000) > 0 ? VKA_ENV("DM_VK_SPARSE_RETRY_MS", 1000) : 0);
+    int r = g_kf_ioctl(fd, req, arg), e = errno;
+    while (r < 0 && e == ENOMEM && (ms = vksb_nap_ms(++n, spent, max))) { usleep(ms * 1000); spent += ms; r = g_kf_ioctl(fd, req, arg); e = errno; }
+    if (n) { static _Atomic int k; if (atomic_fetch_add(&k, 1) < 8) VRED("KGSL: a sparse bind had no kernel memory: %s after %u more tries, %u ms", r < 0 ? strerror(e) : "went", n, spent); }
+    errno = e;
+    return r;
+}
 static int kg_ioctl(int fd, int req, ...) {
     va_list ap; va_start(ap, req); void *arg = va_arg(ap, void *); va_end(ap);
     if ((unsigned)req == (unsigned)KGSL_IOCTL_DRAWCTXT_CREATE && arg && kg_is_dev(fd)) {
@@ -1648,7 +1665,7 @@ static int kg_ioctl(int fd, int req, ...) {
             if (!atomic_fetch_add(&g_kf_drop, 1)) VLOG("GPU clock floor (KGSL): the driver set its context %u's power constraint (type %u); its calls are dropped while the floor holds", c->context_id, c->type);
             return 0;
         }
-    }
+    } else if (((unsigned)req & 0xffff) == 0x0957 && arg && kg_is_dev(fd)) return kg_aux(fd, req, arg);
     return g_kf_ioctl(fd, req, arg);
 }
 static int kg_mark_cb(struct kg_info *in, size_t sz, void *u) { (void)sz; (void)u; if (g_kf_nmark < KG_MARK) g_kf_mark[g_kf_nmark++] = in->addr; return 0; }

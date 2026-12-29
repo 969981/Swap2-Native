@@ -7,6 +7,8 @@
 // Usage: dmsh_xlate <job.json> <output dir>
 //   Job: [{ "key", "stage": "vs|ps|cs", "code": machine code file (graphics = 0x50-byte SPH + instructions, compute = instructions),
 //           "arch": "sm86" for Ampere code (NVN2, Switch 2: a 0x80-byte SPH and 128-bit instructions; absent = Maxwell),
+//           "nvn2_cs": an NVN2 compute shader's c[0] layout from its control section (+0xb1, +0xb2, +0xb3, the size +0xba, the eight root tables' bytes, +0xb4, +0xb5, +0xb6;
+//           dmsh_build.py job_for, IGpuAccessor.QueryAmpereComputeC0Layout),
 //           "tex": { "slot": "2d|2darray|cube|cubearray|3d|buffer|1d|1darray|2dms|2dmsarray", ... }, "img": { "slot": { "type", "fmt" } },
 //           "attr": { "location": "float|sint|uint" }, "fout": { "target": "float|sint|uint" }, "local": [x, y, z],
 //           Android Vulkan only (absent for Apple): "subgroup_size": n, "ssbo_align": bytes, "gs_passthrough": false, "shared_max": bytes, "nonuniform_index": true,
@@ -15,7 +17,8 @@
 //           (0-3 position x y z w, 4 + 4 g + c generic g component c, 132 the point size: the SPH's output map in order), and optionally -1, per-primitive value codes ... (all the
 //           values the program writes, in order, -3 for one no output takes: their count is the stride of a 32-primitive chunk), and
 //           optionally -2, generic locations to declare as (0, 0, 0, 1) per-vertex outputs ...] (task: [0, 0, payload bytes]), "mesh_topology": vertices per primitive
-//           (mesh, optional: 1 points, 3 triangles, the default), "gl_depth_spec": SpecId (mesh, optional: the GL depth rewrite under a bool specialization constant). Translated as compute and emitted as a TaskEXT / MeshEXT entry point (Ryujinx
+//           (mesh, optional: 1 points, 3 triangles, the default), "gl_depth_spec": SpecId (mesh, optional: the GL depth rewrite under a bool specialization constant),
+//           "mesh_shared": bytes (mesh, optional: control +0x5c, the shared area the program addresses with mode 0xb800 after its planes). Translated as compute and emitted as a TaskEXT / MeshEXT entry point (Ryujinx
 //           StructuredIr/MeshShaderInfo.cs, CodeGen/Spirv/SpirvMeshEntry.cs) }]
 //   Output: <key>.spv and <key>.res.json (offsets of storage buffer slots in c0, etc.; a mesh program's "mesh": its output locations, per vertex and per primitive; decoding texture handle → slot number is done in the script that builds the metallib;
 //           "shared_spill": {"bytes", "workgroup"} when the shared memory moved to a storage buffer (job shared_max); "fetch1d": the texture slots read by 1D integer fetches translated as wrapped 2D reads, see RecordTexelFetch1D)
@@ -80,6 +83,7 @@ static class SwshXlate
         public int[] QueryMeshShaderLayout() => _job["mesh"] is JsonArray m ? m.Select(v => (int)v).ToArray() : null;
         public int QueryMeshShaderTopology() => _job["mesh_topology"] is JsonNode mt ? (int)mt : 3;
         public int QueryMeshShaderGlDepthSpecId() => _job["gl_depth_spec"] is JsonNode n ? (int)n : -1;
+        public int QueryMeshShaderSharedBytes() => _job["mesh_shared"] is JsonNode ms ? (int)ms : 0;
         public uint ConstantBuffer1Read(int offset) { if (offset >= 0 && offset + 4 <= _c1.Length) return BitConverter.ToUInt32(_c1, offset); Notes.Add($"c1 read out of bounds +{offset:X} (c1 length {_c1.Length})"); return 0; }
         // All resources go into set 0, each with a distinct binding number (spirv-cross emits them as one argument buffer); the translator's convention of giving the buffer of constant segment number index binding = index+1 is not relied on
         // The translator's own messages (a bindless read it resolved, or could not and removed, its result 0; an invalid encoding) go into the notes, marked, which dmsh_build.py counts apart
@@ -224,7 +228,7 @@ static class SwshXlate
         int prim = Array.IndexOf(layout, -1, 3), pad = Array.IndexOf(layout, -2, 3);
         int planeEnd = prim >= 0 ? prim : pad >= 0 ? pad : layout.Length, primEnd = pad >= 0 ? pad : layout.Length;
         var vertex = layout[3..planeEnd].Where(c => c >= 4 && c < 132).Select(c => (c - 4) >> 2).Concat(pad >= 0 ? layout[(pad + 1)..] : Array.Empty<int>()).Distinct().OrderBy(g => g);
-        var primitive = prim >= 0 ? layout[(prim + 1)..primEnd].Where(c => c >= 4).Select(c => (c - 4) >> 2).Distinct().OrderBy(g => g) : Enumerable.Empty<int>();
+        var primitive = prim >= 0 ? layout[(prim + 1)..primEnd].Where(c => c >= 4 && c < 132).Select(c => (c - 4) >> 2).Distinct().OrderBy(g => g) : Enumerable.Empty<int>();
         return new JsonObject
         {
             ["max_vertices"] = layout[0], ["max_primitives"] = layout[1],

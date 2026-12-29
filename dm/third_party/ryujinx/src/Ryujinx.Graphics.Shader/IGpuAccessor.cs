@@ -35,8 +35,9 @@ namespace Ryujinx.Graphics.Shader
         bool QueryHostSupportsImageAtomicInt64() => false;
 
         /// <summary>
-        /// NVN2 (Switch 2) compute shaders: the counts of the shader's own driver constant layout in c[0] (uniform buffer entries, storage buffer entries, texture
-        /// handles), its size and the bytes of its push constants, from the control section; null for other shaders.
+        /// NVN2 (Switch 2) compute shaders: the counts of the shader's own driver constant layout in c[0] (uniform buffer entries, storage buffer entries, combined texture
+        /// handles), its size, the bytes of its push constant root tables (up to eight), then at 12..14 the counts of its separate texture, separate sampler and image
+        /// handles (control +0xb4..+0xb6; absent: 0), from the control section; null for other shaders (InstEmitAmpere.cs AMapC0).
         /// </summary>
         int[] QueryAmpereComputeC0Layout()
         {
@@ -69,6 +70,15 @@ namespace Ryujinx.Graphics.Shader
         int QueryMeshShaderGlDepthSpecId()
         {
             return -1;
+        }
+
+        /// <summary>
+        /// nxnative: the bytes of a Switch 2 mesh program's non-skew stage memory area (its control section's +0x5c, dmsh_build.py job "mesh_shared"): workgroup memory
+        /// the program addresses with mode 0xb800 right after its output planes (StructuredIr/MeshShaderInfo.cs); 0 for none.
+        /// </summary>
+        int QueryMeshShaderSharedBytes()
+        {
+            return 0;
         }
 
         /// <summary>

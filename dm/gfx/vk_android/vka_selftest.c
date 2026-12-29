@@ -5,6 +5,8 @@
 // a texture and a sampler registered in the pools, the binding walker, set 0, pipelines, the render pass; for the dispatch a storage buffer and the driver segment c0
 #if defined(__ANDROID__)
 #include "vka.h"
+#include "vka_fd_alias.h"
+#include "vka_keepmap.h"
 #include "vk_android.h"
 #include "vka_selftest_spv.h"
 #include "../nvn/nvn_mtl.h"
@@ -83,6 +85,8 @@ static int fill_selftest(uint8_t *mem) {
     }
     free(cmd); VLOG("fill_selftest: %s", bad ? "FAILED" : "passed"); return bad;
 }
+#include "vka_drawtex_selftest.inc"
+#include "vka_unmap_selftest.inc"
 int nxhost_vk_selftest(ANativeWindow *w, int frames) {
     if (w) nxhost_set_window(w);
     if (!vka_init()) { VRED("selftest: no Vulkan device"); return 1; }
@@ -263,6 +267,8 @@ int nxhost_vk_selftest(ANativeWindow *w, int frames) {
     if (getenv("DM_VK_MESH_SELFTEST")) bad += mesh_selftest(&t, base + (50u << 20));
     { const char *ms = getenv("DM_VK_MIP_COPY_SELFTEST"); if (!ms || atoi(ms) != 0) bad += mip_selftest(base + (52u << 20)); }
     bad += fill_selftest(base + (56u << 20));
+    { const char *ds = getenv("DM_VK_DRAWTEX_SELFTEST"); if (!ds || atoi(ds) != 0) bad += drawtex_selftest(&t, base + (60u << 20)); }
+    bad += !unmap_selftest();
     // DM_VK_SHLIB=<a game's dmsh_vk.lib>: every shader of it through this device's compiler (any game's library: the chain must match, the game is not checked)
     const char *gl = getenv("DM_VK_SHLIB");
     if (gl && *gl) {

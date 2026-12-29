@@ -117,6 +117,8 @@ SWITCH_BINDING = [
      'why': "per game until it has run on more than one phone: Mario Kart World on Turnip lost the GPU in one of three runs with the pair of keys (cause not known)"}),
     ('img_supersede', '', {'what': "GPU-written images of a storage now used at another size may be evicted (Android)", 'now': 'game', 'goal': 'host', 'purpose': 'memory',
      'why': "as img_park"}),
+    ('early_stores', '', {'what': 'pixel shaders that store to memory depth tested before they run (Android)', 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
+     'why': 'a hidden fragment then stores nothing, which the shader did not ask for: per game, once its stores are known to be hints (texture page requests)'}),
     ('event_gate', '', {'what': "GPU waits for an event the CPU sets recorded at once and held by the host (Android)", 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',
      'why': "Horizon's semantics; per game while the semaphore form's device loss on Qualcomm 891.14 has no cause and the host-held form ran on one phone: six other Switch 2 games had no such wait"}),
     ('event_wait', 'off', {'what': 'GPU event and sync waits across queues passed on the Vulkan replay (Android)', 'now': 'game', 'goal': 'host', 'purpose': 'frame rate',

@@ -593,6 +593,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // The image cache's give-back of the APK's profile (img_park, img_supersede; vka_tex.c), for the same reason; env.txt still overrides
             if (prof != null && !prof.imgPark.isEmpty()) env.add("DM_VK_IMG_PARK=" + prof.imgPark);
             if (prof != null && !prof.imgSupersede.isEmpty()) env.add("DM_VK_IMG_SUPERSEDE=" + (prof.imgSupersede.equals("on") ? "1" : "0"));
+            // Pixel shaders that store to memory, depth tested before they run (early_stores; vka_shader.c "Early depth tests for pixel shaders that store to memory")
+            if (prof != null && !prof.earlyStores.isEmpty()) env.add("DM_VK_EARLY_STORES=" + (prof.earlyStores.equals("on") ? "3" : "0"));
             int cap = Prefs.fpsCap(this, id);   // the game's own frame rate cap (its in-game panel, its Game settings), else the main screen's (unset: the profile's fps_target)
             if (cap >= 0) env.add("DM_FPS_TARGET=" + cap);
             String gpuNote = GpuDriver.env(this, id, env);   // the game's GPU driver, else the main screen's (DM_VK_DRIVER)

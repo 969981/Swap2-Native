@@ -104,11 +104,24 @@ static gesture_state g_gr[16]; static uint64_t g_gw;   // history: g_gr[(g_gw - 
 static gesture_props g_glast, g_gdown;                  // the fingers of the last entry; where the gesture's fingers went down
 static int64_t g_gctx; static int g_gforce, g_gtap_ok, g_gslop;
 static uint64_t g_gupd_ns, g_gtap_ns; static float g_gpan_dt;
+enum { GESTURE_PANEL_WIDTH = 1280, GESTURE_PANEL_HEIGHT = 720 };
+static int g_gwidth = GESTURE_PANEL_WIDTH, g_gheight = GESTURE_PANEL_HEIGHT;
+
+void gesture_set_dimensions(int width, int height) {
+    pthread_mutex_lock(&g_tl);
+    g_gwidth = width > 0 ? width : GESTURE_PANEL_WIDTH;
+    g_gheight = height > 0 ? height : GESTURE_PANEL_HEIGHT;
+    pthread_mutex_unlock(&g_tl);
+}
 
 static void gesture_read(gesture_props *g) {   // the fingers down now (or pressed since the last sample), in finger id order, at most 4
     memset(g, 0, sizeof *g);
     for (int id = 0; id < 16; id++) {
-        if ((g_gf[id].down || g_gf[id].pend) && g->n < 4) { g->pt[g->n][0] = clampi(g_gf[id].x, 1279); g->pt[g->n][1] = clampi(g_gf[id].y, 719); g->n++; }
+        if ((g_gf[id].down || g_gf[id].pend) && g->n < 4) {
+            g->pt[g->n][0] = clampi(g_gf[id].x, GESTURE_PANEL_WIDTH - 1);
+            g->pt[g->n][1] = clampi(g_gf[id].y, GESTURE_PANEL_HEIGHT - 1);
+            g->n++;
+        }
         g_gf[id].pend = 0;
     }
     for (int i = 0; i < g->n; i++) { g->mx += g->pt[i][0] / g->n; g->my += g->pt[i][1] / g->n; }
@@ -177,7 +190,21 @@ int gesture_fill(void *out, int n, uint64_t now_ns) {
     pthread_mutex_lock(&g_tl);
     gesture_sample(now_ns);
     int k = g_gw < 16 ? (int)g_gw : 16; if (k > n) k = n;
-    for (int i = 0; i < k; i++) memcpy((uint8_t *)out + 0x60 * (size_t)i, &g_gr[(g_gw - 1 - (uint64_t)i) % 16], 0x60);
+    for (int i = 0; i < k; i++) {
+        gesture_state s = g_gr[(g_gw - 1 - (uint64_t)i) % 16];
+        // Keep detection and thresholds in touch-panel coordinates. Return the history in one logical coordinate space.
+        s.x = (int64_t)s.x * g_gwidth / GESTURE_PANEL_WIDTH;
+        s.y = (int64_t)s.y * g_gheight / GESTURE_PANEL_HEIGHT;
+        s.dx = (int64_t)s.dx * g_gwidth / GESTURE_PANEL_WIDTH;
+        s.dy = (int64_t)s.dy * g_gheight / GESTURE_PANEL_HEIGHT;
+        s.vx *= (float)g_gwidth / GESTURE_PANEL_WIDTH;
+        s.vy *= (float)g_gheight / GESTURE_PANEL_HEIGHT;
+        for (int j = 0; j < s.npt; j++) {
+            s.pt[j][0] = (int64_t)s.pt[j][0] * g_gwidth / GESTURE_PANEL_WIDTH;
+            s.pt[j][1] = (int64_t)s.pt[j][1] * g_gheight / GESTURE_PANEL_HEIGHT;
+        }
+        memcpy((uint8_t *)out + sizeof s * (size_t)i, &s, sizeof s);
+    }
     pthread_mutex_unlock(&g_tl);
     return k;
 }

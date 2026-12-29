@@ -180,6 +180,55 @@ class I2iSat(Alu):
         self.assertEqual(m[-1] if m else None, '4294967168u')
 
 
+class Vote(Alu):
+    """VOTEU (0x886) writes the uniform predicate UPd and leaves the lane predicate of that number alone; VOTE (0x806) writes the lane predicate. nvdisasm reads 0x886 as
+    VOTEU.ANY UP0, P0 (CuAssembler's sm_86 records) and NAK encodes it with a uniform destination at 81..84. Ocarina of Time's 8692b34b521225be votes P6 into UP4 while P4
+    holds "stem 29 is an ancestor": written to P4, every stem of a moving plant added lane 29's vector. From upstream nxnative 95f9a6a9 (MIT)"""
+    VOTEU = (0x000fe20000000100, 0x00000000003f7886)   # VOTEU.ANY UP0, P0 (the game's, destination register URZ)
+    VOTE = (0x000fe20000000100, 0x0000000000ff7806)    # VOTE.ANY P0, P0 (destination register RZ)
+    FSETP = (0x000fca0003f1d000, 0x800000141300720b)   # FSETP.NEU.FTZ.AND P0, PT, R19, -R20, PT: P0 differs across a subgroup
+    MOV_P0 = (0x000fe20000000f00, 0x0000001300060202)  # @P0 MOV R6, R19: a lane guard
+    UR4_0 = (0x000fe20000000000, 0x0000003f00047c82)   # UMOV UR4, URZ
+    UR4_UP0 = (0x000fe20000000000, 0x0000123400040882)   # @UP0 UMOV UR4, 0x1234: a uniform guard
+    MOV_UR4 = (0x000fe20000000f00, 0x0000000400067c02)   # MOV R6, UR4
+
+    def test_voteu_writes_the_uniform_predicate(self):
+        msl = self.kept(self.FSETP, self.VOTEU, self.UR4_0, self.UR4_UP0, self.MOV_UR4, srcs=(19, 20))
+        self.assertIn('simd_any', msl)
+        self.assertNotIn('if (false)', msl)   # an unwritten predicate reads false, so the uniform guard never held
+
+    def test_voteu_leaves_the_lane_predicate(self):   # nothing reads UP0: the guards (the store's !P0 too) read the comparison, not the vote
+        self.assertNotIn('simd_any', self.kept(self.FSETP, self.VOTEU, self.MOV_P0, srcs=(6, 19, 20)))
+
+    def test_vote_writes_the_lane_predicate(self):
+        self.assertIn('simd_any', self.kept(self.FSETP, self.VOTE, self.MOV_P0, srcs=(6, 19, 20)))
+
+
+class ImadWideCarry(Alu):
+    """The carry out of IMAD.WIDE's 64-bit addition (Pd at 81..84): UIMAD.WIDE (0x0a5) writes the uniform predicate UPd and leaves the lane predicate of that number alone;
+    IMAD.WIDE (0x025) writes the lane predicate. No game met uses the uniform form's carry: the encodings are built from the fields the translator decodes, form 1
+    (0x2a5 / 0x225), a 24, b 32, c 64 (the pair c, c + 1), carry in off. From upstream nxnative 48c1154d (PR 1548, MIT)"""
+    R2UR_4 = (0x000fe200000e0000, 0x00000000130473c2)    # R2UR UR4, R19: uniform sources the translator cannot fold
+    R2UR_5 = (0x000fe200000e0000, 0x00000000140573c2)    # R2UR UR5, R20
+    UIMAD = (0x000fe20007800004, 0x00000005040672a5)     # UIMAD.WIDE.U32 UR6, UP0, UR4, UR5, UR4 (c = UR5:UR4)
+    IMAD = (0x000fe20007800013, 0x00000014130a7225)      # IMAD.WIDE.U32 R10, P0, R19, R20, R19 (c = R20:R19)
+    UR8_0 = (0x000fe20000000000, 0x0000003f00087c82)     # UMOV UR8, URZ
+    UR8_UP0 = (0x000fe20000000000, 0x0000123400080882)   # @UP0 UMOV UR8, 0x1234: a uniform guard
+    MOV_UR8 = (0x000fe20000000f00, 0x0000000800067c02)   # MOV R6, UR8
+    HIGH = 'mulhi('                                      # the high word of the multiply, which only the carry needs here
+
+    def test_uimad_wide_writes_the_uniform_predicate(self):
+        msl = self.kept(self.R2UR_4, self.R2UR_5, self.UIMAD, self.UR8_0, self.UR8_UP0, self.MOV_UR8, srcs=(19, 20))
+        self.assertIn(self.HIGH, msl)
+        self.assertNotIn('if (false)', msl)
+
+    def test_uimad_wide_leaves_the_lane_predicate(self):   # nothing reads UP0: the guard reads the comparison, and the multiply is dead
+        self.assertNotIn(self.HIGH, self.kept(Vote.FSETP, self.R2UR_4, self.R2UR_5, self.UIMAD, Vote.MOV_P0, srcs=(6, 19, 20)))
+
+    def test_imad_wide_writes_the_lane_predicate(self):
+        self.assertIn(self.HIGH, self.kept(Vote.FSETP, self.IMAD, Vote.MOV_P0, srcs=(6, 19, 20)))
+
+
 if __name__ == '__main__':
     unittest.main()
 

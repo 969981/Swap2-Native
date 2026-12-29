@@ -14,7 +14,7 @@ static VkBufferUsageFlags vka_guest_usage(int bda) {
            VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT | (bda ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0);
 }
 
-typedef struct { VkBuffer buf; VkDeviceMemory mem; void *mapped; int fd; } vka_fd_memory;
+typedef struct { VkBuffer buf; VkDeviceMemory mem; void *mapped; int fd; uint32_t type; } vka_fd_memory;   // type: the memory type vka_fd_create chose (virtual pool windows check that sparse buffers take it)
 
 static void vka_fd_destroy(vka_fns *f, VkDevice dev, vka_fd_memory *m) {
     if (m->fd >= 0) close(m->fd);
@@ -62,6 +62,7 @@ static VkResult vka_fd_create(vka_fns *f, VkPhysicalDevice pd, VkDevice dev, con
         (r = f->vkMapMemory(dev, out->mem, 0, VK_WHOLE_SIZE, 0, &out->mapped))) goto fail;
     VkMemoryGetFdInfoKHR gi = {VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = out->mem, .handleType = qi.handleType};
     if ((r = f->vkGetMemoryFdKHR(dev, &gi, &out->fd))) goto fail;
+    out->type = type;
     return VK_SUCCESS;
 fail:
     vka_fd_destroy(f, dev, out); return r;

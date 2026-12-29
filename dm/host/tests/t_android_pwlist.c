@@ -100,8 +100,29 @@ static void test_seeds(void) {
     (void)seeds;
 }
 
+// A graphics stage's images retyped for integer textures (vka_gkey.h vka_gkey_rt_set / _get; vka_draw.c img_retype_of, vka_pso.c pstate_fill): in the key's tex_u /
+// tex_s, which every list before 2026-12-28 has as zeros, so an old record is the pipeline with no retype and its layout fingerprint stays the same
+static void test_retype_key(void) {
+    vka_gkey k = key_tri(), k0 = k;
+    // Resident Evil Requiem's pixel shader c5bf5cf93cdedcf7: bindings 521 and 526 (fragment range 4: 512 + 9, 512 + 14) as uint; a vertex stage's binding 3 as sint
+    uint32_t fs[3] = {521u << 16 | 1, 526u << 16 | 1, 0}, vs[2] = {3u << 16 | 2, 0};
+    CHECK(vka_gkey_rt_set(&k, fs, 3) && vka_gkey_rt_set(&k, vs, 2), "the entries fit");
+    CHECK(k.tex_u[4] == (1ull << 9 | 1ull << 14) && k.tex_s[0] == 1ull << 3 && !k.tex_u[0] && !k.tex_s[4], "bits by range and binding (%#llx %#llx)", (unsigned long long)k.tex_u[4], (unsigned long long)k.tex_s[0]);
+    uint32_t b[16]; int n = vka_gkey_rt_get(&k, 4, b, 16);
+    CHECK(n == 2 && b[0] == fs[0] && b[1] == fs[1] && !b[2], "the fragment range's entries back in binding order");
+    n = vka_gkey_rt_get(&k, 0, b, 16); CHECK(n == 1 && b[0] == vs[0], "the vertex range's entry back");
+    CHECK(vka_gkey_rt_get(&k, 2, b, 16) == 0 && !b[0], "a range with none");
+    pwrec g = {.kind = VKA_PW_GFX, .klen = sizeof k, .key = {1, 2}};
+    CHECK(vka_pw_rec_ok(&g, (const uint8_t *)&k) && vka_pw_hash(&g, &k) != vka_pw_hash(&g, &k0), "a retyped record is usable and a key of its own");
+    vka_gkey kx = k0;
+    uint32_t far[2] = {(512u + 64) << 16 | 1, 0}, fmt[2] = {521u << 16 | 33u << 8 | 1, 0}, cls[2] = {521u << 16 | 3, 0}, rng[2] = {(5u * 128) << 16 | 1, 0};
+    CHECK(!vka_gkey_rt_set(&kx, far, 2) && !vka_gkey_rt_set(&kx, fmt, 2) && !vka_gkey_rt_set(&kx, cls, 2) && !vka_gkey_rt_set(&kx, rng, 2), "past bit 63, a format, another class or another range is refused");
+    CHECK(!memcmp(&kx, &k0, sizeof kx), "a refused set changes nothing");
+    kx.tex_u[1] = kx.tex_s[1] = 1; CHECK(vka_gkey_rt_get(&kx, 1, b, 16) == 0, "a binding in both masks is neither");
+}
+
 int main(void) {
-    test_records(); test_file(); test_seeds();
+    test_records(); test_file(); test_seeds(); test_retype_key();
     if (g_fail) { printf("t_android_pwlist: %d failures\n", g_fail); return 1; }
     printf("t_android_pwlist: ok\n");
     return 0;

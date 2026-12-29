@@ -74,14 +74,24 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // IPA Rd, a[addr] (0x326) or a[URa + addr] (0x526, the index a uniform register at 24..30): addr 64..72 in words, sample location 76..78 (default,
         // centroid, offset), frequency 78..80 (pass, constant, state). Like Maxwell's IPA.PASS, a perspective attribute is read divided by w: the shader
         // multiplies by 1 / a[0x7c] itself.
+        //
+        // IPA.OFFSET takes the offset from the pixel centre in Rb (32..40): x in bits 8..12 and y in bits 24..28, each a signed 4-bit count of 1/16 pixel
+        // (the halves of Mesa's nv50 / NAK s3.12 packing for interpolateAtOffset, which the hardware reads to 1/16; Resident Evil Requiem's 0acba930f6726dfb
+        // packs exactly these nibbles from its sample location table). The value IPA returns is affine in screen space (for a perspective attribute, the
+        // attribute over w), so the value at the offset is exactly v + ddx(v) * x + ddy(v) * y inside the primitive: no interpolate-at-offset operation is
+        // needed in the IR. The derivatives need the quad's other lanes, as the hardware's offset evaluation does not.
         public static void AIpa(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
             int addr = x.Bits(64, 72) << 2;
 
+            Operand offset = null;
+
             if (x.Bits(76, 78) == 2)
             {
-                throw AFail(context, "IPA at an offset");
+                int rb = x.Bits(32, 40);
+
+                offset = rb >= RegisterConsts.RegisterZeroIndex ? Const(0) : context.Copy(Register(rb, RegisterType.Gpr));   // (read before Rd is written: Rd may be Rb)
             }
 
             Operand idxAddress = null;
@@ -94,6 +104,17 @@ namespace Ryujinx.Graphics.Shader.Instructions
             IpaOp ipaOp = x.Bits(78, 80) == 1 ? IpaOp.Constant : IpaOp.Pass;
 
             EmitIpa(context, idxAddress, addr, ipaOp, RegisterConsts.RegisterZeroIndex, false, x.Rd);
+
+            if (offset != null && x.Rd < RegisterConsts.RegisterZeroIndex && ipaOp != IpaOp.Constant)
+            {
+                Operand v = Register(x.Rd, RegisterType.Gpr);
+                Operand ox = context.FPMultiply(context.IConvertS32ToFP32(context.ShiftRightS32(context.ShiftLeft(offset, Const(20)), Const(28))), ConstF(1f / 16f));
+                Operand oy = context.FPMultiply(context.IConvertS32ToFP32(context.ShiftRightS32(context.ShiftLeft(offset, Const(4)), Const(28))), ConstF(1f / 16f));
+                Operand ddx = context.Add(Instruction.Ddx, Local(), v);
+                Operand ddy = context.Add(Instruction.Ddy, Local(), v);
+
+                context.Copy(v, context.FPFusedMultiplyAdd(ddy, oy, context.FPFusedMultiplyAdd(ddx, ox, v)));
+            }
         }
 
         // Geometry and tessellation stages. OUT (opcode 0x124 in the ALU forms): Rd = the new output handle, Ra the old, the stream in the second source; 78..80 emit (1),
@@ -236,6 +257,17 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 }
             }
 
+            // The address is read once, before any result is written, the zeros of a false predicate too: the destination may be the address register (LDG.128 R0, [R0.64]; Unreal
+            // Engine 5.4's bounds-checked reads of its scene data, LDG.P R16, [R16 + UR4], which read at the table's start when R16 was zeroed first: every instance took the
+            // first one's transform, and Yoshi and the Mysterious Book's scene was black). After upstream nxnative 9507c221 (MIT)
+            (Operand[] los, Operand[] his) = (new Operand[count], new Operand[count]);
+
+            for (int index = 0; index < count; index++)
+            {
+                (Operand lo, Operand hi) = AGlobalAddress(context, x, 90, 32, index * 4);
+                (los[index], his[index]) = (context.Copy(lo), context.Copy(hi));
+            }
+
             Operand lblSkip = null;
 
             if (pred != null)
@@ -247,14 +279,6 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
                 lblSkip = Label();
                 context.BranchIfFalse(lblSkip, pred);
-            }
-
-            // The address is read once, before any result is written (the destination may be the address register: LDG.128 R0, [R0.64])
-            (Operand[] los, Operand[] his) = (new Operand[count], new Operand[count]);
-
-            for (int index = 0; index < count; index++)
-            {
-                (los[index], his[index]) = AGlobalAddress(context, x, 90, 32, index * 4);
             }
 
             for (int index = 0; index < count; index++)

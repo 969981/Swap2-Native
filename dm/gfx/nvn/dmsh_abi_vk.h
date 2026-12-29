@@ -37,7 +37,7 @@
 #define DMSH_VK_SET_POOL 1
 #define DMSH_VK_SETS 2
 // Set 0: stage s's resources have bindings s * DMSH_VK_STAGE_BINDINGS + n, n in the translator's order. Stages are numbered as NVN does: compute pipelines use stage 0's range
-#define DMSH_VK_STAGE_BINDINGS 64
+#define DMSH_VK_STAGE_BINDINGS 128   // Resident Evil Requiem's pixel shaders take up to 71 (64 until 2026-12-24)
 #define DMSH_VK_STAGE_VS 0
 #define DMSH_VK_STAGE_TCS 1              // NVN tess control (hull)
 #define DMSH_VK_STAGE_TES 2              // NVN tess evaluation (domain)
@@ -109,7 +109,8 @@
 #define DMSH_VK_MOD_MESH_COMPUTE 5       // task/mesh emulation without VK_EXT_mesh_shader
 #define DMSH_VK_MOD_MESH_VERTEX 6        // mesh output pulled by a conventional vertex stage
 #define DMSH_VK_MOD_MAX 6
-#define DMSH_VK_MESH_OUT 384             // auxiliary storage-buffer bindings, outside all guest stage ranges
+#define DMSH_VK_MESH_OUT 384             // auxiliary storage-buffer bindings: in the geometry stage's range (3 x 128), which no pipeline that binds them uses
+                                         // (a mesh pipeline: task and mesh in the TCS and VS ranges, fragment; the fallback's compute: range 0); test_vk_android_abi checks it
 #define DMSH_VK_MESH_PAYLOAD 385
 #define DMSH_VK_MESH_OFFSETS 386
 #define DMSH_VK_MESH_INFO 387
@@ -139,8 +140,13 @@
 #define DMSH_VK_F_GL_DEPTH 1024          // has the DMSH_VK_SPEC_GL_DEPTH constant
 #define DMSH_VK_F_ALPHA_TEST 2048        // has the DMSH_VK_SPEC_ALPHA_FUNC constant (every variant of the entry)
 #define DMSH_VK_F_VIEWPORT_CULL 4096     // emulated geometry passthrough that drops a primitive whose NVN viewport mask is 0; the mask's other bits are not routed to viewports
-#define DMSH_VK_F_MESH_PRIM 8192         // pixel shader with PerPrimitiveEXT inputs (the per-primitive outputs of the mesh programs it is drawn with): valid only in a mesh pipeline
+#define DMSH_VK_F_MESH_PRIM 8192         // pixel shader with PerPrimitiveEXT inputs (the per-primitive outputs of the mesh programs it is drawn with), or drawn with mesh programs
+                                         // that write the primitive ID: valid only in a mesh pipeline
                                          // (needs the device's meshShader feature); a mesh entry with the flag writes per-primitive outputs
+// The compute fallback of a mesh program that writes the primitive ID per primitive (BuiltIn PrimitiveId, PerPrimitiveEXT) hands it to the fragment stage as a flat int at
+// this location (vk_android_mesh.py _vertex); a pixel shader with DMSH_VK_F_MESH_PRIM reads its PrimitiveId input from there in that pipeline (vka_spv_mesh_primitive_id).
+// The last vec4 an Adreno's 124 fragment input components hold
+#define DMSH_VK_MESH_PRIMITIVE_ID_LOCATION 30
 #define DMSH_VK_F_MESH_FALLBACK 16384    // task/mesh compute variant; vin_mask is output block bytes, reserved is payload words | max primitives << 16 | points << 25
 
 // Vertex input / fragment output component types, 2 bits per location

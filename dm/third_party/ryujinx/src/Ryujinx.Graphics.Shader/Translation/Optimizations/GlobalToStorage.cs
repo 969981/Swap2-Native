@@ -10,6 +10,15 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
     static class GlobalToStorage
     {
         private const int DriverReservedCb = 0;
+        // nxnative: c1 holds the shader's own compiled constants (immediate tables the compiler emits; nvn: the program's c1 bytes), never a run-time address. When a base
+        // address is added from two constant buffer values, a c1 term is the offset: NVN2's push / stage constant root tables keep a storage buffer's base (c[24..31]) and the
+        // compiler adds an offset from c1 to it (Resident Evil Requiem's SDF compute cc1baed32a8ed2e1: c[25] + c1[0], c1[8], c1[16] = 0x8, 0x80c, 0x808, by UIMAD.WIDE), and the
+        // second operand, c1, was taken as the base: the buffer had no binding the host could fill, it was bound as null, its work counter never advanced and the GPU hung
+        private const int ShaderConstantsCb = 1;
+
+        // How likely a constant buffer slot is to hold a storage buffer's base address: the driver segment first, c1 never, any other bank between
+        private static int BaseRank(Operand cb) => cb.GetCbufSlot() == DriverReservedCb ? 2 : cb.GetCbufSlot() == ShaderConstantsCb ? 0 : 1;
+        private static int BaseRank(SearchResult r) => r.SbCbSlot == DriverReservedCb ? 2 : r.SbCbSlot == ShaderConstantsCb ? 0 : 1;
 
         enum LsMemoryType
         {
@@ -1368,8 +1377,9 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
 
             SearchResult directResult;
 
+            // nxnative: likewise when the second is c1 and the first is not (BaseRank): c1 holds an offset, never a base
             if (src1.Type == OperandType.ConstantBuffer && src2.Type == OperandType.ConstantBuffer &&
-                src1.GetCbufSlot() == DriverReservedCb && src2.GetCbufSlot() != DriverReservedCb)
+                BaseRank(src1) > BaseRank(src2))
             {
                 directResult = GetBaseAddressCbWithOffset(src1, src2, constOffset);
             }
@@ -1417,7 +1427,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                     return SearchResult.NotFound;
                 }
 
-                return r1.SbCbSlot == DriverReservedCb && r2.SbCbSlot != DriverReservedCb ? r1 : r2;
+                return BaseRank(r1) > BaseRank(r2) ? r1 : r2;   // nxnative: the driver segment's, and never c1's over another bank's
             }
 
             return r1.Found ? r1 : r2;

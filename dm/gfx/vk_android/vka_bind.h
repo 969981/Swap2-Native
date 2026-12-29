@@ -11,6 +11,11 @@
 #define VKA_NSTAGE 8                                         // NVN stages: 0 vertex, 1 fragment, 2 geometry, 3 tess control, 4 tess evaluation, 5 compute, 6 task, 7 mesh (NVN2)
 #define VKA_PUSH_SLOTS 8                                     // NVN2 push / stage constant root tables (c[24]..c[31])
 
+// c0 + 0x8e0 of an NVN2 mesh stage: the workgroup count of the first dimension of nvnCommandBufferDrawMeshTasks3D / 3DIndirect. A mesh program built for the 3D forms
+// takes its header word (the linear workgroup index) modulo this word to get its workgroup ID's first component, and gives 0xffffffff when the word is 0 (FINAL
+// FANTASY VII REBIRTH: 2,986 of its 3,414 mesh programs, the only word of c0 they read). A host offset, not in dmsh_abi.h: the translator reads c0 as it is and the
+// library's reflection names the offset (drv_reads), so nothing of the shader chain depends on it
+#define VKA_C0_MESH_GROUPS_X 0x8e0
 typedef struct { uint64_t addr, size; } vka_range;
 // What the draw path keeps of the NVN bindings, by NVN stage (the stage field of the bind records, as hle_nvn.c records them)
 typedef struct {
@@ -19,6 +24,7 @@ typedef struct {
     uint8_t push[2][VKA_PUSH_SLOTS][DMSH_PUSH_SIZE];         // NVN2 pushed constants: graphics (0), compute (1), by root table slot 0..7
     int tex_base, samp_base;           // the bound pools' bases, for handles read from memory at replay (nvn_mtl.m ubo_tex_id)
     uint32_t base_instance;            // the draw's base instance (c0 + DMSH_C0_BASE_INSTANCE)
+    uint32_t mesh_x;                   // an NVN2 3D mesh draw's first-dimension workgroup count (the mesh stage's c0 + VKA_C0_MESH_GROUPS_X); 0 for every other draw
     uint32_t dispatch[3];              // the dispatch's group counts (c0 + DMSH_C0_DISPATCH, and with nvn2 also c0 + DMSH_C0_DISPATCH_NVN2)
     uint32_t nvn2;                     // a Switch 2 game (NVN2): its compute reads the group counts at c0 + DMSH_C0_DISPATCH_NVN2. Set by the replay (vka_nvn2), not here: this file stays host-free
     uint32_t samples;                  // the pass's sample count (the pixel stage's sample table)

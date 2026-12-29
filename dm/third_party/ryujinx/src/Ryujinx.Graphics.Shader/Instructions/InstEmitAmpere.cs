@@ -138,6 +138,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         UReg,
         Imm,
         Cbuf,
+        BindlessCbuf,   // cx[URb][offset]: Bank holds URb, the uniform register pair with the constant buffer's handle (ABindlessConstant)
     }
 
     readonly struct ASrc
@@ -251,7 +252,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         {
             if (x.Bit(91))
             {
-                throw AFail(context, "constant buffer operand with its bank in a uniform register");
+                return new ASrc(AKind.BindlessCbuf, x.Bits(38, 54), x.Bits(32, 38), neg, abs);   // cx[URb][offset], URb at 32 where the register form has Rb
             }
 
             (int bank, int offset) = AMapC0(context, x.Bits(54, 59), x.Bits(38, 54));
@@ -259,11 +260,19 @@ namespace Ryujinx.Graphics.Shader.Instructions
             return new ASrc(AKind.Cbuf, offset, bank, neg, abs);
         }
 
+        // NVN's handle tables in c[2] and its compute tables in c[0] (dm/gfx/nvn/dmsh_abi.h DMSH_C2_* / DMSH_C0_*, which dm/tools/tests/test_dmsh_abi.py checks this line against)
+        private const int C2Tex = 0x20, C2Img = 0x120, C2ImgSlots = 8, C2SepTex = 0x168, C2Samp = 0x568, C2SepSlots = 128, C0CsUbo = 0x210, C0CsSsbo = 0x310;
+
         // NVN2 compute shaders lay out their driver constants in c[0] per shader (the control section counts them, QueryAmpereComputeC0Layout): from 0x10, up to eight
-        // push / stage constant root tables (control +0xa9..+0xb0, each rounded up to 0x10 bytes), then a 0x10-byte entry per uniform buffer slot, then one per storage
-        // buffer slot, then an 8-byte handle per texture slot, then per image slot. They are mapped to the places the build's reflection and the host know: root table k
-        // (0..7) to c[24 + k] (matching the graphics stages' c[24..31]), uniform slot r to c[0] + 0x210 + 0x10 r and storage slot s to c[0] + 0x310 + 0x10 s (NVN's
-        // compute tables), texture slot t to c[2] + 0x20 + 8 t and image slot i to c[2] + 0x120 + 8 i (NVN's handle tables). Other offsets stay.
+        // push / stage constant root tables (control +0xa9..+0xb0, each rounded up to 0x10 bytes), then a 0x10-byte entry per uniform buffer slot (+0xb1), then one per
+        // storage buffer slot (+0xb2), then an 8-byte handle per combined texture slot (+0xb3), per separate texture slot (+0xb4), per separate sampler slot (+0xb5) and
+        // per image slot (+0xb6). They are mapped to the places the build's reflection and the host know: root table k (0..7) to c[24 + k] (matching the graphics stages'
+        // c[24..31]), uniform slot r to c[0] + 0x210 + 0x10 r and storage slot s to c[0] + 0x310 + 0x10 s (NVN's compute tables), and the handles to NVN's tables in c[2]:
+        // combined texture t to 0x20 + 8 t, separate texture t to 0x168 + 8 t, separate sampler s to 0x568 + 8 s, image i to 0x120 + 8 i. The order of the last four
+        // is the shaders' own: Star Fox's compute shader at cs_shader.bin +0x105040 (+0xb3..+0xb6 = 4, 32, 13, 5) ORs separate texture words from c[0] 0x100..0x200 with
+        // separate sampler words from 0x200..0x268 into its TEX handles and writes the image at 0x288; Resident Evil Requiem's ORs them the same way (docs/reference/shaders.md,
+        // "NVN2 compute separate textures"). Mapped by the textures' order alone, separate texture t read image slot t and image i read image slot +0xb4 + i. Other offsets stay.
+        // layout: +0xb1, +0xb2, +0xb3, the size, the root tables' bytes (up to eight), then +0xb4, +0xb5, +0xb6 at 12..14 (absent: 0, the form before them)
         private static (int Bank, int Offset) AMapC0(EmitterContext context, int bank, int offset)
         {
             int[] layout = bank == 0 ? context.TranslatorContext.GpuAccessor.QueryAmpereComputeC0Layout() : null;
@@ -275,6 +284,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             int ubos = layout[0], ssbos = layout[1], textures = layout[2], size = layout[3];
             int nPush = Math.Min(8, layout.Length - 4);
+            int sepTextures = layout.Length >= 15 ? layout[12] : 0, sepSamplers = layout.Length >= 15 ? layout[13] : 0;
             int cur = 0x10;
             for (int k = 0; k < nPush; k++)
             {
@@ -288,26 +298,53 @@ namespace Ryujinx.Graphics.Shader.Instructions
             int ub = cur;
             int sb = ub + 0x10 * ubos;
             int hb = sb + 0x10 * ssbos;
-            int ib = hb + 8 * textures;
+            int tb = hb + 8 * textures;
+            int pb = tb + 8 * sepTextures;
+            int ib = pb + 8 * sepSamplers;
 
             if (offset >= ub && offset < sb)
             {
-                return (0, 0x210 + (offset - ub));
+                return (0, C0CsUbo + (offset - ub));
             }
 
             if (offset >= sb && offset < hb)
             {
-                return (0, 0x310 + (offset - sb));
+                return (0, C0CsSsbo + (offset - sb));
             }
 
-            if (offset >= hb && offset < ib)
+            if (offset >= hb && offset < tb)
             {
-                return (2, 0x20 + (offset - hb));
+                return (2, C2Tex + (offset - hb));
+            }
+
+            if (offset >= tb && offset < pb)
+            {
+                if (offset - tb >= 8 * C2SepSlots)
+                {
+                    throw AFail(context, $"NVN2 compute separate texture handle {(offset - tb) / 8} past the {C2SepSlots} slots of c[2]");
+                }
+
+                return (2, C2SepTex + (offset - tb));
+            }
+
+            if (offset >= pb && offset < ib)
+            {
+                if (offset - pb >= 8 * C2SepSlots)
+                {
+                    throw AFail(context, $"NVN2 compute separate sampler handle {(offset - pb) / 8} past the {C2SepSlots} slots of c[2]");
+                }
+
+                return (2, C2Samp + (offset - pb));
             }
 
             if (offset >= ib && offset < size)
             {
-                return (2, 0x120 + (offset - ib));
+                if (offset - ib >= 8 * C2ImgSlots)
+                {
+                    throw AFail(context, $"NVN2 compute image handle {(offset - ib) / 8} past the {C2ImgSlots} image slots of c[2]");
+                }
+
+                return (2, C2Img + (offset - ib));
             }
 
             return (bank, offset);
@@ -324,6 +361,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     return Register(s.Value, RegisterType.Uniform);
                 case AKind.Imm:
                     return Const(s.Value);
+                case AKind.BindlessCbuf:
+                    if ((s.Value & 3) != 0)
+                    {
+                        throw AFail(context, "unaligned bindless constant buffer operand");
+                    }
+
+                    return ABindlessConstant(context, s.Bank, Const(0), s.Value);
                 default:
                     if ((s.Value & 3) != 0)
                     {
@@ -342,8 +386,47 @@ namespace Ryujinx.Graphics.Shader.Instructions
                 AKind.Reg => s.Value == RegisterConsts.RegisterZeroIndex ? Const(0) : Register(s.Value + 1, RegisterType.Gpr),
                 AKind.UReg => s.Value == RegisterConsts.UniformZeroIndex ? Const(0) : Register(s.Value + 1, RegisterType.Uniform),
                 AKind.Imm => Const(s.Value < 0 ? -1 : 0),
+                AKind.BindlessCbuf => ABindlessConstant(context, s.Bank, Const(0), s.Value + 4),
                 _ => Cbuf(s.Bank, (s.Value >> 2) + 1),
             };
+        }
+
+        // A bindless constant buffer read (bit 91), cx[URb][index + offset]: URb and URb + 1 hold the buffer's 64-bit handle in the hardware's layout, bits 0..44 the address >> 4
+        // and 45..63 the size >> 4 (as NVK's nvk_bindless_cbuf). The game builds them itself: Resident Evil Requiem's pixel shaders load them with LDG.64 from its own buffers
+        // and move them into uniform registers (R2UR), then read their material's constants with LDC 0x582, ULDC or an ALU operand through them; 18,605 of its shaders
+        // did not translate without this. The host's own words a compute shader may take for one, its uniform entries in c[0] (DMSH_C0_CS_UBO), hold a plain address
+        // instead (Donkey Kong Bananza's compute shaders use them as one, ULDC.64 then LDG): a handle has a size, so a bit at 45 or above, which no guest address has, and a
+        // word without one is taken as the address itself (upstream nxnative reads its host words by the same rule, ucb_handle_addr). The word is a global load at the
+        // address plus the offset, through the memory pool table the shader walks for raw global memory (GlobalToStorage.cs: an address in no pool reads 0, so a wrong
+        // handle cannot fault); a read at or past a handle's size returns 0, as the hardware's does. Open: a handle of size 0 with an address (a slot the game left empty) is read as a plain address
+        // where the hardware returns 0; the two cannot be told apart here. After upstream nxnative ccd834e06a39 (PRAGMATA), which reads past the size
+        private static Operand ABindlessConstant(EmitterContext context, int ur, Operand index, int offset)
+        {
+            if (ur == RegisterConsts.UniformZeroIndex)
+            {
+                return Const(0);
+            }
+
+            Operand lo = Register(ur, RegisterType.Uniform);
+            Operand hi = Register(ur + 1, RegisterType.Uniform);
+
+            Operand size = context.ShiftLeft(context.ShiftRightU32(hi, Const(13)), Const(4));   // bits 45..63, << 4; at most 0x7ffff0
+            Operand isHandle = context.ICompareNotEqual(size, Const(0));
+
+            // A handle's address, 49 bits: (handle & (2^45 - 1)) << 4; a plain address as it is
+            Operand baseLo = context.ConditionalSelect(isHandle, context.ShiftLeft(lo, Const(4)), lo);
+            Operand baseHi = context.ConditionalSelect(isHandle,
+                context.BitwiseAnd(context.BitwiseOr(context.ShiftLeft(hi, Const(4)), context.ShiftRightU32(lo, Const(28))), Const(0x1ffff)), hi);
+
+            // The 64-bit sum with the offset sign-extended (an index plus a negative LDC offset): a negative one is past any handle's size, and moves a plain address down
+            Operand add = context.IAdd(index, Const(offset));
+            Operand sum = context.IAdd(baseLo, add);
+            Operand carry = context.ConditionalSelect(context.ICompareLessUnsigned(sum, baseLo), Const(1), Const(0));
+            Operand value = context.Load(StorageKind.GlobalMemory, sum, context.IAdd(context.IAdd(baseHi, context.ShiftRightS32(add, Const(31))), carry));
+
+            Operand inside = context.BitwiseOr(context.BitwiseNot(isHandle), context.ICompareLessUnsigned(add, size));
+
+            return context.ConditionalSelect(inside, value, Const(0));
         }
 
         private static Operand AFloat(EmitterContext context, ASrc s, Instruction fpType = Instruction.FP32)

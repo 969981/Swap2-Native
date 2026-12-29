@@ -37,10 +37,13 @@
 #include <fcntl.h>
 #include "vka_mapbudget.h"
 #include "vka_fd_alias.h"
+#include "vka_backwait.h"
+#include "vka_keepmap.h"   // Qualcomm's first CPU map, never taken down
 #include "vka_ahb_alias.h"
 #include "vka_fileback.h"
 #include "vka_capture.h"
 #include "vka_pend.h"   // give-backs running without the table's lock (Peanuts Native 2e6f2186, MIT)
+#include "vka_vpool_plan.h"   // vka_mem_segs's records (virtual pool windows, vka_vpool.c)
 
 static void fb_placed(uintptr_t lo, uintptr_t hi);           // File-backed pools (below): a placement took [lo, hi) from the file
 static void fb_gone(uintptr_t lo, uintptr_t hi, int back);   // a pool's range finalized (back 1: its pieces go back to anonymous memory) or released (0: dropped)
@@ -436,7 +439,8 @@ static __thread uint64_t t_place_bytes, t_pend_ns;   // this thread's bytes plac
 static int gwin_wanted(void);   // ("Guest window" below)
 static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
     VkDeviceSize n = hi - lo; seg_t s = {lo, hi, .refs = 1, .id = seg_id_new()}; VkResult r; uint64_t p0 = mono_ns(), p1, p2, p3, p4, p5;
-    vka_fd_memory exported = {.fd = -1}; vka_fd_undedicated = gwin_wanted();
+    VkDeviceSize whole = n; void *first = NULL;   // the memory's size; its first map, to be taken down here (vka_keepmap.h)
+    vka_fd_memory exported = {.fd = -1}; vka_fd_undedicated = gwin_wanted() || vka_vpool_wanted();   // (sparse buffers take only memory that names no buffer: the guest window, virtual pool windows)
     if (V.fd_alias == 2) {   // a hardware buffer (vka_ahb_alias.h): exported.mapped is the host's own first map of its descriptor, not the driver's
         if (g_ahb_ok < 0) g_ahb_ok = vka_ahb_load(vk.vkGetDeviceProcAddr, V.dev, &g_ahb);
         char why[200] = "a device call is missing";
@@ -461,6 +465,7 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
             if (n <= V.max_alloc || !V.max_alloc) VRED("pool memory %#lx+%#llx: vkAllocateMemory %d (%.2f GiB placed so far)", (unsigned long)lo, (unsigned long long)n, r, g_placed_bytes / 1073741824.0);
             vk.vkDestroyBuffer(V.dev, s.buf, NULL); return 0;
         }
+        whole = mr.size;
         vk.vkBindBufferMemory(V.dev, s.buf, s.mem, 0);
         vka_am_label((uint64_t)(uintptr_t)s.mem, "the placed segment of guest %#lx-%#lx (memory)", (unsigned long)lo, (unsigned long)hi);   // (DM_VK_ADDR_REPORT)
         vka_am_label((uint64_t)(uintptr_t)s.buf, "the placed segment of guest %#lx-%#lx (buffer)", (unsigned long)lo, (unsigned long)hi);
@@ -485,7 +490,7 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
             VkMemoryMapPlacedInfoEXT pi = {VK_STRUCTURE_TYPE_MEMORY_MAP_PLACED_INFO_EXT, .pPlacedAddress = (void *)lo};
             VkMemoryMapInfoKHR mi = {VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, .pNext = &pi, .flags = VK_MEMORY_MAP_PLACED_BIT_EXT, .memory = s.mem, .offset = 0, .size = V.placed_range ? n : VK_WHOLE_SIZE};
             void *q = NULL;
-            if (!(r = vk.vkMapMemory2KHR(V.dev, &mi, &q)) && q == (void *)lo) ok = 1;   // (the driver's own mmap: not marked, see swap_end_ok below)
+            if (!(r = vk.vkMapMemory2KHR(V.dev, &mi, &q)) && q == (void *)lo) { ok = 1; if (V.map_kept) first = p; }   // (the driver's own mmap: not marked, see swap_end_ok below)
             else {   // the range may be gone now: put anonymous pages back with the bytes, which the memory still holds
                 if (!r) unmap_placed(s.mem);
                 sw_hole_check(lo, n, 0, "pool memory");
@@ -505,6 +510,7 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
     swap_end_ok(ok && exact);   // (marked if it failed, a call failed, the runs were not all known or a snapshot was read meanwhile)
     swap_end();
     nvn_dirty_unhold();
+    if (first) vka_keepmap_drop(first, whole);
     if (ok && pf) prefault_line();
     if (replaced) fb_placed(lo, hi);   // (a file-backed piece under it: its pages were replaced with its bytes; its file range is punched)
     p5 = mono_ns();
@@ -560,10 +566,21 @@ static void detach(int i, segvec *v) {   // caller holds g_pl, and g_rw for writ
 static void bv_drop(VkBuffer b); static void gwin_idle(void);
 static void seg_free(const seg_t *s, int waited, uint64_t fence) {
     if (waited) gwin_idle();
+    if (waited && !vka_vpool_seg_gone(s->id)) waited = 0;   // virtual pool windows that bind its memory unbind it first (vka_vpool.c); not done: kept, as memory the GPU may still use
     if (waited) { if (s->fd_alias == 1) vk.vkUnmapMemory(V.dev, s->mem);   // (2, a hardware buffer: never mapped through Vulkan)
         bv_drop(s->buf); vk.vkDestroyBuffer(V.dev, s->buf, NULL); vk.vkFreeMemory(V.dev, s->mem, NULL); return; }
-    static _Atomic int nk; if (atomic_fetch_add(&nk, 1) < 8) VRED("giving back pool memory %#lx+%#zx: the GPU is not known to be done with it (fence %llu%s): its Vulkan memory is kept, not freed",
-                                                               (unsigned long)s->lo, (size_t)(s->hi - s->lo), (unsigned long long)fence, vka_hung() ? ", GPU hang" : " not reached in the hang time");
+    static _Atomic int nk; static _Atomic uint64_t kept; uint64_t all = atomic_fetch_add(&kept, s->hi - s->lo) + (s->hi - s->lo); int k = atomic_fetch_add(&nk, 1) + 1;
+    if (k <= 8 || !(k & 63)) VRED("giving back pool memory %#lx+%#zx: the GPU is not known to be done with it (fence %llu%s): its Vulkan memory is kept, not freed (%d so far, %.1f MiB)",
+                                  (unsigned long)s->lo, (size_t)(s->hi - s->lo), (unsigned long long)fence, vka_hung() ? ", GPU hang" : " not reached in the hang time", k, all / 1048576.0);
+}
+// The give-back's wait (vka_backwait.h): longer than one hang time only while the replay thread still works towards the fence
+static uint64_t replay_moved(void) { uint64_t ops, subs, ns, draws, pso; vka_exec_counts(&ops, &subs, &ns); mtl_stats(NULL, &draws); mtl_create_stats(NULL, &pso); return ops + subs + draws + pso; }
+static int back_wait(uint64_t fence) {
+    if (vka_wait_done(fence, 0)) return !vka_hung();
+    vkbw_t w = vkbw_begin(replay_moved(), vka_fence_queued(), fence); uint64_t t0 = mono_ns(); int tries = 0, ok;
+    while (!(ok = vka_wait_done(fence, vka_hang_ns())) && vkbw_again(&w, replay_moved(), vka_pso_frame_building(), vka_fence_queued(), fence, vka_hung())) tries++;
+    if (tries) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VLOG("a pool's give-back waited %.1f s for fence %llu, which the replay thread was still working towards: %s", (mono_ns() - t0) / 1e9, (unsigned long long)fence, ok ? "reached" : "not reached"); }
+    return ok && !vka_hung();
 }
 // The anonymous pages a give-back leaves are a fixed map at the range, with the guest block's name and flags (sw_mmap_fixed), with the bytes copied in from the temporary copy (only the pages that
 // held data: zero pages stay uncommitted). They used to be the temporary copy itself moved over the range with mremap, but moved pages keep their own offset, so they
@@ -574,7 +591,7 @@ static void *sw_mremap_to(void *from, size_t n, uintptr_t to) { long r = syscall
 static int unplace_mremap(void) { static int v = -1; if (v < 0) { v = VKA_ENV("DM_VK_UNPLACE_MREMAP", 0) != 0; if (v) VLOG("DM_VK_UNPLACE_MREMAP=1: pool memory given back is moved over its range with mremap (its maps do not merge with their neighbours)"); } return v; }
 static void unplace_at(const seg_t *sp, uint64_t fence) {   // fence: the GPU's last work that may use it (unplace: every fence reserved so far)
     seg_t s = *sp; size_t n = s.hi - s.lo;
-    int waited = vka_wait_done(fence, vka_hang_ns()) && !vka_hung();
+    int waited = back_wait(fence);
     nvn_dirty_hold((const void *)s.lo, n);   // (after the wait: see the note above prot_known; released after swap_end)
     prun pr[MAXRUN]; int npr = prot_runs(s.lo, s.hi, pr, MAXRUN), exact = prot_known(pr, &npr, s.lo, s.hi);
     int move = unplace_mremap();
@@ -758,31 +775,96 @@ void vka_mem_rec_thread(void) {
     void *tp = __builtin_thread_pointer(), *none = NULL;
     if (!atomic_load_explicit(&g_rlc_tp, memory_order_relaxed) && VKA_ENV("DM_VK_LC_GLOBAL", 1)) atomic_compare_exchange_strong(&g_rlc_tp, &none, tp);
 }
-static const seg_t *lookup(uintptr_t a, seg_t *tmp) {   // the segment holding a, or NULL
+// Windows of NVN virtual pools (vka_vpool.c): sparse buffers over a pool's own address range, bound to the physical pools' segments page by page. They are not
+// segments (no memory of their own, never in g_sg): only the GPU's lookups find them (gpu 1: vka_addr_run and so vka_gpu_addr_run, vka_addr_run_need), as a seg_t with
+// refs -2. vka_addr does not: its callers read the bytes at the address on the CPU too, and a virtual pool's range is not the CPU's (PROT_NONE on Android). Sorted, disjoint,
+// under g_rw; a window made or dropped bumps g_sg_gen (the lookup caches, raw global memory's table). A window's gaps are what the game maps there that it does not bind
+// (vka_vpool.c vw_gaps; all of it until its first binds): vka_addr_run does not answer from the window over one (vw_gap_hit), so vka_gpu_addr_run takes the page table's
+// first physical run there, as without windows. Gaps change without a g_sg_gen bump (they are read on every window hit, not cached)
+typedef struct { uintptr_t lo, hi; VkBuffer buf; VkDeviceAddress bda; uint64_t *gap; int ngap, whole; } vw_t;   // gap: ngap pairs [lo, hi), guest addresses, sorted
+static vw_t *g_vw; static int g_nvw, g_cvw;
+static _Atomic int g_vw_gappy;   // windows with gaps (0: vka_addr_run skips the check)
+static int vw_below(uintptr_t a) {   // the last window starting at or below a, or -1; caller holds g_rw
+    int lo = 0, hi = g_nvw - 1, hit = -1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (g_vw[m].lo <= a) { hit = m; lo = m + 1; } else hi = m - 1; }
+    return hit;
+}
+static int vw_find(uintptr_t a) { int k = vw_below(a); return k >= 0 && a < g_vw[k].hi ? k : -1; }   // the window holding a, or -1
+int vka_mem_vw_add(uintptr_t lo, uintptr_t hi, VkBuffer buf, VkDeviceAddress bda) {
+    pthread_rwlock_wrlock(&g_rw);
+    int ok = 1, i = 0;
+    for (; i < g_nvw && g_vw[i].lo < lo; i++) {}
+    if ((i < g_nvw && g_vw[i].lo < hi) || (i > 0 && g_vw[i - 1].hi > lo)) ok = 0;   // (overlaps one: never, the pools' reserved ranges are disjoint)
+    if (ok && g_nvw == g_cvw) { int c = g_cvw ? 2 * g_cvw : 64; vw_t *n = realloc(g_vw, (size_t)c * sizeof *n); if (n) { g_vw = n; g_cvw = c; } else ok = 0; }
+    if (ok) { memmove(&g_vw[i + 1], &g_vw[i], (size_t)(g_nvw - i) * sizeof *g_vw); g_vw[i] = (vw_t){lo, hi, buf, bda, .whole = 1}; g_nvw++; atomic_fetch_add(&g_vw_gappy, 1); atomic_fetch_add(&g_sg_gen, 1); }
+    pthread_rwlock_unlock(&g_rw);
+    return ok;
+}
+void vka_mem_vw_del(uintptr_t lo) {
+    pthread_rwlock_wrlock(&g_rw);
+    for (int i = 0; i < g_nvw; i++) if (g_vw[i].lo == lo) {
+        if (g_vw[i].whole || g_vw[i].ngap) atomic_fetch_sub(&g_vw_gappy, 1);
+        free(g_vw[i].gap); memmove(&g_vw[i], &g_vw[i + 1], (size_t)(g_nvw - i - 1) * sizeof *g_vw); g_nvw--; atomic_fetch_add(&g_sg_gen, 1); break;
+    }
+    pthread_rwlock_unlock(&g_rw);
+}
+int vka_mem_vw_gaps(uintptr_t lo, const uint64_t *gl, const uint64_t *gh, int n) {
+    uint64_t *g = n > 0 ? malloc((size_t)n * 2 * sizeof *g) : NULL;
+    if (n > 0 && !g) n = -1;
+    for (int i = 0; i < n; i++) { g[2 * i] = gl[i]; g[2 * i + 1] = gh[i]; }
+    pthread_rwlock_wrlock(&g_rw);
+    int k = vw_find(lo);
+    if (k >= 0 && g_vw[k].lo == lo) {
+        int was = g_vw[k].whole || g_vw[k].ngap, now = n != 0;
+        free(g_vw[k].gap); g_vw[k].gap = g; g = NULL; g_vw[k].ngap = n > 0 ? n : 0; g_vw[k].whole = n < 0;
+        if (now != was) atomic_fetch_add(&g_vw_gappy, now ? 1 : -1);
+    }
+    pthread_rwlock_unlock(&g_rw);
+    free(g);
+    return n >= 0 || !gl;
+}
+static int vw_gap_hit(uint64_t a, uint64_t n) {   // [a, a + n) of a window meets one of its gaps (or the window is gone)
+    pthread_rwlock_rdlock(&g_rw);
+    int k = vw_find((uintptr_t)a), hit = k < 0 || g_vw[k].whole;
+    if (!hit && g_vw[k].ngap) {
+        const uint64_t *g = g_vw[k].gap; int lo = 0, hi = g_vw[k].ngap;   // the first gap ending after a
+        while (lo < hi) { int m = (lo + hi) / 2; if (g[2 * m + 1] <= a) lo = m + 1; else hi = m; }
+        hit = lo < g_vw[k].ngap && g[2 * lo] < a + n;
+    }
+    pthread_rwlock_unlock(&g_rw);
+    return hit;
+}
+static const seg_t *lookup(uintptr_t a, seg_t *tmp, int gpu) {   // the segment holding a, or (gpu) the virtual pool window holding it; NULL none
     lcache *c;
     if (__builtin_thread_pointer() == atomic_load_explicit(&g_rlc_tp, memory_order_relaxed)) c = &g_rlc;
     else { c = t_lc; if (!c) c = t_lc = calloc(1, sizeof *c); }
     uint64_t gen = atomic_load_explicit(&g_sg_gen, memory_order_acquire);
     seg_t *e = c ? &c->s[blk_slot(a, 16, 10)] : NULL;
-    if (e && c->gen == gen && a >= e->lo && a < e->hi) return e->refs < 0 ? NULL : e;
+    if (e && c->gen == gen && a >= e->lo && a < e->hi) return e->refs == -1 || (e->refs == -2 && !gpu) ? NULL : e;
     if (pthread_rwlock_tryrdlock(&g_rw)) {   // contended: a table edit (or, under DM_VK_MEM_LOCK_WHOLE, a placement) holds it
         uint64_t t0 = mono_ns(); pthread_rwlock_rdlock(&g_rw);
         atomic_fetch_add_explicit(c == &g_rlc ? &g_lkw_rec_ns : &g_lkw_oth_ns, mono_ns() - t0, memory_order_relaxed);
     }
     gen = atomic_load_explicit(&g_sg_gen, memory_order_relaxed);
-    int i = sg_find(a); const seg_t *r = NULL;
+    int i = sg_find(a), w = -1; const seg_t *r = NULL;
     if (i >= 0 && a < g_sg[i].hi) {
         *tmp = g_sg[i]; r = tmp;
         if (c) { if (c->gen != gen) { memset(c->s, 0, sizeof c->s); c->gen = gen; } *e = g_sg[i]; }
-    } else if (c) {   // the gap a lies in, until the table changes (a placement there bumps g_sg_gen)
+    } else if (g_nvw && (w = vw_find(a)) >= 0) {   // a virtual pool's window (above)
+        *tmp = (seg_t){.lo = g_vw[w].lo, .hi = g_vw[w].hi, .buf = g_vw[w].buf, .bda = g_vw[w].bda, .refs = -2}; r = gpu ? tmp : NULL;
+        if (c) { if (c->gen != gen) { memset(c->s, 0, sizeof c->s); c->gen = gen; } *e = *tmp; }
+    } else if (c) {   // the gap a lies in, until the table changes (a placement there bumps g_sg_gen), clipped at the windows around it
         if (c->gen != gen) { memset(c->s, 0, sizeof c->s); c->gen = gen; }
         *e = (seg_t){.lo = i >= 0 ? g_sg[i].hi : 0, .hi = i + 1 < g_nsg ? g_sg[i + 1].lo : UINTPTR_MAX, .refs = -1};
+        int k = g_nvw ? vw_below(a) : -1;
+        if (k >= 0 && g_vw[k].hi > e->lo) e->lo = g_vw[k].hi;
+        if (k + 1 < g_nvw && g_vw[k + 1].lo < e->hi) e->hi = g_vw[k + 1].lo;
     }
     pthread_rwlock_unlock(&g_rw);
     return r;
 }
 int vka_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, VkDeviceAddress *bda) {
-    seg_t tmp; const seg_t *g = lookup((uintptr_t)addr, &tmp);
+    seg_t tmp; const seg_t *g = lookup((uintptr_t)addr, &tmp, 0);
     int ok = g && addr + len <= g->hi;
     if (ok) { if (buf) *buf = g->buf; if (off) *off = addr - g->lo; if (bda) *bda = g->bda ? g->bda + (addr - g->lo) : 0; }
     return ok;
@@ -817,7 +899,10 @@ void vka_mem_describe_gpu(uint64_t va, char *out, size_t n) {
         if (va >= b && va < e) { hit = k; break; }
         if (va >= e && va - e < gap) { gap = va - e; near = k; }
     }
-    if (hit >= 0) snprintf(out, n, "in placed segment [%#lx-%#lx] (device %#llx, +%#llx; refs %d)", (unsigned long)g_sg[hit].lo, (unsigned long)g_sg[hit].hi,
+    int vw = -1; for (int k = 0; hit < 0 && k < g_nvw; k++) if (g_vw[k].bda && va >= g_vw[k].bda && va < g_vw[k].bda + (g_vw[k].hi - g_vw[k].lo)) { vw = k; break; }
+    if (vw >= 0) snprintf(out, n, "in a virtual pool window [%#lx-%#lx] (device %#llx, +%#llx: guest %#llx)", (unsigned long)g_vw[vw].lo, (unsigned long)g_vw[vw].hi,
+                          (unsigned long long)g_vw[vw].bda, (unsigned long long)(va - g_vw[vw].bda), (unsigned long long)(g_vw[vw].lo + (va - g_vw[vw].bda)));
+    else if (hit >= 0) snprintf(out, n, "in placed segment [%#lx-%#lx] (device %#llx, +%#llx; refs %d)", (unsigned long)g_sg[hit].lo, (unsigned long)g_sg[hit].hi,
                            (unsigned long long)g_sg[hit].bda, (unsigned long long)(va - g_sg[hit].bda), g_sg[hit].refs);
     else if (near >= 0) snprintf(out, n, "no placed segment's buffer (%d segments; the nearest below, [%#lx-%#lx] device %#llx, ends %#llx before: an image, a freed segment or the driver's memory)",
                                  g_nsg, (unsigned long)g_sg[near].lo, (unsigned long)g_sg[near].hi, (unsigned long long)g_sg[near].bda, (unsigned long long)gap);
@@ -825,20 +910,31 @@ void vka_mem_describe_gpu(uint64_t va, char *out, size_t n) {
     pthread_rwlock_unlock(&g_rw);
 }
 uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
-    seg_t tmp; const seg_t *g = lookup((uintptr_t)addr, &tmp); uint64_t n = 0;
-    if (g) { n = g->hi - addr; if (n > len) n = len; *buf = g->buf; *off = addr - g->lo; }
+    seg_t tmp; const seg_t *g = lookup((uintptr_t)addr, &tmp, 1); uint64_t n = 0;
+    if (g) {
+        n = g->hi - addr; if (n > len) n = len;
+        if (g->refs == -2 && atomic_load_explicit(&g_vw_gappy, memory_order_relaxed) && vw_gap_hit(addr, n ? n : 1)) return 0;   // (a window's gap: the page table, vka_gpu_addr_run)
+        *buf = g->buf; *off = addr - g->lo;
+    }
     return n;
 }
 // A GPU address the game binds as a buffer (Banana Native v0.3.52 #588): a placed segment's, or one in an NVN sparse (virtual) pool, which no segment holds: its address
 // runs through the pool's page table to the physical pool's bytes (hle_nvn.c nvn_sparse_run: the physical address of addr and how many bytes from it are one contiguous
 // physical run, a hole or another run ending it, since one VkBuffer cannot span both), which are placed and bound instead. Weak: a host without the page-table lookup
 // (or the replay tools) resolves placed segments only, as vka_addr_run
+// With virtual pool windows (vka_vpool.c) a pool whose buffers the GPU reads has its whole range in windows, found by vka_addr_run above (holes read 0). A pool reached
+// here without one (its buffer address came by another way than the calls hle_nvn.c watches) gets its windows from the next submission on (nvn_vpool_promote); this one
+// takes its first physical run, as before
 uint64_t nvn_sparse_run(uint64_t addr, uint64_t len, uint64_t *physical) __attribute__((weak));
+int nvn_vpool_promote(uint64_t addr) __attribute__((weak));
 uint64_t vka_gpu_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) {
     uint64_t run = vka_addr_run(addr, len, buf, off);
     if (run || !len || !nvn_sparse_run || !VKA_ENV("DM_VK_SPARSE_RUN", 1)) return run;
     uint64_t physical = 0, mapped = nvn_sparse_run(addr, len, &physical);
     if (!mapped) return 0;
+    if (nvn_vpool_promote && mtl_vpool_live() && nvn_vpool_promote(addr)) {
+        static _Atomic int np; if (atomic_fetch_add(&np, 1) < 4) VLOG("virtual pool at %#llx: the GPU is given a buffer in it that no buffer address call gave out: its windows are made from the next submission on", (unsigned long long)addr);
+    }
     mtl_pool_need((const void *)(uintptr_t)physical, mapped, "a buffer in an NVN virtual pool");
     run = vka_addr_run(physical, mapped, buf, off);
     static _Atomic int logged;
@@ -852,6 +948,17 @@ uint64_t vka_addr_run_need(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceS
     return r;
 }
 int vka_gpu_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) { return len != 0 && vka_gpu_addr_run(addr, len, buf, off) == len; }
+// Commands that take a buffer and an offset (indirect arguments, the indirect count, buffer <-> texture copies, a joined draw's uniform buffers): with virtual pool
+// windows on, an address in a virtual pool resolves (its window, or a gap's first physical run); off, they look up placed segments only (vka_addr), as before
+int vka_gpu_view(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) { return vka_vpool_on() ? vka_gpu_addr(addr, len, buf, off) : vka_addr(addr, len, buf, off, NULL); }
+int vka_gpu_addr_bda(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, VkDeviceAddress *bda) {
+    if (!vka_vpool_on()) return vka_addr(addr, len, buf, off, bda);
+    if (!vka_gpu_addr(addr, len, buf, off)) return 0;
+    seg_t tmp; const seg_t *g = lookup((uintptr_t)addr, &tmp, 1);
+    *bda = g && g->buf == *buf && g->bda ? g->bda + *off : 0;
+    if (!*bda && V.bda && *buf) { VkBufferDeviceAddressInfo ai = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = *buf}; VkDeviceAddress b = vk.vkGetBufferDeviceAddress(V.dev, &ai); *bda = b ? b + *off : 0; }
+    return 1;
+}
 
 // ---------- Texel buffer views ----------
 // A buffer texture (NVN_TEXTURE_TARGET_BUFFER) bound to a uniform or storage texel buffer binding (vka_draw.c stage_writes) is a VkBufferView over the placed segment that
@@ -1068,7 +1175,19 @@ void vka_mem_window_sub(void) {
     if (g_gw.state != 1 || g_gw.gen == atomic_load_explicit(&g_sg_gen, memory_order_relaxed) || vka_hung()) return;
     pthread_rwlock_rdlock(&g_rw); gwin_sync(); pthread_rwlock_unlock(&g_rw);
 }
-// The placed segments in address order (raw global memory's table, vka_draw.c gmem_map), those in a guest window as one: at most max, the count returned
+// The entries ns of (sl, sh, sb) and the virtual pool windows (g_vw, each one entry: its holes read 0 through it) in address order into (lo, hi, bda), at most max:
+// the entries first, windows in the room left (vpp_merge; the windows left out keep their pools on first-run bindings for raw memory). Caller holds g_rw. The windows
+// lie in the pools' own reserved ranges, outside every segment
+static int vw_merge(const uint64_t *sl, const uint64_t *sh, const uint64_t *sb, int ns, uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
+    static uint64_t *t; static int ct;   // (the replay thread alone, as vka_mem_chunks)
+    if (ct < g_nvw) { free(t); ct = g_nvw + 64; t = malloc((size_t)ct * 3 * sizeof *t); if (!t) ct = 0; }
+    int nw = t ? g_nvw : 0, drop = 0;
+    for (int i = 0; i < nw; i++) { t[i] = g_vw[i].lo; t[ct + i] = g_vw[i].hi; t[2 * ct + i] = g_vw[i].bda; }
+    int n = vpp_merge(sl, sh, sb, ns, t, t + ct, t + 2 * ct, nw, lo, hi, bda, max, &drop);
+    if (drop || nw < g_nvw) VRED_ONCE("raw global memory's table: %d virtual pool windows left out (%d entries at most): their pools' raw loads and stores find nothing", drop + g_nvw - nw, max);
+    return n;
+}
+// The placed segments in address order (raw global memory's table, vka_draw.c gmem_map), those in a guest window as one, and the virtual pool windows: at most max, the count returned
 int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
     gwin_make();
     pthread_rwlock_rdlock(&g_rw);
@@ -1081,11 +1200,20 @@ int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
             int n = vka_gwin_runs(tl, th, tb, on, k, g_gw.base, g_gw.bda);
             static int lvl; int l = k >= 4000 ? 4 : k >= 2000 ? 3 : k >= 1000 ? 2 : k >= 100 ? 1 : 0;
             if (l > lvl) { lvl = l; VLOG("guest window: %d of %d placed segments, %d table entries; %llu bind batches, %llu binds, %.1f ms", in, k, n, (unsigned long long)g_gw_batches, (unsigned long long)g_gw_binds, g_gw_ns / 1e6); }
-            if (n <= max) { memcpy(lo, tl, (size_t)n * 8); memcpy(hi, th, (size_t)n * 8); memcpy(bda, tb, (size_t)n * 8); pthread_rwlock_unlock(&g_rw); return n; }
+            if (n <= max) {   // (more: the list of segments below, as before windows)
+                int m = g_nvw ? vw_merge(tl, th, tb, n, lo, hi, bda, max) : n;
+                if (!g_nvw) { memcpy(lo, tl, (size_t)n * 8); memcpy(hi, th, (size_t)n * 8); memcpy(bda, tb, (size_t)n * 8); }
+                pthread_rwlock_unlock(&g_rw); return m;
+            }
         }
     }
     int n = 0, i = 0; for (; i < g_nsg && n < max; i++) if (g_sg[i].bda) { lo[n] = g_sg[i].lo; hi[n] = g_sg[i].hi; bda[n] = g_sg[i].bda; n++; }
     if (n == max && n < g_nsg) VRED_ONCE("more than %d placed segments: raw global memory sees the first %d", max, max);
+    if (g_nvw && n < max) {   // the windows in the room left (vw_merge: the segments are what the table held before windows)
+        static uint64_t *ts; static int cts;   // (the replay thread alone)
+        if (cts < n) { free(ts); cts = n + 1024; ts = malloc((size_t)cts * 3 * sizeof *ts); if (!ts) cts = 0; }
+        if (ts) { memcpy(ts, lo, (size_t)n * 8); memcpy(ts + cts, hi, (size_t)n * 8); memcpy(ts + 2 * cts, bda, (size_t)n * 8); n = vw_merge(ts, ts + cts, ts + 2 * cts, n, lo, hi, bda, max); }
+    }
     if (VKA_ENV("DM_VK_GMEM_LOG", 0)) {
         static int last_n, last_all; int all = 0; for (int k = 0; k < g_nsg; k++) if (g_sg[k].bda) all++;
         if (n != last_n || all != last_all) { last_n = n; last_all = all;
@@ -1094,6 +1222,17 @@ int vka_mem_chunks(uint64_t *lo, uint64_t *hi, uint64_t *bda, int max) {
     pthread_rwlock_unlock(&g_rw);
     return n;
 }
+
+// The placed segments a virtual pool window may bind (vka_vpool.c): host range, id and memory (at offset 0 of the range), in address order; hardware buffer segments
+// (V.fd_alias 2) are left out, a sparse buffer cannot take them. At most max written; → how many there are
+int vka_mem_segs(vpp_seg *s, VkDeviceMemory *m, int max) {
+    pthread_rwlock_rdlock(&g_rw);
+    int n = 0;
+    for (int i = 0; i < g_nsg; i++) if (g_sg[i].fd_alias != 2 && g_sg[i].mem) { if (n < max) { s[n] = (vpp_seg){g_sg[i].lo, g_sg[i].hi, g_sg[i].id}; m[n] = g_sg[i].mem; } n++; }
+    pthread_rwlock_unlock(&g_rw);
+    return n;
+}
+void vka_mem_bv_drop(VkBuffer b) { bv_drop(b); }   // a virtual pool window's texel buffer views, before the window is destroyed
 
 // ---------- Pools ----------
 // A pool becomes placed memory when the GPU is first given an address in it (mtl_pool_need: a buffer made on it, its buffer address, a texture's address, a linear texture,
@@ -1273,8 +1412,13 @@ static uint64_t parts_grow(const pool_ent *pe, seglist *l, uintptr_t *lo, uintpt
     free(slo); free(refs);
     if (!n) return 0;
     segvec v = {0}; uint64_t f = 0;
+    // A part a virtual pool window binds is not given back (vka_vpool.c): the submission being recorded may read it through the window, and a give-back would leave it a
+    // hole there until the next sync. Checked with the windows' lock held from here to the detach, so no sync binds a part in between (g_pl, then it, then g_rw)
+    vka_vpool_lock();
     pthread_rwlock_wrlock(&g_rw);
-    if (grow_quiet(pe)) {
+    int pinned = 0;
+    for (int j = 0; j < l->n && !pinned; j++) { int k = sg_find(l->lo[j]); if (!(g_sg[k].hi <= *lo || g_sg[k].lo >= *hi) && vka_vpool_seg_bound_locked(g_sg[k].id)) pinned = 1; }
+    if (!pinned && grow_quiet(pe)) {
         f = pe->f0;
         for (int j = 0; j < l->n;) {
             int k = sg_find(l->lo[j]);
@@ -1283,6 +1427,7 @@ static uint64_t parts_grow(const pool_ent *pe, seglist *l, uintptr_t *lo, uintpt
         }
     }
     pthread_rwlock_unlock(&g_rw);
+    vka_vpool_unlock();
     if (!v.n) return 0;
     was->s = malloc((size_t)v.n * sizeof *v.s); if (was->s) { memcpy(was->s, v.s, (size_t)v.n * sizeof *v.s); was->n = v.n; }
     pthread_mutex_unlock(&g_pl); unplace_all_at(&v, f); pthread_mutex_lock(&g_pl);   // (f 0: no submission yet: the last reserved, as any give-back)
@@ -1599,7 +1744,9 @@ static int join(int k0, int k1, seglist *l) {
     // The old memory freed before the new is mapped over its range: the Adreno driver's vkFreeMemory takes the placed range down even after an unmap with
     // VK_MEMORY_UNMAP_RESERVE_BIT_EXT (unplace), so freed later it would take the new map down. The queue is idle: nothing on the GPU uses it
     gwin_idle();
-    for (int i = 0; i < cnt; i++) { unmap_placed(old[i].mem); bv_drop(old[i].buf); vk.vkDestroyBuffer(V.dev, old[i].buf, NULL); vk.vkFreeMemory(V.dev, old[i].mem, NULL); }
+    // Virtual pool windows unbind the parts first and bind the joined segment at the sync right after the joins (vka_exec.c); a part whose unbinds were not made
+    // keeps its memory (not freed: a window may still bind it), and a later sync unbinds it
+    for (int i = 0; i < cnt; i++) { int un = vka_vpool_seg_gone(old[i].id); unmap_placed(old[i].mem); bv_drop(old[i].buf); vk.vkDestroyBuffer(V.dev, old[i].buf, NULL); if (un) vk.vkFreeMemory(V.dev, old[i].mem, NULL); }
     sw_hole_check(lo, n, 1, "joining pool memory");
     int ok = 0;
     for (int t = 0; t < 2 && !ok; t++) {
@@ -1609,6 +1756,7 @@ static int join(int k0, int k1, seglist *l) {
         if (!(r = vk.vkMapMemory2KHR(V.dev, &mi, &q)) && q == (void *)lo) ok = 1;
         else if (!r) unmap_placed(s.mem);
     }
+    if (ok && V.map_kept) vka_keepmap_drop(p, mr.size);
     // The parts are freed and the bytes are only in the new memory: without its map the CPU would lose them (as compact)
     if (!ok) die("joining pool memory %#lx+%#zx: the placed map failed (%d) after its parts were freed", (unsigned long)lo, n, r);
     prefault(lo, hi);   // before any protection splits it (see prefault)

@@ -62,6 +62,15 @@ int main(void) {
     srand(7);
     for (int r = 0; r < 3000; r++) { int i = rand() % x->n; retire(NULL, i); int from = tbi_drop(x, i); if (from >= 0) own[i] = own[from]; }
     CHECK(x->n == TBI_MAX - 3000 && consistent(x), "dropping at random keeps every image found at its own index");
+    // whether a copy still holds (tbs_check, once a frame)
+    { tbs_t t = {0};
+      CHECK(!tbs_check(&t, 7) && tbs_check(&t, 7) && tbs_check(&t, 7), "memory that never changed is copied once");
+      CHECK(!tbs_check(&t, 8), "changed memory is copied");
+      int c = 0; for (int f = 0; f < TBS_SETTLE - 1; f++) c += !tbs_check(&t, 8);
+      CHECK(c == TBS_SETTLE - 1 && tbs_check(&t, 8), "and then every frame until it has settled");
+      tbs_moved(&t); CHECK(!tbs_check(&t, 8), "a GPU write noted over it starts that again, the hash not changed yet");
+      tbs_t g = {0}; tbs_check(&g, 1); c = 0; for (uint64_t f = 2; f < 60; f++) c += !tbs_check(&g, f / 3);   // written by the GPU each frame, landing three frames at a time
+      CHECK(c == 58, "memory in motion is copied every frame, those too in which nothing new has landed"); }
     printf(fails ? "t_android_tbuf_index: %d of %d FAILED\n" : "t_android_tbuf_index: %d checks OK\n", fails ? fails : checks, checks);
     free(x); return fails != 0;
 }
