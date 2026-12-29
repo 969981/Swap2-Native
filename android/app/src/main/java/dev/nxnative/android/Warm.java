@@ -48,6 +48,16 @@ final class Warm {
         try { File p = f.getParentFile(); if (p != null) p.mkdirs(); Files.write(f.toPath(), stamp(c, id, pack).getBytes(StandardCharsets.UTF_8)); } catch (IOException e) { /* asked again next time */ }
     }
 
+    /**
+     * How long the warm before a game may take: DM_VK_WARM_MAX_S seconds (the last line of the environment that names it), default 300, 0 no limit. Five minutes is about
+     * what the longest list known takes to compile on a phone of the day; a slower phone or driver goes on at the next Play and beside the game
+     */
+    static long maxMs(List<String> env) {
+        long s = 300;
+        for (String kv : env) if (kv.startsWith("DM_VK_WARM_MAX_S=")) try { s = Long.parseLong(kv.substring(17).trim()); } catch (NumberFormatException e) { /* the default */ }
+        return Math.max(0, s) * 1000;
+    }
+
     private static String read(File f) {
         try { return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8); } catch (IOException e) { return null; }
     }

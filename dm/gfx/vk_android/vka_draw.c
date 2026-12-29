@@ -500,6 +500,11 @@ static int rp_begin(const p_set_rt *rt, int has_rt, const vka_dstate *d, const v
     memset(&R, 0, sizeof R);
     if (has_rt) R.rt = *rt; R.has_rt = has_rt; R.srate = srk;
     int n = has_rt ? (rt->n < 8 ? rt->n : 8) : 0;
+    // The targets' images with their views' formats in their lists, before any view of them is made (making one again replaces its views)
+    for (int i = 0; i < n; i++) if (rt->color[i]) {
+        vka_img *im = vka_tex_get(rt->color[i], g_cb); vka_fmt f;
+        if (im && rt->has_cview[i] && rt->cview[i].set_format && vka_fmt_of(rt->cview[i].format, &f) && f.kind < 3) vka_tex_relist(im, f.view, g_cb);
+    }
     for (int i = 0; i < n; i++) {
         ca[i] = (VkRenderingAttachmentInfo){VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
         R.cf[i] = VK_FORMAT_UNDEFINED;
@@ -1594,7 +1599,7 @@ static int make_images(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], in
         if (tbuf_imgs(st, dry)) { any = 1; if (dry) return 1; }
         const vka_res *r = g_wk.r[st];
         for (int i = 0; i < g_wk.n[st]; i++) if ((r[i].what == VKA_R_TEX || r[i].what == VKA_R_IMG) && r[i].tid
-                                                 && (vka_tex_id_pending_rec(r[i].tid, r[i].dim) || (r[i].what == VKA_R_IMG && vka_tex_id_storage_pending(r[i].tid)))) {   // (an image remade with storage use copies its content: outside the pass)
+                                                 && (vka_tex_id_pending_rec(r[i].tid, r[i].dim) || (r[i].what == VKA_R_IMG && (vka_tex_id_storage_pending(r[i].tid) || vka_tex_id_relist_pending(r[i].tid, r[i].dim, 1))))) {   // (an image remade with storage use copies its content: outside the pass)
             any = 1; if (dry) return 1;
             vka_tex_id_view(r[i].tid, g_cb, r[i].dim, wbf_view_of_binding(r[i].what == VKA_R_IMG, r[i].flags, DMSH_VK_BF_RW), NULL);
         }

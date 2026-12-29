@@ -567,6 +567,10 @@ $(B)/t_android_texlimit: t_android_texlimit.c $(VKA)/vka_texlimit.h | $(B)
 run: $(B)/t_android_softtex
 $(B)/t_android_softtex: t_android_softtex.c $(VKA)/vka_softtex.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_softtex.c
+# When an image is made again with a view's format in its format list, and when a draw ends its pass for it (vka_relist.h; vka_tex.c img_relist, vka_tex_id_relist_pending)
+run: $(B)/t_android_relist
+$(B)/t_android_relist: t_android_relist.c $(VKA)/vka_relist.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_relist.c
 # WriteTexels region copies and band re-uploads (vka_texregion.h; vka_tex.c mtl_tex_write_region, reg_drain, upload_bands_tracked, img_edges_*; Banana Native 818f6317, MIT):
 # the region plan with soft levels and block alignment, overlapping writes, the shared end blocks of a storage, bands and their runs
 run: $(B)/t_android_texregion

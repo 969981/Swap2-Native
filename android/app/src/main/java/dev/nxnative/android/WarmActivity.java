@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
@@ -25,8 +26,9 @@ import java.util.Locale;
  * The pipeline warm, in a process of its own (":warm"): the game's prewarm list compiled into its pipeline cache with the game closed (Native.warm, vka_warm.c), so the
  * game's first minutes do not stop for compiles. Started by Play when the game's last complete warm is not for this driver, library, host and system build (Warm.wanted);
  * the game then starts when it ends. "Play now" stops it early: the compiles under way finish, what was made is saved, and the game starts (its own prewarm goes on with
- * the rest, as before). Its log is logs/&lt;title ID&gt;-warm-&lt;time&gt;.log. The process ends with the screen: the Vulkan device and the driver's memory go with it
- * before the game's process starts its own.
+ * the rest, as before). Before a game it also stops by itself after Warm.maxMs: a long list on a cold cache takes many minutes (Ocarina of Time's 3,666 keys were not done
+ * in ten on the POCO F7 Ultra, 2026-12-28). A warm stopped either way writes no record, so the next Play goes on where it stopped. Its log is
+ * logs/&lt;title ID&gt;-warm-&lt;time&gt;.log. The process ends with the screen: the Vulkan device and the driver's memory go with it before the game's process starts its own.
  * Extras: title_id, name, game, pack, frontend (as GameActivity's), play (start the game at the end).
  */
 public final class WarmActivity extends Activity {
@@ -35,6 +37,7 @@ public final class WarmActivity extends Activity {
     private ProgressBar bar;
     private Button now;
     private volatile boolean running, stopping;
+    private long endAt;   // SystemClock.elapsedRealtime at which the warm stops by itself, 0: never
     private String id;
     private File pack;
 
@@ -50,7 +53,10 @@ public final class WarmActivity extends Activity {
         TextView title = new TextView(this);
         title.setText(getString(R.string.s2_warm_title, name)); title.setTextColor(Color.WHITE); title.setTextSize(22); title.setGravity(Gravity.CENTER);
         TextView explain = new TextView(this);
-        explain.setText(R.string.s2_warm_explain); explain.setTextColor(Color.rgb(190, 200, 192)); explain.setTextSize(15); explain.setGravity(Gravity.CENTER); explain.setPadding(0, p / 2, 0, p / 2);
+        List<String> env = Warm.env(this, id);
+        long max = play ? Warm.maxMs(env) : 0;   // (asked for without a game to open: as long as it takes)
+        if (max > 0) endAt = SystemClock.elapsedRealtime() + max;
+        explain.setText(max > 0 ? getString(R.string.s2_warm_explain) + " " + getString(R.string.s2_warm_limit, (int) Math.max(1, Math.round(max / 60000.0))) : getString(R.string.s2_warm_explain)); explain.setTextColor(Color.rgb(190, 200, 192)); explain.setTextSize(15); explain.setGravity(Gravity.CENTER); explain.setPadding(0, p / 2, 0, p / 2);
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); bar.setIndeterminate(true);
         line = new TextView(this); line.setTextColor(Color.WHITE); line.setTextSize(16); line.setGravity(Gravity.CENTER); line.setPadding(0, p / 2, 0, p / 2);
         now = new Button(this); now.setText(play ? R.string.s2_warm_play_now : R.string.s2_warm_stop);
@@ -62,7 +68,6 @@ public final class WarmActivity extends Activity {
         Ui.immersive(this);   // full screen, as the game's: no navigation bar over the text
         try { Native.load(id); } catch (IllegalStateException e) { finishWith(e.getMessage(), false); return; }
         File log = new File(LogProvider.dir(this), id + "-warm-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date()) + ".log");
-        List<String> env = Warm.env(this, id);
         line.setText(R.string.s2_warm_starting);
         running = true;
         Thread t = new Thread(null, () -> {
@@ -80,6 +85,7 @@ public final class WarmActivity extends Activity {
             bar.setIndeterminate(false); bar.setMax(pr[1]); bar.setProgress(Math.min(pr[0], pr[1]));
             line.setText(getString(stopping ? R.string.s2_warm_stopping : R.string.s2_warm_progress, Math.min(pr[0], pr[1]), pr[1]));
         }
+        if (endAt != 0 && !stopping && SystemClock.elapsedRealtime() >= endAt) stop();   // the rest: in the game, and at the next Play
         ui.postDelayed(this::poll, 300);
     }
 

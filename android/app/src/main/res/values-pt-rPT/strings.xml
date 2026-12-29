@@ -840,6 +840,7 @@
     <string name="s2_gfx_mesh_note">Ativado: o jogo desenha tudo. Desativado: grande parte da folhagem, as folhas a cair e alguns objetos não são desenhados, para mais fotogramas por segundo em cenas pesadas.</string>
     <string name="s2_warm_title">A preparar os gráficos de %1$s</string>
     <string name="s2_warm_explain">A compilar as pipelines gráficas do jogo para o driver da GPU deste telemóvel, com o jogo fechado, para que os primeiros minutos de jogo não parem por causa delas. Feito uma vez por driver e por atualização de shaders; mantém o telemóvel a carregar.</string>
+    <string name="s2_warm_limit">Este ecrã fecha-se sozinho ao fim de, no máximo, %1$d min; o resto é compilado enquanto jogas ou na próxima vez.</string>
     <string name="s2_warm_starting">A iniciar…</string>
     <string name="s2_warm_progress">%1$d de %2$d pipelines</string>
     <string name="s2_warm_stopping">A parar: a terminar as compilações em curso (%1$d de %2$d)</string>

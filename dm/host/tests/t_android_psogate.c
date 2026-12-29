@@ -207,6 +207,20 @@ int main(void) {
         g_apart = 0;
     }
 
+    // Local: the closed-game warm (vkpg_long_slots, vkpg_may_enter_closed): long compiles side by side, by memory and the maps
+    CHECK(vkpg_long_slots(5036, 4297, 65530, 4) == 3 && vkpg_long_slots(6230, 4202, 65530, 4) == 3, "the POCO's two warms: three long ones at once, never the four threads");
+    CHECK(vkpg_long_slots(3000, 4297, 65530, 4) == 1 && vkpg_long_slots(2000, 4297, 65530, 4) == 1, "short of memory: one long compile");
+    CHECK(vkpg_long_slots(8000, 40000, 65530, 4) == 1 && vkpg_long_slots(8000, 60000, 65530, 4) == 1, "short of memory maps: one");
+    CHECK(vkpg_long_slots(0, -1, 0, 4) == 4 && vkpg_long_slots(8000, 4297, 65530, 1) == 1, "nothing known: the slots; never more than the slots");
+    CHECK(4297 + 3 * 14000 + VKPG_MAPS_PER < 65530, "three long compiles of the size measured and an ordinary one fit the maps");
+    s = (vkpg_state){.busy = 2, .heavy_busy = 2};
+    CHECK(vkpg_may_enter_closed(&s, 4, 3, 1) && vkpg_may_enter_closed(&s, 4, 3, 0), "two long ones running: a third and an ordinary one start");
+    s = (vkpg_state){.busy = 3, .heavy_busy = 3, .spec_heavy_wait = 1};
+    CHECK(!vkpg_may_enter_closed(&s, 4, 3, 1) && vkpg_may_enter_closed(&s, 4, 3, 0), "three running and one waiting: an ordinary one still starts");
+    s = (vkpg_state){.busy = 4, .heavy_busy = 1};
+    CHECK(!vkpg_may_enter_closed(&s, 4, 3, 1) && !vkpg_may_enter_closed(&s, 4, 3, 0), "never more than the slots");
+    CHECK(vkpg_may_enter_closed(&(vkpg_state){0}, 0, 0, 1), "an idle gate always admits one");
+
     // The pipeline cache saver's debounce (vkpg_save_wait_ns)
     CHECK(vkpg_save_wait_ns(10000000000ull, 0, 0, 3, 20) == 0 && vkpg_save_wait_ns(10000000000ull, 0, 1, 3, 20) == 0, "first save is due at once");
     CHECK(vkpg_save_wait_ns(11200000000ull, 10000000000ull, 1, 3, 20) == 1800000000ull, "slow compile 1.2 s after a save waits the remaining 1.8 s instead of being dropped");

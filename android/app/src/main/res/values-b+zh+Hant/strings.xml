@@ -830,6 +830,7 @@
     <string name="s2_gfx_mesh_note">開啟：遊戲會繪製所有內容。關閉：大部分植被、落葉與部分物件不會繪製，讓繁重場景有更高的每秒影格數。</string>
     <string name="s2_warm_title">正在準備 %1$s 的圖形</string>
     <string name="s2_warm_explain">在遊戲關閉的狀態下，為這支手機的 GPU 驅動程式編譯遊戲的圖形管線，讓遊玩的前幾分鐘不會因此停頓。每個驅動程式與著色器更新只需一次；請讓手機保持充電。</string>
+    <string name="s2_warm_limit">此畫面最多 %1$d 分鐘後自動關閉；其餘部分會在遊玩時或下次啟動時編譯。</string>
     <string name="s2_warm_starting">正在開始…</string>
     <string name="s2_warm_progress">%1$d / %2$d 條管線</string>
     <string name="s2_warm_stopping">正在停止：完成進行中的編譯（%1$d / %2$d）</string>

@@ -466,10 +466,14 @@ static void pc_open_once(void) {
 }
 void vka_pcache_path(char *out, size_t n) { snprintf(out, n, "%s", g_pc_path); }   // (written once, in pc_open_once)
 // (the prewarm threads it starts call it too: they wait for it). sh: the pipeline's shaders, whose library stamps the file (the first game library one is taken)
+// The warm (vka_pso_warm) opens it by the same once: with a pthread_once_t of its own there, the first pipeline a prewarm thread made ran pc_open_once again: the list
+// loaded twice, a second pipeline cache in the first one's place and eight prewarm threads counted as four, so the warm ended with threads still compiling (2026-11-08 to
+// 2026-12-28)
+static pthread_once_t g_pc_once = PTHREAD_ONCE_INIT;
 static void pc_open(vka_shader *const *sh, int n) {
     if (!atomic_load_explicit(&g_pc_shlib, memory_order_relaxed))
         for (int i = 0; i < n; i++) if (sh[i] && sh[i]->lib && sh[i]->lib->mapped == 1) { const vka_shlib *z = NULL; atomic_compare_exchange_strong(&g_pc_shlib, &z, sh[i]->lib); break; }
-    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, pc_open_once);
+    pthread_once(&g_pc_once, pc_open_once);
 }
 // Pipelines made with the main cache (pc == g_pc) while the delta is on: from the main cache when it has them (FAIL_ON_PIPELINE_COMPILE_REQUIRED: nothing added to it),
 // else into the delta. Any answer of the main cache but a made pipeline counts as not there (a driver that refused the flag on a library must not refuse the library).
@@ -1435,8 +1439,11 @@ static uint64_t pso_heavy_ns(void) { int ms = VKA_ENV("DM_VK_PREWARM_HEAVY_MS", 
 // Whether a thread holds its next compile: while a build anywhere in the process (frame path, asynchronous, prewarm) has run for heavy_ns or more, or while another build
 // of the same pre-rasterization or compute shader (key) runs, or (key in .heavy) while a build of another known long shader runs. no_spec: speculative builds (vk-psopt,
 // vk-prewarm) are not waited for (a frame job with gate_apart: right after a link the optimizer compiles the same vertex shader, the usual case)
+// The closed-game warm's own rule for the known long compiles (vkpg_may_enter_closed): several at once, as memory and the maps allow, at most DM_VK_WARM_LONG (restart; 1:
+// alone, as in the game). Not while a build noted at a kill from outside (g_note) is still to be made again: that one runs alone
+static int gate_closed(void) { return g_warm_only && !atomic_load_explicit(&g_note_n, memory_order_relaxed) && VKA_ENV("DM_VK_WARM_LONG", VKPG_CAP) > 1; }
 static int pw_heavy_hold(uint64_t key, uint64_t heavy_ns, int no_spec) {
-    uint64_t t = now_ns(); int mine = key && heavy_has(key);
+    uint64_t t = now_ns(); int mine = key && !gate_closed() && heavy_has(key);
     for (int i = 0; i < NBUILD; i++) {
         if (atomic_load(&g_build[i].tid) <= 0 || (no_spec && atomic_load(&g_build[i].spec))) continue;
         uint64_t vs = atomic_load(&g_build[i].vs), fs = atomic_load(&g_build[i].fs);
@@ -1445,15 +1452,17 @@ static int pw_heavy_hold(uint64_t key, uint64_t heavy_ns, int no_spec) {
     return 0;
 }
 static pthread_mutex_t g_gate_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_gate_cv = PTHREAD_COND_INITIALIZER;
-static vkpg_state g_gate; static _Atomic int g_gate_slots = 1, g_gate_slots_logged; static _Atomic uint64_t g_gate_t, g_gate_frame_wait_ns, g_gate_spec_wait_ns;
+static vkpg_state g_gate; static _Atomic int g_gate_slots = 1, g_gate_long = 1, g_gate_slots_logged; static _Atomic uint64_t g_gate_t, g_gate_frame_wait_ns, g_gate_spec_wait_ns;
 // During the boot hold (g_prep, prep_wait below) the cap is DM_VK_PREPARE_SLOTS (4) if that is more, except on Turnip: its one-at-a-time cap stays unless
 // DM_VK_PREPARE_SLOTS is set, since concurrent compiles lost the device there (docs/reference/rendering.md "Concurrent background pipeline compiles lose the device
 // on Turnip") and no run yet shows that a hold, where the game submits nothing, avoids it. vkpg_slots still gives fewer while MemAvailable or the memory maps'
 // headroom are short (Banana Native v0.3.52 #576)
 static _Atomic int g_prep;
 static int prep_raises(void) { char set[16]; return V.driver_id != VK_DRIVER_ID_MESA_TURNIP || vka_env_str("DM_VK_PREPARE_SLOTS", set, sizeof set) == 1; }
+// The closed-game warm (g_warm_only) has no cap of Turnip's own: that process submits nothing to the GPU, so there is no work under way whose device a compile could lose
+static int gate_turnip(void) { return V.driver_id == VK_DRIVER_ID_MESA_TURNIP && !g_warm_only; }
 static int gate_cap(void) {
-    int cap = VKA_ENV("DM_VK_PSO_SLOTS", VKA_ENV("DM_VK_RAM_SAVER", 0) > 0 ? 1 : vkpg_cap_default(V.driver_id == VK_DRIVER_ID_MESA_TURNIP));   // (1 with the RAM saver: the idea from Asterwake 1.0.12)
+    int cap = VKA_ENV("DM_VK_PSO_SLOTS", VKA_ENV("DM_VK_RAM_SAVER", 0) > 0 ? 1 : vkpg_cap_default(gate_turnip()));   // (1 with the RAM saver: the idea from Asterwake 1.0.12)
     if (atomic_load_explicit(&g_prep, memory_order_relaxed) && prep_raises()) { int p = VKA_ENV("DM_VK_PREPARE_SLOTS", VKPG_CAP); if (p > cap) cap = p; }
     return cap;
 }
@@ -1464,9 +1473,14 @@ static int gate_slots(void) {
         uint64_t av = mem_avail_mb();
         int cap = gate_cap(), n = vkpg_slots(av, maps, mx, cap), was = atomic_exchange(&g_gate_slots, n);
         char set[16];
+        if (g_warm_only) {
+            int l = vkpg_long_slots(av, maps, mx, n), most = VKA_ENV("DM_VK_WARM_LONG", VKPG_CAP); if (l > most) l = most < 1 ? 1 : most;
+            if (atomic_exchange(&g_gate_long, l) != l && atomic_load(&g_gate_slots_logged) < 32)
+                VLOG("pipeline warm: %d known long compiles at once: MemAvailable %llu MiB, memory maps %d of %d (DM_VK_WARM_LONG at most %d)", l, (unsigned long long)av, maps, mx, most);
+        }
         if ((n != was || !last) && atomic_fetch_add(&g_gate_slots_logged, 1) < 32)
             VLOG("background pipeline compiles: %d at once (was %d): MemAvailable %llu MiB, memory maps %d of %d (DM_VK_PSO_SLOTS at most %d%s)", n, was, (unsigned long long)av, maps, mx,
-                 cap, atomic_load(&g_prep) && prep_raises() ? ", DM_VK_PREPARE_SLOTS while the boot hold runs" : vka_env_str("DM_VK_PSO_SLOTS", set, sizeof set) == 1 ? "" : V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? ", 1 on Turnip by default" : "");
+                 cap, atomic_load(&g_prep) && prep_raises() ? ", DM_VK_PREPARE_SLOTS while the boot hold runs" : vka_env_str("DM_VK_PSO_SLOTS", set, sizeof set) == 1 ? "" : gate_turnip() ? ", 1 on Turnip by default" : "");
     }
     return atomic_load(&g_gate_slots);
 }
@@ -1488,7 +1502,8 @@ static int gate_enter(int frame, int heavy) {
         vkpg_state o = g_gate;   // the others: this thread's own wait left out
         if (waited) { if (frame) { if (heavy) o.frame_heavy_wait--; else o.frame_wait--; } else { if (heavy) o.spec_heavy_wait--; else o.spec_wait--; } }
         o.frame_wait += atomic_load(&g_demand_waiters);   // (frame-path threads waiting for a background build)
-        if (!yield && (apart ? vkpg_may_enter_apart(&o, slots, frame, heavy) : vkpg_may_enter(&o, slots, frame, heavy))) break;   // (with the lock held)
+        if (!yield && (gate_closed() ? vkpg_may_enter_closed(&o, slots, atomic_load(&g_gate_long), heavy)
+                       : apart ? vkpg_may_enter_apart(&o, slots, frame, heavy) : vkpg_may_enter(&o, slots, frame, heavy))) break;   // (with the lock held)
         if (!waited) { waited = 1; if (frame) { if (heavy) g_gate.frame_heavy_wait++; else g_gate.frame_wait++; } else { if (heavy) g_gate.spec_heavy_wait++; else g_gate.spec_wait++; } }
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 250000000; if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
         pthread_cond_timedwait(&g_gate_cv, &g_gate_mu, &ts);   // (timed: memory freed elsewhere raises the slots without a gate_leave)
@@ -1820,19 +1835,21 @@ static int warm_limit(void *unused) {
     uint64_t available = mem_avail_mb();
     int reserve = VKA_ENV("DM_VK_PREWARM_MEM_MB", 2048);
     if (atomic_load(&g_demand_waiters) || (reserve > 0 && available && available < (uint64_t)reserve)) return 0;
-    int n = VKA_ENV("DM_VK_PREWARM_CONCURRENCY", V.driver_id == VK_DRIVER_ID_MESA_TURNIP ? 1 : g_warm_only || atomic_load(&g_prep) ? 4 : 2);   // (warming alone, or the boot hold where the game waits: as many as the threads)
+    int n = VKA_ENV("DM_VK_PREWARM_CONCURRENCY", gate_turnip() ? 1 : g_warm_only || atomic_load(&g_prep) ? 4 : 2);   // (warming alone, or the boot hold where the game waits: as many as the threads)
     return n < 1 ? 1 : n > 4 ? 4 : n;
 }
 // ---------- The boot hold (DM_VK_PREPARE; Banana Native v0.3.52 #576) ----------
 // DM_VK_PREPARE (restart; default 1; 0 off): the prewarm list (the device's keys and the profile's seed) is made before the game goes on. pw_start turns the hold on
 // when it starts the prewarm threads in the game's process (not in the closed-game warm, g_warm_only), at the first pipeline the game needs (its first logo, before
 // any 3D frame); the frame path's next pipeline call waits in prep_wait (the replay thread holds no pipeline lock there, and the game waits for its frame) until the
-// last prewarm thread is done, the player skips (nxhost_pso_prepare_skip), or DM_VK_PREPARE_MAX_S (90; 0 none) passes. Meanwhile the gate admits DM_VK_PREPARE_SLOTS
+// last prewarm thread is done, the player skips (nxhost_pso_prepare_skip), or DM_VK_PREPARE_MAX_S (90; 0 none) passes (prep_watch). Meanwhile the gate admits DM_VK_PREPARE_SLOTS
 // compiles at once, Turnip its own cap (gate_cap). With the pipeline cache warm (the launcher's warm after Prepare, vka_pso_warm) a key costs milliseconds and the hold
 // is over in a second or two; the launcher shows its screen only from DM_VK_PREPARE_SHOW_MS (1000) into the hold (nxhost_pso_prepare_status). Without the hold the keys
 // were made beside the game: upstream, a cold Donkey Kong Bananza on Turnip reached its level about 50 s in with most of its 1,875 keys still to make, and the level's
 // first frame made 85 pipelines on the frame path (3.3-5.0 s)
 static _Atomic uint32_t g_pw_seen;   // records the prewarm threads have taken (the hold's progress)
+static _Atomic uint32_t g_pw_fin;   // records they are through with, the skipped ones too (the warm's progress)
+static _Atomic uint32_t g_prep_calls;   // the frame path's pipeline calls the hold stopped
 static pthread_mutex_t g_prep_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_prep_cv = PTHREAD_COND_INITIALIZER;
 static _Atomic uint64_t g_prep_t0, g_prep_t1;   // the boot hold's start and end (0: not yet)
 // The time without the boot hold, for the GPU-wait scheduler (vka_worker.c). The clock is read before the bounds: a hold that starts or ends meanwhile never sets it back
@@ -1865,25 +1882,42 @@ static void prep_end(const char *why) {
     if (!was) return;
     prep_clock(0);
     atomic_store(&g_gate_t, 0);   // the slots read again at the next compile: gate_cap's own from now on
-    VLOG("prepare: the game goes on (%s) after %.1f s: %u of %u pipeline keys taken, %u made, %u already in the pipeline cache, %u dropped; the prewarm threads go on with what is left",
-         why, (now_ns() - g_prep_t0) / 1e9, (unsigned)atomic_load(&g_pw_seen), prep_total(), (unsigned)atomic_load(&g_pw_made), (unsigned)atomic_load(&g_pw_had), (unsigned)atomic_load(&g_pw_bad));
+    VLOG("prepare: the game goes on (%s) after %.1f s: %u of %u pipeline keys taken, %u made, %u already in the pipeline cache, %u dropped; %u pipeline calls of the game waited; the prewarm threads go on with what is left",
+         why, (now_ns() - g_prep_t0) / 1e9, (unsigned)atomic_load(&g_pw_seen), prep_total(), (unsigned)atomic_load(&g_pw_made), (unsigned)atomic_load(&g_pw_had), (unsigned)atomic_load(&g_pw_bad),
+         (unsigned)atomic_load(&g_prep_calls));
     if (g_mp_n) VLOG("prepare: mesh compute prediction %u of %u programs taken so far (%u compiled, %u already in the driver's cache); the rest goes on beside the game",
                      (unsigned)mp_taken(), (unsigned)g_mp_n, (unsigned)atomic_load(&g_mp_made), (unsigned)atomic_load(&g_mp_hit));
 }
-// The frame path's pipeline calls (vka_gfx_pipeline, vka_cs_pipeline*): wait while the hold runs. The prewarm threads make their keys through gfx_obtain and cs_obtain,
-// never through these, so they are not held
-static void prep_wait(void) {
-    if (!atomic_load_explicit(&g_prep, memory_order_acquire)) return;
+// The hold's bounds: why it is over now, NULL while it goes on. The recorded keys done, the prediction's share is bounded too, whatever compile the lane is in
+static const char *prep_over(void) {
     uint64_t lim = (uint64_t)VKA_ENV("DM_VK_PREPARE_MAX_S", 90) * 1000000000ull;
+    if (lim && now_ns() - g_prep_t0 >= lim) return "DM_VK_PREPARE_MAX_S passed";
+    return mp_hold_over() ? "DM_VK_MESH_PREDICT_HOLD_S passed: the mesh compute prediction goes on beside the game" : NULL;
+}
+// Waits for the hold's end, looking at its bounds every second
+static void prep_until_over(void) {
     pthread_mutex_lock(&g_prep_mu);
     while (atomic_load(&g_prep)) {
-        if (lim && now_ns() - g_prep_t0 >= lim) { pthread_mutex_unlock(&g_prep_mu); prep_end("DM_VK_PREPARE_MAX_S passed"); return; }
-        // (the recorded keys done, the prediction's share of the hold is bounded here too, within a second, whatever compile the lane is in)
-        if (mp_hold_over()) { pthread_mutex_unlock(&g_prep_mu); prep_end("DM_VK_MESH_PREDICT_HOLD_S passed: the mesh compute prediction goes on beside the game"); return; }
+        const char *why = prep_over();
+        if (why) { pthread_mutex_unlock(&g_prep_mu); prep_end(why); return; }
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec++;
         pthread_cond_timedwait(&g_prep_cv, &g_prep_mu, &ts);
     }
     pthread_mutex_unlock(&g_prep_mu);
+}
+// A thread that keeps the bounds whatever the game does. Only prep_wait looked at them before, and a game whose first frame needs one pipeline makes no second call while
+// the guest clock stands still (prep_clock): Ocarina of Time on a cold cache was held past 105 s of its 90, "about 0 s left" on the screen (POCO F7 Ultra, 2026-12-28)
+static void *prep_watch(void *a) { (void)a; pthread_setname_np(pthread_self(), "vk-prepare"); prep_until_over(); return NULL; }
+// The frame path's pipeline calls (vka_gfx_pipeline, vka_cs_pipeline*): wait while the hold runs. The prewarm threads make their keys through gfx_obtain and cs_obtain,
+// never through these, so they are not held
+static void prep_wait(void) {
+    if (!atomic_load_explicit(&g_prep, memory_order_acquire)) return;
+    atomic_fetch_add(&g_prep_calls, 1);
+    prep_until_over();
+}
+static void prep_start(void) {
+    g_prep_t0 = now_ns(); atomic_store(&g_prep, 1); atomic_store(&g_gate_t, 0); prep_clock(1);
+    pthread_t th; if (!pthread_create(&th, NULL, prep_watch, NULL)) pthread_detach(th);   // (not made: prep_wait looks at the bounds, as before)
 }
 // For the launcher (Native.prepareStatus, the game screen's "Compiling shaders" overlay): "<taken> <total> <seconds left or -1>" while the hold runs and has run
 // DM_VK_PREPARE_SHOW_MS, else ""
@@ -1931,7 +1965,8 @@ static void pw_purge(void) {
 // recorded keys (DM_VK_PREWARM_MEM_MB, the warm gate, gate_enter / gate_hold): first a cache-only try (FAIL_ON_PIPELINE_COMPILE_REQUIRED, the main cache, then the
 // in-game delta): one the driver's cache holds is not kept (the frame path's own build of it is then a cache hit, milliseconds) and costs nothing of the budget; else
 // cs_obtain makes it into the map entry the frame path looks up (the same layout object: mp_layout_check), the frame path waiting for it if a draw comes first. At
-// most DM_VK_MESH_PREDICT_MAX compiles a start (default 128): a cold driver cache spreads the 520 over starts, the cached ones costing only their try. While the
+// most DM_VK_MESH_PREDICT_MAX compiles a start (default 128; all of them in the closed-game warm, which has no game beside it and is bounded by its screen): a cold
+// driver cache spreads the 520 over starts, the cached ones costing only their try. While the
 // boot hold runs it is kept for the prediction at most DM_VK_MESH_PREDICT_HOLD_S (30) from its start, only after the recorded keys and within DM_VK_PREPARE_MAX_S
 // and the player's skip; then the lane goes on beside the game at nice 10, under the play cap. Nothing goes into vk_pipelines.keys ahead: a predicted pipeline a
 // draw uses is recorded then (mp_used). DM_VK_MESH_PREDICT (restart): default 1 when mesh is emulated on Turnip and Qualcomm's driver, 0 elsewhere (Mali / PanVK:
@@ -1983,7 +2018,7 @@ static void mp_plan_make(void) {
     vkmp_counts c;
     g_mp_n = vkmp_plan(g_mp, j, 0, V.props.limits.maxComputeSharedMemorySize, mp_recorded, mp_excluded, &mk, &c);
     g_mp_all = j; free(mk.k);
-    g_mp_max = VKA_ENV("DM_VK_MESH_PREDICT_MAX", 128); if (g_mp_max < 0) g_mp_max = 0;
+    g_mp_max = VKA_ENV("DM_VK_MESH_PREDICT_MAX", g_warm_only ? (int)g_mp_n : 128); if (g_mp_max < 0) g_mp_max = 0;
     int hs = VKA_ENV("DM_VK_MESH_PREDICT_HOLD_S", 30); g_mp_hold_ns = hs > 0 ? (uint64_t)hs * 1000000000ull : 0;
     VLOG("mesh compute prediction (the idea from Asterwake 1.0.13): %u task/mesh programs in the library, %u recorded in the prewarm list, %u excluded (%u over the device's shared memory, "
          "%u on the .deadly list, %u without a fallback module), %u planned, known long compiles and largest modules first; at most %d compiled a start (DM_VK_MESH_PREDICT_MAX; one "
@@ -2052,7 +2087,6 @@ static void mp_lane(void) {
     t_mp = 1;
     for (;;) {
         pause_point();
-        if (atomic_load(&g_prep) && mp_hold_over()) prep_end("DM_VK_MESH_PREDICT_HOLD_S passed: the mesh compute prediction goes on beside the game");
         if (mem_mb) {
             uint64_t t0 = 0, av;
             while ((av = mem_avail_mb()) && av < mem_mb && atomic_load(&g_mp_next) < g_mp_n) { if (!t0) t0 = now_ns(); usleep(250000); pause_point(); }
@@ -2225,17 +2259,19 @@ static void *pw_main(void *a) {
         gate_leave(tok);
         if (made) atomic_fetch_add(&g_pw_made, 1); else if (!bad) atomic_fetch_add(&g_pw_had, 1);
         vkc_leave(&g_warm_gate);
+        atomic_fetch_add(&g_pw_fin, 1);
         setpriority(PRIO_PROCESS, 0, 10);
     }
     free(offs);
     if (atomic_fetch_add(&g_pw_rdone, 1) + 1 == (uint32_t)g_pw_threads) {
         // The recorded keys done: the hold ends here, as before, unless the mesh compute prediction has programs left and its share of the hold has not passed
-        // (DM_VK_MESH_PREDICT_HOLD_S from the hold's start; prep_wait and mp_lane end it then)
+        // (DM_VK_MESH_PREDICT_HOLD_S from the hold's start; prep_watch ends it then)
         if (!g_mp_n || atomic_load(&g_mp_next) >= g_mp_n || atomic_load(&g_mp_full) || mp_hold_over()) prep_end("every key taken");
         VLOG("prewarm: %u of %u pipeline keys in %.1f s on %d threads: %u made, %u already there, %u dropped; the frame path waited %.0f ms for them; threads waited %.1f s for memory, "
-             "%.1f s for a long compile (DM_VK_PREWARM_HEAVY_MS)",
+             "%.1f s for a long compile (DM_VK_PREWARM_HEAVY_MS), %.1f s for their turn at the gate",
              (unsigned)(atomic_load(&g_pw_made) + atomic_load(&g_pw_had) + atomic_load(&g_pw_bad)), n, (now_ns() - g_pw_t0) / 1e9, g_pw_threads, (unsigned)atomic_load(&g_pw_made),
-             (unsigned)atomic_load(&g_pw_had), (unsigned)atomic_load(&g_pw_bad), atomic_load(&g_pw_wait_ns) / 1e6, atomic_load(&g_pw_memwait_ns) / 1e9, atomic_load(&g_pw_heavywait_ns) / 1e9);
+             (unsigned)atomic_load(&g_pw_had), (unsigned)atomic_load(&g_pw_bad), atomic_load(&g_pw_wait_ns) / 1e6, atomic_load(&g_pw_memwait_ns) / 1e9, atomic_load(&g_pw_heavywait_ns) / 1e9,
+             atomic_load(&g_gate_spec_wait_ns) / 1e9);
     }
     mp_lane();
     if (atomic_fetch_add(&g_pw_done, 1) + 1 == (uint32_t)g_pw_threads) {
@@ -2256,10 +2292,10 @@ static void pw_start(void) {
     if (nt <= 0 || (!g_pw_load_n && !g_mp_n)) { if (g_pw_load_n) VLOG("prewarm: off (%s): %u keys not made ahead", vka_env_str("DM_VK_PREWARM", set, sizeof set) == 1 ? "DM_VK_PREWARM=0" : "default on Qualcomm's driver before 512.800; DM_VK_PREWARM=4 on", g_pw_load_n); return; }
     if (nt > 4) nt = 4;
     g_pw_t0 = now_ns();
-    // The boot hold (prep_wait) starts with the threads, so their first compiles already have its slots; not in the closed-game warm (no game to hold). g_pw_threads is
+    // The boot hold (prep_start) starts with the threads, so their first compiles already have its slots; not in the closed-game warm (no game to hold). g_pw_threads is
     // the count before any thread runs (Banana Native v0.3.52 #575): counted up as each thread was made, a thread that finished its share while later ones were still
     // being made counted itself the last (the done line early, the hold over too soon, and vka_pso_warm's wait over with threads still compiling)
-    if (!g_warm_only && VKA_ENV("DM_VK_PREPARE", 1)) { g_prep_t0 = now_ns(); atomic_store(&g_prep, 1); atomic_store(&g_gate_t, 0); prep_clock(1); }
+    if (!g_warm_only && VKA_ENV("DM_VK_PREPARE", 1)) prep_start();
     g_pw_threads = nt;
     int made = 0;
     for (int i = 0; i < nt; i++) if (!compile_thread(pw_main)) made++;
@@ -2284,7 +2320,7 @@ int vka_pso_warm(unsigned out[4]) {
     if (!L && !vka_shader_lib_ready()) { VRED("pipeline warm: no shader library for this game: nothing compiled"); return -1; }   // (ready without one: the run-time layer's shaders)
     const vka_shlib *z = NULL; if (L) atomic_compare_exchange_strong(&g_pc_shlib, &z, L);   // (the cache file's stamp: pc_open's job when a draw's shaders come first)
     uint64_t t0 = now_ns();
-    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, pc_open_once);   // reads the cache, loads the list, starts the threads (pw_start)
+    pthread_once(&g_pc_once, pc_open_once);   // reads the cache, loads the list, starts the threads (pw_start)
     atomic_store(&g_warm_total, g_pw_load_n);
     while (g_pw_threads && atomic_load(&g_pw_done) < (uint32_t)g_pw_threads) { usleep(200000); vka_pso_save(0); }   // (saved now and then on the saver thread: a warm killed midway keeps most of it)
     vka_pso_save(1);
@@ -2295,9 +2331,12 @@ int vka_pso_warm(unsigned out[4]) {
 // The warm stopped early (the launcher's Play now): each thread ends after the compile it is in, and vka_pso_warm saves what was made (the next warm or the game's prewarm
 // finds those keys there)
 void vka_pso_warm_stop(void) { atomic_store(&g_pw_next_mesh, 0x40000000u); atomic_store(&g_pw_next, 0x40000000u); atomic_store(&g_mp_next, 0x40000000u); VLOG("pipeline warm: stopped by the launcher"); }
-// The warm's progress for the launcher: keys taken so far (made, had or dropped) and the list's length (0 until it is loaded)
+// The warm's progress for the launcher: the keys and the predicted mesh compute programs it is through with, and how many there are of both (0 until the list is loaded).
+// Without the programs the count stood at the last key for the 86 s they took (Ocarina of Time, 2026-12-28)
 void vka_pso_warm_progress(unsigned out[2]) {
-    out[0] = atomic_load(&g_pw_made) + atomic_load(&g_pw_had) + atomic_load(&g_pw_bad); out[1] = atomic_load(&g_warm_total);
+    uint32_t n = atomic_load(&g_warm_total), mp = n ? g_mp_n : 0;
+    out[0] = atomic_load(&g_pw_fin); out[1] = n + mp;
+    if (mp) out[0] += atomic_load(&g_mp_made) + atomic_load(&g_mp_hit) + atomic_load(&g_mp_had) + atomic_load(&g_mp_failed) + atomic_load(&g_mp_over);
 }
 // ---------- Graphics pipelines: the lookup ----------
 // The entry of a key, made by this thread when no one has it (made = 1). A key another thread is making (busy): the frame path waits for it (the time goes to the [longframe]
