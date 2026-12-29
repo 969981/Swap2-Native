@@ -54,7 +54,14 @@ int nxhost_framegen_status(char *buf, int n) {
     return st;
 }
 
+// S2NFG (vka_s2nfg.c, DM_S2NFG=1): our own generator in the chain's place, paced as LSFG's. The present thread names the frame's depth record (vka_fg_stamp) before
+// vka_fg_frame, and once the game frame or its generated one is to be shown, finishes the generated one (vka_fg_finish: the NPU, the composition); vka_fg_after says
+// whether it goes after the game frame (extrapolation) or before it
+static uint64_t g_nfg_stamp; static int g_nfg_after;
+void vka_fg_stamp(uint64_t stamp) { g_nfg_stamp = stamp; }
+int vka_fg_after(void) { return g_nfg_after; }
 #ifndef NX_LSFG
+int vka_fg_finish(void) { return 0; }
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format, vka_img **gen, double *hold, double *out_period) {
     (void)serial; (void)crop; (void)period; (void)fence; (void)format; (void)gen;
     settings_init(); *hold = 0; *out_period = 0;
@@ -62,6 +69,8 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     return 0;
 }
 #else
+#include "vka_s2nfg.h"
+int vka_fg_finish(void) { return vka_s2nfg_pending() ? vka_s2nfg_finish() : 1; }
 enum { NFG = 3 };
 static struct {
     int state;                         // 0 not tried, 1 ready (modules loaded), -1 unavailable
@@ -294,15 +303,19 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     *hold = 0; *out_period = 0;
     // After a GPU hang (vka_dev.c) nothing more goes to the queue, as in the present: the fence of a submission behind the hang is never signalled, and the wait for it
     // below had no end (the present thread never came back, and the host's exit after the hang ran into its time limit)
+    g_nfg_after = 0;
     if (vka_hung()) return 0;
-    int on = atomic_load(&g_on) > 0, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
+    int nfg = vka_s2nfg_on();   // S2NFG in the chain's place (no Lossless.dll)
+    int on = atomic_load(&g_on) > 0 || nfg, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
+    if (nfg) { mult = 2; target = 0; }   // (one generated frame a game frame: LSFG's multiplier and target would only space the frames wrongly)
     if (!on) {
         if (F.chain) { teardown(); VLOG("frame generation off"); }
         if (F.state >= 0) { atomic_store(&g_state, 0); reason("%s", "off"); }
         vka_fps_fg(F.state < 0 ? -1 : 0, 1);
         return 0;
     }
-    if (!load()) { vka_fps_fg(-1, 1); return 0; }
+    if (nfg && F.chain) { teardown(); VLOG("frame generation: S2NFG in LSFG's place (DM_S2NFG=1)"); }
+    if (!nfg && !load()) { vka_fps_fg(-1, 1); return 0; }
     // The game's frame period is never shorter than the host's frame limit allows (hle_fpslock.c): a game that asks for interval 1 (16.7 ms) but is held to 30 fps has two
     // refreshes of a 60 Hz panel a frame, room for one generated frame, and its output rate is 60, not 120. Donkey Kong Bananza's presents ride the host's tick
     // (DM_PRESENT_INTERVAL=display, 8.3 ms at 120 Hz) whatever its limit
@@ -326,7 +339,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     }
     // A window texture over an image of another format: copied bit for bit (both 32-bit formats, one sample) into the RGBA8 input (lsfg_chain.c LSFG_FORMAT), so the chain reads it in its own format.
     // Any other format has no such copy into the input: no frame generated
-    VkFormat wv = own_fmt(im, format);
+    VkFormat wv = nfg ? VK_FORMAT_UNDEFINED : own_fmt(im, format);   // (S2NFG copies the window texture in itself: vka_s2nfg_record)
     if (wv && (wv != VK_FORMAT_R8G8B8A8_UNORM || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) || !(im->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT))) {
         VRED_ONCE("frame generation: window texture serial %llu (NVN format %#x, VkFormat %d) shares an image of VkFormat %d (owner serial %llu) and cannot be copied into the chain in its own format: not generating",
                   (unsigned long long)serial, format, wv, im->f.vk, (unsigned long long)im->serial);
@@ -335,7 +348,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     // A Vulkan blit out of an sRGB image decodes its colors. Present samples
     // the encoded bytes through an UNORM view, so first copy into an image of
     // that UNORM layout, then let the ordinary blit handle scaling and swizzles.
-    VkFormat raw_fmt = !wv ? raw_unorm_twin(im->f.vk) : im->f.vk;
+    VkFormat raw_fmt = !wv && !nfg ? raw_unorm_twin(im->f.vk) : im->f.vk;
     int normalize = raw_fmt != im->f.vk;
     if (normalize) {
         VkFormatProperties unorm = {0};
@@ -355,13 +368,13 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     // as the present's own), the chain's passes and the generated frames have that size, and the present shows them 1:1. Only when both sides are smaller, the format
     // filters linearly, and the frame is blitted (a window texture copied in its own format, wv, cannot be scaled)
     int fit = 0;
-    if (!wv && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) && VKA_ENV("DM_LSFG_FIT", 1)) {
+    if (!wv && !nfg && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) && VKA_ENV("DM_LSFG_FIT", 1)) {
         int pw = 0, ph = 0; vka_present_picture_size(cw, ch, &pw, &ph);
         if (pw >= 64 && ph >= 64 && pw < cw && ph < ch) { e = (VkExtent2D){(uint32_t)pw, (uint32_t)ph}; fit = 1; }
     }
     // Room for the generated frames the settings can ask for (each has working images of its own, lsfg_chain.c): the multiplier's, or all with a target rate. A larger
     // multiplier makes the chain again; a smaller one keeps it until it is made again for another reason
-    size_t gens = target > 0 ? LSFG_MAX_GENERATIONS : (size_t)((mult < 2 ? 2 : mult > 4 ? 4 : mult) - 1);
+    size_t gens = nfg ? 1 : target > 0 ? LSFG_MAX_GENERATIONS : (size_t)((mult < 2 ? 2 : mult > 4 ? 4 : mult) - 1);   // (S2NFG: one generated frame a game frame)
     // The shader set: quality when asked for and the DLL has it (else performance, said once in the log and in the status)
     int quality = atomic_load(&g_quality) && F.mods.quality;
     if (atomic_load(&g_quality) && !F.mods.quality) VRED_ONCE("frame generation: quality asked for, but this Lossless.dll has no quality shader set: performance");
@@ -387,7 +400,8 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         } else F.af_dir = 0;
         flow = F.auto_flow;
     }
-    if (!F.chain || F.ext.width != e.width || F.ext.height != e.height || F.flow != flow || F.gens < gens || F.quality != quality) {
+    if (nfg) F.gens = 1;
+    else if (!F.chain || F.ext.width != e.width || F.ext.height != e.height || F.flow != flow || F.gens < gens || F.quality != quality) {
         if (!rebuild(e, flow, gens, quality)) { vka_tex_drop(im); unavailable("%s", "the frame generation chain could not be made (see the [RED] lines)"); vka_fps_fg(-1, 1); return 0; }
     }
     F.pacer.decoupled = &nxhost_fps_decoupled && nxhost_fps_decoupled();   // the game's speed follows its measured rate (hle_fpslock.c sead_rate), not only held by the limiter
@@ -440,7 +454,7 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (F.fr[k].held) { vka_tex_drop(F.fr[k].held); F.fr[k].held = NULL; }
     int direct_raw = normalize && raw_fmt == VK_FORMAT_R8G8B8A8_UNORM && !fit;
     int init_raw = 0;
-    if (normalize && !direct_raw) {
+    if (normalize && !direct_raw && !nfg) {
         vka_img *raw = F.fr[k].raw;
         if (raw && (raw->w != (uint32_t)cw || raw->h != (uint32_t)ch || raw->f.vk != raw_fmt)) {
             vka_tex_drop(raw); F.fr[k].raw = raw = NULL;
@@ -461,7 +475,11 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (timed) T.reset(cb, T.qp, 2 * k, 2);
     vka_barrier(cb);   // the replay's writes to the window texture, and the presents still reading the outputs (earlier submissions)
     if (timed) T.write(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, T.qp, 2 * k);
-    if (wv || direct_raw) {   // same format layout and no scaling: one copy preserves the encoded bytes
+    vka_img *nfg_gen = NULL;
+    if (nfg) {   // S2NFG: the window texture copied in, and the generated frame's alignment (its network and composition come in vka_fg_finish)
+        ng = vka_s2nfg_record(cb, im, cx, cy, cw, ch, g_nfg_stamp, ng > 0, &nfg_gen, &g_nfg_after) ? 1 : 0;
+        if (!ng) F.pacer.issued = 0;
+    } else if (wv || direct_raw) {   // same format layout and no scaling: one copy preserves the encoded bytes
         fg_copy_unorm(cb, im->img, lsfg_chain_input(F.chain, count), cx, cy, cw, ch, 0);
     } else {
         VkImage src = im->img;
@@ -474,12 +492,12 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         VkImageBlit b = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{cx, cy, 0}, {cx + cw, cy + ch, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)e.width, (int32_t)e.height, 1}}};
         vk.vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_GENERAL, lsfg_chain_input(F.chain, count), VK_IMAGE_LAYOUT_GENERAL, 1, &b, fit ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     }
-    if (warm) lsfg_chain_shared(F.chain, cb, count);
-    if (ng) lsfg_chain_generate(F.chain, cb, count, ng, in_order);
+    if (warm && !nfg) lsfg_chain_shared(F.chain, cb, count);
+    if (ng && !nfg) lsfg_chain_generate(F.chain, cb, count, ng, in_order);
     if (timed) T.write(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, T.qp, 2 * k + 1);
     F.fr[k].timed = timed; F.fr[k].serial = in_order; F.fr[k].ng = ng; F.fr[k].flow = F.flow; F.fr[k].cgen = F.cgen;
     vka_barrier(cb);   // the outputs for the presents after this
-    if (warm && F.probe_buf) {   // the still-picture check's probe, behind the barrier above (the shared passes wrote it)
+    if (warm && F.probe_buf && !nfg) {   // the still-picture check's probe, behind the barrier above (the shared passes wrote it)
         VkExtent2D pe; VkImage pimg = lsfg_chain_probe(F.chain, &pe);
         VkBufferImageCopy pc = {(VkDeviceSize)k * F.probe_stride, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {pe.width, pe.height, 1}};
         vk.vkCmdCopyImageToBuffer(cb, pimg, VK_IMAGE_LAYOUT_GENERAL, F.probe_buf, 1, &pc);
@@ -507,7 +525,8 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
     if (r) { vk.vkDestroyFence(V.dev, F.fr[k].fence, NULL); VkFenceCreateInfo sfi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT}; vk.vkCreateFence(V.dev, &sfi, NULL, &F.fr[k].fence); }   // (reset and never submitted: the slot's next wait would not end)
     F.fr[k].held = im;   // the window texture stays alive until this submission is done
     if (r) { static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) VRED("frame generation submission %d", r); ng = 0; F.fr[k].timed = 0; F.fr[k].probed = 0; }
-    for (size_t g = 0; g < ng; g++) gen[g] = F.out[g];
+    if (nfg) { vka_s2nfg_submitted(F.fr[k].fence, !r); if (ng) gen[0] = nfg_gen; else g_nfg_after = 0; }
+    else for (size_t g = 0; g < ng; g++) gen[g] = F.out[g];
     double interval = F.pacer.smoothed_interval > 0 ? F.pacer.smoothed_interval : period;
     if (interval < period) interval = period;
     if (ng) *hold = interval / (double)(ng + 1);
@@ -524,9 +543,15 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
             snprintf(idle, sizeof idle, "on, the game runs at %.0f fps, under the %.0f fps it is held to (DM_LSFG_MIN_FPS): generating would slow it", base, lsfg_pacer_floor(&F.pacer));
         else if (base >= target * 0.95f) snprintf(idle, sizeof idle, "on, the game itself reaches the %d fps target", target);
     }
+    if (st2 == 2 && nfg) {   // S2NFG's own reasons
+        char why[256]; int s = vka_s2nfg_status(why, sizeof why);
+        if (s < 0) { st2 = -1; snprintf(idle, sizeof idle, "S2NFG: %.150s", why); }
+        else if (s != 2) snprintf(idle, sizeof idle, "on, S2NFG is getting ready");
+        else if (!vka_s2nfg_stamp()) snprintf(idle, sizeof idle, "on, no 3D scene with a camera S2NFG knows");
+    }
     static char last_idle[160];
-    int idle_changed = st2 == 2 && strcmp(idle, last_idle);
-    if (atomic_exchange(&g_state, st2) != st2 || (st2 == 2 && (capped != was_capped || still != was_still || idle_changed))) {
+    int idle_changed = st2 != 1 && strcmp(idle, last_idle);
+    if (atomic_exchange(&g_state, st2) != st2 || (st2 != 1 && (capped != was_capped || still != was_still || idle_changed))) {
         snprintf(last_idle, sizeof last_idle, "%s", idle);
         char why[96]; snprintf(why, sizeof why, "on, the display runs at %.0f Hz: no refresh left for a generated frame", rns ? 1e9 / (double)rns : 0.0);
         reason("%s", st2 == 1 ? "generating" : still ? "on, the picture is still: nothing to generate" : capped ? why : idle);

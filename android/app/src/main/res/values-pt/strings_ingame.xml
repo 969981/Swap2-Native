@@ -28,6 +28,8 @@
     <string name="s2g_lsfg_head">Geração de quadros (Lossless Scaling, com o seu Lossless.dll)</string>
     <string name="s2g_lsfg_not_built">Não incluída nesta versão (compilada com -PnxLsfg=false).</string>
     <string name="s2g_lsfg_on">Geração de quadros (LSFG)</string>
+    <string name="s2g_fg_generator">Gerador</string>
+    <string name="s2g_fg_s2nfg_note">O S2NFG é nosso: usa a profundidade e a câmera do jogo, não precisa do Lossless.dll e cria um quadro para cada quadro do jogo. Experimental; por enquanto só em Zelda: Ocarina of Time. Os outros jogos usam o LSFG.</string>
     <string name="s2g_lsfg_mult">Quadros por quadro do jogo</string>
     <string name="s2g_lsfg_target">FPS alvo (o multiplicador acompanha)</string>
     <string name="s2g_lsfg_fixed">Fixo</string>

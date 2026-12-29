@@ -45,7 +45,12 @@ static struct {
     graph_t G[S2_NGRAPH];
     char logq[16][384]; int logred[16], nlog;
     char fail[256];
-} H = {.mu = PTHREAD_MUTEX_INITIALIZER};
+    char provider[64], power[16]; uint32_t api_major, api_minor;   // HELLO's answer, again for a second session (S2NFG's)
+    int nctl;                        // control connections open: the process ends when the last one closes
+    // S2NFG's network (vka_s2nfg.c): one slot, its own context; built and run beside S2NSR's
+    struct { Qnn_ContextHandle_t ctx; Qnn_GraphHandle_t g; Qnn_Tensor_t tin, tout; Qnn_MemHandle_t ma, mb; int afd, bfd, trained; uint32_t w, h; } fg;
+    pthread_mutex_t build_mu;        // one graph build at a time (the tensor and op name counters are shared)
+} H = {.mu = PTHREAD_MUTEX_INITIALIZER, .build_mu = PTHREAD_MUTEX_INITIALIZER, .fg = {.afd = -1, .bfd = -1}};
 
 // ---------- the log: QNN's lines, sent ahead of the next reply ----------
 static void hlog(int red, const char *fmt, ...) {
@@ -260,8 +265,122 @@ static void free_graph(int gi) {
     G->ctx = NULL; G->g = NULL;
 }
 
+// ---------- S2NFG's network (Swap2 Neural Frame Generation: dm/gfx/vk_android/vka_s2nfg.c, fsr/s2nfg_train.py) ----------
+// In: [1,h,w,8] uint8 (1/255): the two frames pre-aligned to the generated one's time by the GPU (their camera's motion over the scene's depth), RGB and a
+// mask each (the HUD's, the alignment's confidence). Out: [1,h,w,4] uint8 ((q - 128) / 255): the residual's RGB and the blend's correction, which the GPU adds at the
+// full size. Convolutions only (no GridSample: the warps are the GPU's), INT8, a small U-Net.
+// The weights file (little-endian): "NFGW", uint32 version 1, uint32 layers; per layer: uint32 op, k, stride, cin, cout, relu, src, add; float the output's scale;
+// for op 0 (a k x k convolution, the given stride, same padding, on tensor src) float weights[k][k][cin][cout] (HWIO) and bias[cout]; op 1 (up-add): tensor src
+// resized (bilinear) to tensor add's size, plus tensor add. Tensors: 0 the input, l + 1 layer l's output; the last layer is the output (a convolution to 4 channels,
+// no ReLU). A ReLU's output is 0 .. 255 x scale; any other, (q - 128) x scale
+static int fg_conv(T *in, T *out, uint32_t k, uint32_t s, const float *w, const float *bias) {
+    uint32_t cin = in->d[3], cout = out->d[3], p = k / 2, n = k * k * cin * cout;
+    uint32_t wd[4] = {k, k, cin, cout}, bd[1] = {cout}, sd[1] = {2}, sv[2] = {s, s}, pd[2] = {2, 2}, pv[4] = {p, p, p, p}, dv[2] = {1, 1};
+    float mx = 1e-8f; for (uint32_t i = 0; i < n; i++) mx = fmaxf(mx, fabsf(w[i]));
+    float ws = mx / 127, in_scale = in->t.v1.quantizeParams.scaleOffsetEncoding.scale;
+    uint8_t *wv = malloc(n); int32_t *bv = malloc(cout * 4); Qnn_Param_t *ps = malloc(4 * sizeof *ps); if (!wv || !bv || !ps) return 0;
+    for (uint32_t i = 0; i < n; i++) { int v = (int)lrintf(w[i] / ws); wv[i] = (uint8_t)(128 + (v < -127 ? -127 : v > 127 ? 127 : v)); }
+    for (uint32_t i = 0; i < cout; i++) bv[i] = (int32_t)lrint((double)bias[i] / ((double)ws * in_scale));
+    T *wt = tensor(QNN_TENSOR_TYPE_STATIC, 4, wd, QNN_DATATYPE_UFIXED_POINT_8, qp(ws, -128), wv, n);
+    T *bt = tensor(QNN_TENSOR_TYPE_STATIC, 1, bd, QNN_DATATYPE_SFIXED_POINT_32, qp(ws * in_scale, 0), bv, cout * 4);
+    if (!wt || !bt || !tensor_u32(&ps[0], "stride", 1, sd, sv, 2) || !tensor_u32(&ps[1], "pad_amount", 2, pd, pv, 4) || !tensor_u32(&ps[2], "dilation", 1, sd, dv, 2)) return 0;
+    ps[3] = scalar_u32("group", 1);
+    T *ins[3] = {in, wt, bt}; if (!node("Conv2d", ps, 4, ins, 3, out)) return 0;
+    g_macs += (double)out->d[1] * out->d[2] * k * k * cin * cout;
+    return 1;
+}
+// The stand-in (no weights file): the default shape (fsr/s2nfg_train.py's Net), arbitrary weights, the last layer zero: the cost of the real one, a picture of the
+// GPU's alignment alone. Rows: op, k, stride, cin, cout, relu, src, add
+static const uint32_t k_fg_shape[][8] = {
+    {0, 3, 1, 8, 16, 1, 0, 0},   {0, 3, 2, 16, 32, 1, 1, 0},  {0, 3, 1, 32, 32, 1, 2, 0},  {0, 3, 2, 32, 64, 1, 3, 0},  {0, 3, 1, 64, 64, 1, 4, 0},
+    {0, 3, 1, 64, 64, 1, 5, 0},  {0, 1, 1, 64, 32, 1, 6, 0},  {1, 0, 0, 32, 32, 1, 7, 3},  {0, 3, 1, 32, 32, 1, 8, 0},  {0, 1, 1, 32, 16, 1, 9, 0},
+    {1, 0, 0, 16, 16, 1, 10, 1}, {0, 3, 1, 16, 16, 1, 11, 0}, {0, 3, 1, 16, 4, 0, 12, 0}};
+enum { FG_MAXL = 48 };
+static int fg_net(const char *path, T *in, T *out, uint32_t *layers, int *trained) {
+    FILE *f = path && *path ? fopen(path, "rb") : NULL;
+    uint32_t nl = sizeof k_fg_shape / sizeof *k_fg_shape;
+    *trained = 0;
+    if (f) {
+        char mg[4]; uint32_t ver = 0;
+        if (fread(mg, 1, 4, f) != 4 || memcmp(mg, "NFGW", 4) || fread(&ver, 4, 1, f) != 1 || ver != 1 || fread(&nl, 4, 1, f) != 1 || nl < 1 || nl > FG_MAXL) {
+            fclose(f); snprintf(H.fail, sizeof H.fail, "%s is not an S2NFG weights file (NFGW 1)", path); return 0; }
+        *trained = 1;
+    } else if (path && *path) hlog(0, "S2NFG: no weights at %s: the stand-in network (its output zero: the GPU's alignment alone)", path);
+    T *t[FG_MAXL + 1]; t[0] = in;
+    for (uint32_t l = 0; l < nl; l++) {
+        uint32_t h[8]; float sc = 1.0f / 64;
+        if (f) { if (fread(h, 4, 8, f) != 8 || fread(&sc, 4, 1, f) != 1) goto bad; }
+        else memcpy(h, k_fg_shape[l], sizeof h);
+        uint32_t op = h[0], k = h[1], s = h[2], cin = h[3], cout = h[4], relu = h[5], src = h[6], addi = h[7];
+        int last = l + 1 == nl;
+        if (src > l || addi > l || (op == 0 && (k < 1 || k > 7 || (s != 1 && s != 2) || cin != t[src]->d[3] || cout < 1 || cout > 256)) || (op == 1 && (t[src]->d[3] != t[addi]->d[3] || cout != cin)) || op > 1) goto bad;
+        if (last && (op != 0 || cout != 4 || relu || s != 1 || t[src]->d[1] != out->d[1] || t[src]->d[2] != out->d[2])) goto bad;
+        if (!(sc > 0)) sc = 1.0f / 64;
+        Qnn_QuantizeParams_t oq = relu ? qp(sc, 0) : qp(sc, -128);
+        if (op == 0) {
+            uint32_t ih = t[src]->d[1], iw = t[src]->d[2], p = k / 2, oh = (ih + 2 * p - k) / s + 1, ow = (iw + 2 * p - k) / s + 1;
+            size_t n = (size_t)k * k * cin * cout; float *w = malloc(n * 4), *b = calloc(cout, 4);
+            if (!w || !b) { free(w); free(b); goto bad; }
+            if (f) { if (fread(w, 4, n, f) != n || fread(b, 4, cout, f) != cout) { free(w); free(b); goto bad; } }
+            else for (size_t i = 0; i < n; i++) w[i] = last ? 0.0f : rnd() / sqrtf((float)(k * k * cin));
+            T *y = last ? out : act(oh, ow, cout, QNN_TENSOR_TYPE_NATIVE, oq);
+            int ok = y && fg_conv(t[src], y, k, s, w, b);
+            free(w); free(b);
+            if (!ok) { if (f) fclose(f); snprintf(H.fail, sizeof H.fail, "S2NFG layer %u was refused (QNN's log says why)", l); return 0; }
+            if (relu && !last) {   // (the uint8 store at offset 0 clips at 0, but QNN wants the ReLU: a node of its own, folded by the compiler)
+                T *r = act(oh, ow, cout, QNN_TENSOR_TYPE_NATIVE, oq); T *ri[1] = {y};
+                if (!r || !node("Relu", NULL, 0, ri, 1, r)) { if (f) fclose(f); snprintf(H.fail, sizeof H.fail, "S2NFG layer %u's ReLU was refused", l); return 0; }
+                y = r;
+            }
+            t[l + 1] = y;
+        } else {
+            T *a = t[addi], *r = resize(t[src], a->d[1], a->d[2]), *y = act(a->d[1], a->d[2], cout, QNN_TENSOR_TYPE_NATIVE, oq);
+            if (!r || !y || !add(r, a, y)) { if (f) fclose(f); snprintf(H.fail, sizeof H.fail, "S2NFG layer %u (up-add) was refused", l); return 0; }
+            t[l + 1] = y;
+        }
+    }
+    if (f) fclose(f);
+    *layers = nl; return 1;
+bad:
+    if (f) fclose(f);
+    snprintf(H.fail, sizeof H.fail, "%s: a layer does not fit the network (NFGW 1: 8 channels in, 4 out at the input's size)", f ? path : "the stand-in");
+    return 0;
+}
+static void fg_free(void) {
+    if (!H.fg.ctx) return;
+    if (H.fg.ma) H.q.memDeRegister(&H.fg.ma, 1);
+    if (H.fg.mb) H.q.memDeRegister(&H.fg.mb, 1);
+    H.q.contextFree(H.fg.ctx, NULL);
+    H.fg.ctx = NULL; H.fg.g = NULL; H.fg.ma = H.fg.mb = NULL;
+}
+static int fg_graph(uint32_t w, uint32_t h, const char *weights, uint32_t *layers) {
+    fg_free();
+    g_ntens = g_nop = 0; g_macs = 0;
+    QCHK(H.q.contextCreate(H.be, H.dev, NULL, &H.fg.ctx));
+    QnnHtpGraph_CustomConfig_t hc; memset(&hc, 0, sizeof hc);
+    hc.option = QNN_HTP_GRAPH_CONFIG_OPTION_OPTIMIZATION; hc.optimizationOption.type = QNN_HTP_GRAPH_OPTIMIZATION_TYPE_FINALIZE_OPTIMIZATION_FLAG; hc.optimizationOption.floatValue = 3;
+    QnnGraph_Config_t gc = {.option = QNN_GRAPH_CONFIG_OPTION_CUSTOM, .customConfig = &hc}; const QnnGraph_Config_t *gcs[2] = {&gc, NULL};
+    QCHK(H.q.graphCreate(H.fg.ctx, "s2nfg", gcs, &H.fg.g));
+    g_graph = H.fg.g;
+    T *in = act(h, w, 8, QNN_TENSOR_TYPE_APP_WRITE, Q_IN), *out = act(h, w, 4, QNN_TENSOR_TYPE_APP_READ, Q_RES);
+    if (!in || !out) { snprintf(H.fail, sizeof H.fail, "S2NFG: the graph's input or output tensor was refused"); return 0; }
+    if (!fg_net(weights, in, out, layers, &H.fg.trained)) return 0;
+    H.fg.tin = in->t; H.fg.tout = out->t; H.fg.w = w; H.fg.h = h;
+    QCHK(H.q.graphFinalize(H.fg.g, NULL, NULL));
+    Qnn_MemDescriptor_t md = QNN_MEM_DESCRIPTOR_INIT;
+    md.memShape.numDim = 4; md.memShape.dimSize = in->d; md.dataType = QNN_DATATYPE_UFIXED_POINT_8; md.memType = QNN_MEM_TYPE_ION;
+    md.ionInfo.fd = H.fg.afd; QCHK(H.q.memRegister(H.fg.ctx, &md, 1, &H.fg.ma));
+    md.memShape.dimSize = out->d; md.ionInfo.fd = H.fg.bfd; QCHK(H.q.memRegister(H.fg.ctx, &md, 1, &H.fg.mb));
+    return 1;
+}
+
 // ---------- the session: the libraries, the device at its clock ----------
 static int hello(const s2_hello *m, s2_reply *r) {
+    if (H.ready) {   // a second session (S2NFG beside S2NSR, or the other way round): the libraries and the device as they are
+        snprintf(r->provider, sizeof r->provider, "%s", H.provider); snprintf(r->power, sizeof r->power, "%s", H.power);
+        r->api_major = H.api_major; r->api_minor = H.api_minor; r->trained = H.trained;
+        return 1;
+    }
     const char *dir = m->libdir;
     char adsp[640]; snprintf(adsp, sizeof adsp, "%s;/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/system/lib/rfsa/adsp;/dsp", dir);
     setenv("ADSP_LIBRARY_PATH", adsp, 1);
@@ -316,6 +435,7 @@ static int hello(const s2_hello *m, s2_reply *r) {
     H.net = m->net; H.sharp = m->sharp; snprintf(H.wfile, sizeof H.wfile, "%s", m->weights);
     struct stat wst; H.trained = !H.net && H.wfile[0] && !stat(H.wfile, &wst);
     r->trained = H.trained;
+    snprintf(H.provider, sizeof H.provider, "%s", r->provider); snprintf(H.power, sizeof H.power, "%s", r->power); H.api_major = r->api_major; H.api_minor = r->api_minor;
     H.ready = 1;
     return 1;
 }
@@ -338,7 +458,8 @@ static int recv_msg(int fd, void *buf, size_t n, int *fds, int nfd) {
 }
 // The control connection: the session. Its end (the game's process gone) ends this process too, so the next game starts from a fresh one
 static void control(int fd) {
-    union { s2_hdr h; s2_hello hello; s2_bufs bufs; s2_graph graph; char raw[1024]; } m;
+    union { s2_hdr h; s2_hello hello; s2_bufs bufs; s2_graph graph; s2_fg_bufs fgb; s2_fg_graph fgg; char raw[1024]; } m;
+    pthread_mutex_lock(&H.mu); H.nctl++; pthread_mutex_unlock(&H.mu);
     for (;;) {
         int fds[2 * S2_NSLOT];
         int n = recv_msg(fd, &m, sizeof m, fds, 2 * S2_NSLOT);
@@ -346,8 +467,22 @@ static void control(int fd) {
         s2_reply r; memset(&r, 0, sizeof r); H.fail[0] = 0;
         if (m.h.proto != S2NSR_PROTO) { snprintf(r.text, sizeof r.text, "protocol %u, this helper speaks %u", m.h.proto, S2NSR_PROTO); reply(fd, &r); break; }
         double t = now_ms();
+        pthread_mutex_lock(&H.build_mu);   // (HELLO, the graphs: one control request at a time across the sessions)
         switch (m.h.type) {
-        case S2_HELLO: r.ok = !H.ready && hello(&m.hello, &r); break;
+        case S2_HELLO: r.ok = hello(&m.hello, &r); break;
+        case S2_FG_BUFS:
+            if (!H.ready || fds[1] < 0) { snprintf(H.fail, sizeof H.fail, "FG_BUFS: no session, or its buffers missing"); for (int i = 0; i < 2; i++) if (fds[i] >= 0) close(fds[i]); break; }
+            fg_free();
+            if (H.fg.afd >= 0) close(H.fg.afd);
+            if (H.fg.bfd >= 0) close(H.fg.bfd);
+            H.fg.afd = fds[0]; H.fg.bfd = fds[1];
+            r.ok = 1; break;
+        case S2_FG_GRAPH: {
+            uint32_t layers = 0; m.fgg.weights[sizeof m.fgg.weights - 1] = 0;
+            if (!H.ready || H.fg.afd < 0 || !m.fgg.w || !m.fgg.hgt) { snprintf(H.fail, sizeof H.fail, "FG_GRAPH: no session or no buffers"); break; }
+            int ok = fg_graph(m.fgg.w, m.fgg.hgt, m.fgg.weights, &layers);
+            if (!ok) fg_free();
+            r.ok = ok; r.nops = g_nop; r.layers = layers; r.gmac = g_macs / 1e9; r.trained = H.fg.trained; break; }
         case S2_BUFS:
             if (!H.ready || m.bufs.nslot != S2_NSLOT || fds[2 * S2_NSLOT - 1] < 0) { snprintf(H.fail, sizeof H.fail, "BUFS: %u slots or their buffers missing", m.bufs.nslot); break; }
             H.nslot = m.bufs.nslot;
@@ -361,10 +496,14 @@ static void control(int fd) {
             r.ok = ok; r.nops = g_nop; r.layers = layers; r.gmac = g_macs / 1e9; break; }
         default: snprintf(H.fail, sizeof H.fail, "message %u on the control connection", m.h.type);
         }
+        pthread_mutex_unlock(&H.build_mu);
         r.ms = now_ms() - t;
         if (!r.ok) snprintf(r.text, sizeof r.text, "%s", H.fail[0] ? H.fail : "refused");
         if (!reply(fd, &r)) break;
     }
+    pthread_mutex_lock(&H.mu); int left = --H.nctl; pthread_mutex_unlock(&H.mu);
+    close(fd);
+    if (left > 0) { __android_log_print(ANDROID_LOG_INFO, TAG, "a session ended, %d still open", left); return; }
     __android_log_print(ANDROID_LOG_INFO, TAG, "the game's session ended: this process ends");
     _exit(0);
 }
@@ -375,6 +514,19 @@ static void exec_conn(int fd) {
         int n = recv_msg(fd, &m, sizeof m, NULL, 0);
         if (n <= 0) break;
         s2_reply r; memset(&r, 0, sizeof r);
+        if (m.h.type == S2_FG_EXEC) {   // S2NFG: its network from A into B
+            double t = now_ms();
+            if (!H.fg.ctx || !H.fg.ma || !H.fg.mb) snprintf(r.text, sizeof r.text, "S2NFG: the network is not built");
+            else {
+                Qnn_Tensor_t ti = H.fg.tin, to = H.fg.tout;
+                ti.v1.memType = to.v1.memType = QNN_TENSORMEMTYPE_MEMHANDLE; ti.v1.memHandle = H.fg.ma; to.v1.memHandle = H.fg.mb;
+                Qnn_ErrorHandle_t e = H.q.graphExecute(H.fg.g, &ti, 1, &to, 1, NULL, NULL);
+                r.ok = e == QNN_SUCCESS; r.err = (uint64_t)e;
+            }
+            r.ms = now_ms() - t;
+            if (!reply(fd, &r)) break;
+            continue;
+        }
         int gi = m.exec.gi, slot = m.exec.slot;
         if (gi < 0 || gi >= S2_NGRAPH || slot < 0 || slot >= S2_NSLOT || !H.G[gi].ctx) { snprintf(r.text, sizeof r.text, "network %d, slot %d: not built", gi, slot); reply(fd, &r); continue; }
         graph_t *G = &H.G[gi];

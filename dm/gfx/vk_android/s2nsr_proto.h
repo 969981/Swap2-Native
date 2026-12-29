@@ -8,8 +8,10 @@
 #define S2NSR_PROTO_H
 #include <stdint.h>
 
-#define S2NSR_PROTO 1
-enum { S2_HELLO = 1, S2_BUFS, S2_GRAPH, S2_ATTACH, S2_EXEC, S2_FREE, S2_REPLY = 100, S2_LOG };
+// Version 2: S2NFG (Swap2 Neural Frame Generation, dm/gfx/vk_android/vka_s2nfg.c) shares the helper: its own control connection (HELLO again: the session already up is
+// reused; the process ends when the last control connection closes), FG_BUFS and FG_GRAPH there, FG_EXEC on an exec connection of its own
+#define S2NSR_PROTO 2
+enum { S2_HELLO = 1, S2_BUFS, S2_GRAPH, S2_ATTACH, S2_EXEC, S2_FREE, S2_FG_BUFS, S2_FG_GRAPH, S2_FG_EXEC, S2_REPLY = 100, S2_LOG };
 enum { S2_NSLOT = 4, S2_NGRAPH = 4 };
 
 // Every message starts with this
@@ -24,6 +26,12 @@ typedef struct { s2_hdr h; uint32_t nslot; uint64_t abytes, bbytes; } s2_bufs;
 typedef struct { s2_hdr h; int32_t gi; uint32_t w, hgt; } s2_graph;
 // EXEC: run network gi from slot's A into its B; FREE: free network gi (its registrations, its context)
 typedef struct { s2_hdr h; int32_t gi, slot; } s2_exec;
+
+// S2NFG. FG_BUFS: its one slot's A (the two pre-aligned frames, 8 bytes a texel) and B (the residual and the blend, 4 bytes a texel), + 2 descriptors (A, B).
+// FG_GRAPH: the network for w x h (its weights file, "NFGW": vka_s2nfg.c, fsr/s2nfg_train.py; none or missing: the stand-in of the same shape, its output zero).
+// FG_EXEC: run it from A into B
+typedef struct { s2_hdr h; uint64_t abytes, bbytes; } s2_fg_bufs;
+typedef struct { s2_hdr h; uint32_t w, hgt; char weights[400]; } s2_fg_graph;
 
 // The reply. HELLO: provider, api, power (the mode in force: "DCVS" when the setting was refused), trained. GRAPH: nops, layers, gmac, ms. EXEC: err (QNN's error), ms
 typedef struct {

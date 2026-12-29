@@ -23,6 +23,8 @@
     <string name="s2g_lsfg_head">帧生成（Lossless Scaling，使用你自己的 Lossless.dll）</string>
     <string name="s2g_lsfg_not_built">此构建不包含（构建时使用了 -PnxLsfg=false）。</string>
     <string name="s2g_lsfg_on">帧生成（LSFG）</string>
+    <string name="s2g_fg_generator">生成器</string>
+    <string name="s2g_fg_s2nfg_note">S2NFG 是我们自己的方案：利用游戏的深度和镜头，无需 Lossless.dll，每个游戏帧生成一帧。实验性功能；目前仅支持 Zelda: Ocarina of Time，其他游戏使用 LSFG。</string>
     <string name="s2g_lsfg_mult">每个游戏帧生成的帧数</string>
     <string name="s2g_lsfg_target">目标帧率（倍数随之调整）</string>
     <string name="s2g_lsfg_fixed">固定</string>

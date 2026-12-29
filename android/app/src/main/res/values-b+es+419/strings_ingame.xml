@@ -23,6 +23,8 @@
     <string name="s2g_lsfg_head">Generación de fotogramas (Lossless Scaling, tu propio Lossless.dll)</string>
     <string name="s2g_lsfg_not_built">No incluida en esta compilación (compilada con -PnxLsfg=false).</string>
     <string name="s2g_lsfg_on">Generación de fotogramas (LSFG)</string>
+    <string name="s2g_fg_generator">Generador</string>
+    <string name="s2g_fg_s2nfg_note">S2NFG es nuestro: usa la profundidad y la cámara del juego, no necesita Lossless.dll y crea un fotograma por cada fotograma del juego. Experimental; por ahora solo en Zelda: Ocarina of Time. Los demás juegos usan LSFG.</string>
     <string name="s2g_lsfg_mult">Fotogramas por fotograma del juego</string>
     <string name="s2g_lsfg_target">FPS objetivo (el multiplicador se ajusta a ellos)</string>
     <string name="s2g_lsfg_fixed">Fijo</string>

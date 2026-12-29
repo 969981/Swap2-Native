@@ -23,6 +23,8 @@
     <string name="s2g_lsfg_head">Генерация кадров (Lossless Scaling, ваш собственный Lossless.dll)</string>
     <string name="s2g_lsfg_not_built">Нет в этой сборке (собрана с -PnxLsfg=false).</string>
     <string name="s2g_lsfg_on">Генерация кадров (LSFG)</string>
+    <string name="s2g_fg_generator">Генератор</string>
+    <string name="s2g_fg_s2nfg_note">S2NFG — наша разработка: использует глубину и камеру игры, не требует Lossless.dll и создаёт один кадр на каждый кадр игры. Экспериментально; пока только в Zelda: Ocarina of Time. Другие игры используют LSFG.</string>
     <string name="s2g_lsfg_mult">Кадров на кадр игры</string>
     <string name="s2g_lsfg_target">Целевая частота кадров (множитель подстраивается)</string>
     <string name="s2g_lsfg_fixed">Фиксированный</string>

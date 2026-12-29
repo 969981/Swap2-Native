@@ -39,6 +39,19 @@ final class Lsfg {
     static int target(Context c) { return prefs(c).getInt("lsfg_target", 0); }
     static int flow(Context c) { return prefs(c).getInt("lsfg_flow", 75); }
 
+    // ---- The generator: LSFG, or S2NFG (dm/gfx/vk_android/vka_s2nfg.c), our own: from the game's scene depth and camera, one generated frame a game frame, no Lossless.dll.
+    // S2NFG only for the games whose profile offers it (Profile.s2nfg); any other game has LSFG whatever the choice ----
+    static final int GEN_AUTO = -1, GEN_LSFG = 0, GEN_S2NFG = 1;
+    static final int[] GENS = {GEN_AUTO, GEN_S2NFG, GEN_LSFG};
+    static String[] genNames(Context c) { return new String[] {c.getString(R.string.s2g_lsfg_auto), "S2NFG", "LSFG"}; }
+    /** The player's choice; GEN_AUTO (none made): S2NFG where the game has it and there is no Lossless.dll, else LSFG */
+    static int gen(Context c) { return prefs(c).getInt("fg_gen", GEN_AUTO); }
+    static boolean offersS2nfg(String id) { Profile p = id == null ? null : Profile.of(id); return p != null && p.s2nfg.equals("on"); }
+    /** Whether the game's frame generation is S2NFG (when it is on) */
+    static boolean s2nfg(Context c, String id) { return offersS2nfg(id) && (gen(c) == GEN_S2NFG || gen(c) == GEN_AUTO && find(c) == null); }
+    /** The generator of the game running now, for the overlay: set at its start and by each change in its panel */
+    static volatile boolean runsS2nfg;
+
     /** Where the DLL in use came from (for the main screen and the log) */
     static String note = "";
 
@@ -95,10 +108,12 @@ final class Lsfg {
     }
 
     /** The host's switches for a run (env.txt lines come after these and win) */
-    static void env(Context c, List<String> env) {
+    static void env(Context c, String id, List<String> env) {
+        boolean own = runsS2nfg = s2nfg(c, id);
         File dll = find(c);
         if (dll != null) env.add("DM_LSFG_DLL=" + dll.getPath());
-        env.add("DM_LSFG=" + (on(c) ? 1 : 0));
+        env.add("DM_LSFG=" + (on(c) && !own ? 1 : 0));
+        env.add("DM_S2NFG=" + (on(c) && own ? 1 : 0));
         env.add("DM_LSFG_MULT=" + multiplier(c));
         env.add("DM_LSFG_TARGET=" + target(c));
         env.add("DM_LSFG_FLOW=" + flow(c));
@@ -134,6 +149,9 @@ final class Lsfg {
         st.setText(status);
         st.setTextSize(12);
         box.addView(st);
+        TextView g = new TextView(c); g.setText(R.string.s2g_fg_generator); box.addView(g);
+        box.addView(choice(c, GENS, gen(c), genNames(c), v -> { prefs(c).edit().putInt("fg_gen", v).commit(); apply.run(); }));
+        TextView own = new TextView(c); own.setText(R.string.s2g_fg_s2nfg_note); own.setTextSize(12); box.addView(own);
         TextView l1 = new TextView(c); l1.setText(R.string.s2g_lsfg_mult); box.addView(l1);
         box.addView(choice(c, MULTS, multiplier(c), new String[]{"2x", "3x", "4x"}, v -> { prefs(c).edit().putInt("lsfg_mult", v).commit(); apply.run(); }));
         TextView l2 = new TextView(c); l2.setText(R.string.s2g_lsfg_target); box.addView(l2);
@@ -147,5 +165,9 @@ final class Lsfg {
         return st;
     }
 
-    static void push(Context c) { Native.frameGenSet(on(c), multiplier(c), target(c), flow(c)); }
+    static void push(Context c, String id) {
+        boolean own = runsS2nfg = s2nfg(c, id);
+        Native.frameGenSet(on(c) && !own, multiplier(c), target(c), flow(c));
+        Native.frameGenS2nfg(on(c) && own);
+    }
 }

@@ -373,8 +373,8 @@ final class Overlay {
             else s.append(String.format(Locale.ROOT, "%.0f fps", rate[0]));
         }
         if (fps && fresh) line(s, String.format(Locale.ROOT, "%.1f ms", rate[2]));
-        if (fps && (rate[3] == 1 || rate[3] == 2)) line(s, "LSFG");
-        if (fps && rate[3] < 0) line(s, ctx.getString(R.string.s2g_ov_no_lsfg));
+        if (fps && (rate[3] == 1 || rate[3] == 2)) line(s, Lsfg.runsS2nfg ? "S2NFG" : "LSFG");
+        if (fps && rate[3] < 0) line(s, Lsfg.runsS2nfg ? "S2NFG: –" : ctx.getString(R.string.s2g_ov_no_lsfg));
         if (gpu && fresh && rate[5] >= 0) line(s, String.format(Locale.ROOT, "GPU %.1f ms", rate[5]));
         if (gpu && (gpuLoad >= 0 || gpuMHz > 0))   // the GPU's load and clock where the phone lets apps read them (readGpu)
             line(s, (gpuLoad >= 0 ? gpuLoad + "%" : "") + (gpuLoad >= 0 && gpuMHz > 0 ? " " : "") + (gpuMHz > 0 ? gpuMHz + " MHz" : ""));
