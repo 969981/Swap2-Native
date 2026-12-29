@@ -29,6 +29,11 @@ static void warm(void) {
     pthread_once(&g_pc_once, opened); pc_open(NULL, 0); assert(g_opened == 1);
     V.driver_id = VK_DRIVER_ID_MESA_TURNIP; assert(gate_cap() == 1 && warm_limit(NULL) <= 1);
     g_warm_only = 1; assert(gate_cap() == VKPG_CAP);
+    // The launcher's RAM saver: one at a time beside the game, not while the warm has the phone to itself
+    setenv("DM_VK_RAM_SAVER", "1", 1); atomic_fetch_add(&vka_env_gen, 1);
+    V.driver_id = VK_DRIVER_ID_QUALCOMM_PROPRIETARY; assert(gate_cap() == VKPG_CAP);
+    g_warm_only = 0; assert(gate_cap() == 1); g_warm_only = 1;
+    unsetenv("DM_VK_RAM_SAVER"); atomic_fetch_add(&vka_env_gen, 1); V.driver_id = VK_DRIVER_ID_MESA_TURNIP;
     unsigned p[2]; g_mp_n = 5; vka_pso_warm_progress(p); assert(!p[1]);   // (0 until the list is loaded)
     atomic_store(&g_warm_total, 10); atomic_store(&g_pw_fin, 10); atomic_store(&g_mp_made, 2); atomic_store(&g_mp_over, 1);
     vka_pso_warm_progress(p); assert(p[0] == 13 && p[1] == 15);
