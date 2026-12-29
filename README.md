@@ -137,11 +137,28 @@ A dump of another game build is refused by the build check, with a message that 
 | Phone | Chip | Tested with |
 |---|---|---|
 | POCO F7 Ultra | Snapdragon 8 Elite (Adreno 830) | Qualcomm system driver, [Swap2-Turnip](https://github.com/mamcjr/Swap2-Turnip/releases/latest), or Turnip Gen8 from the app's driver download |
-| RedMagic 11 Air | Snapdragon 8 Elite (Adreno 830) | used to prepare Zelda: Ocarina of Time (2026-11-07); driver not recorded |
+| RedMagic 11 Air | Snapdragon 8 Elite (Adreno 830) | Zelda: Ocarina of Time at 15-30 fps (0.1.8.5-beta, Qualcomm 891.14); [video of 0.2.1-beta](https://www.youtube.com/watch?v=g0TKvO3oTgk) |
 | Redmi Note 13 Pro | Snapdragon 7s Gen 2 (Adreno 710) | Pokémon Pokopia at about 14 fps in 540p, with Turnip drivers |
 | Redmi Note 12 Pro+ | Dimensity 1080 (Mali-G68) | PanVK drivers: Pokémon Pokopia's world at 12-13 fps; Zelda only to its list of saves, as Hyrule Field runs out of memory |
 
-Mali phones are experimental: they need a PanVK driver, and Arm's own driver has shown black-and-white pictures and GPU faults in Zelda. Other phones are untested by us. Settings › **Readiness check** says what a phone lacks before a game starts (for example a driver without placed memory maps, which some Qualcomm drivers lack: Settings › GPU driver installs a Turnip).
+Mali phones are experimental: they need a PanVK driver, and Arm's own driver has shown black-and-white pictures and GPU faults in Zelda. Settings › **Readiness check** says what a phone lacks before a game starts (for example a driver without placed memory maps, which some Qualcomm drivers lack: Settings › GPU driver installs a Turnip).
+
+### Reports from the community
+
+What players told us on [Discord](https://discord.gg/XvfThEkx8S) and in the [issues](https://github.com/mamcjr/Swap2-Native/issues), all with Zelda: Ocarina of Time. These are their results, not our measurements, on the version named; most are older than 0.2.8-beta. Thank you to everyone who tests and sends logs.
+
+| Phone | Chip | Version and driver | What they saw | From |
+|---|---|---|---|---|
+| RedMagic 9 Pro | Snapdragon 8 Gen 3 (Adreno 750) | December 4, version not given | **Plays**: 20-30 fps in parts of the map | Discord |
+| POCO X7 Pro, 12 GB | Dimensity 8400-Ultra (Mali-G720) | 0.2.7-beta, PanVK faux123 v2.1.0-beta-13 | **Plays slowly**, in 480p with foliage, mesh geometry and occlusion off: 14-17 fps in Hyrule Field, 1-6 fps in Kakariko, about 43 °C; some objects missing. The system driver goes dark once in the game | Discord |
+| POCO F5, 12 GB | Snapdragon 7+ Gen 2 (Adreno 725) | 0.2.x, Turnip | Gets into the game at a low frame rate, then Android closes it for lack of memory | [#5](https://github.com/mamcjr/Swap2-Native/issues/5) |
+| RedMagic 10 Pro, 16 GB | Snapdragon 8 Elite (Adreno 830) | 0.2.7-beta | The shader preparation got stuck after hours, and an earlier try had flickering scenery. 0.2.8-beta adds the quick preparation; no report on it yet | Discord |
+| Xiaomi 15T Pro, 12 GB | Dimensity 9400+ (Mali-G925) | 0.2.7-beta, system driver | Opening and menus; wrong colours in the game, then out of memory | [#10](https://github.com/mamcjr/Swap2-Native/issues/10) |
+| POCO X8 Pro Max, 12 GB | Dimensity 9500s (Mali-G925) | 0.2.x, PanVK faux123 | Runs until the player takes control of Link, then closes | [#11](https://github.com/mamcjr/Swap2-Native/issues/11) |
+| POCO X8 Pro, 12 GB | Dimensity 8500 (Mali-G720) | 0.2.1-beta, system driver | The menu is right; the save loads at 1 fps with a dark scene, then closes | [#17](https://github.com/mamcjr/Swap2-Native/issues/17) |
+| Motorola Edge 60 Pro, 12 GB | Mali-G615 | December 27, PanVK | Starts, then closes after the first scene | Discord |
+
+Tried it on your phone? Tell us the phone, the app version, the driver and the frame rate in the server's **#device-results** channel or in an issue.
 
 ## What you need
 
@@ -189,6 +206,7 @@ A pack can also be made on a computer with `scripts/pack_android.py` and copied 
 - **Upscaling:** one Upscaler choice for every game: Original (the game's own), AMD FidelityFX FSR 1, Snapdragon GSR 2 (SGSR 2) or AMD FidelityFX FSR 3.1, in place of the games' DLSS and of agl's upscaler network (Zelda, Mario Kart World, Donkey Kong Bananza), with an Upscaler level (Quality 1080p, Balanced 720p, Performance 540p) and a sharpness. **S2NSR**, a small network of our own on the Snapdragon NPU, is offered in Zelda, Donkey Kong Bananza and Star Fox on phones whose NPU is supported. Zelda can also draw its 3D scene at 720p to 360p.
 - **Scene options:** in Zelda: Ocarina of Time, Grass and plants (high to none) and Fog, changed while playing, and Occlusion culling; in Donkey Kong Bananza, Shadows and distant detail; in Mario Tennis Fever, the resolution of nearby shadows. All but the first two apply from the next start.
 - **Frame generation (LSFG):** Lossless Scaling's frame generation, with your own `Lossless.dll` (not included).
+- **S2NFG (in development, not in a release yet):** Swap2 Neural Frame Generation, our own frame generation. It builds the extra frame from the game's own depth and camera, so it needs no `Lossless.dll`, and a small network on the Snapdragon NPU corrects what moves by itself. In our first test, Zelda in Kokiri Forest on the POCO F7 Ultra, it showed about 56 frames a second from 28 of the game, with the network not trained yet. An experimental version is already in [BOTWRecompAndroid](https://github.com/mamcjr/BOTWRecompAndroid).
 - On-screen controls with a layout editor, gamepads, exefs mods, save backups, pause on return, and a performance overlay.
 
 ## Known issues
