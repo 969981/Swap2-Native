@@ -16,7 +16,7 @@ Forked from Banana Native v0.1.1 by moceure, itself built on nxnative by seedds 
 
 ## Games
 
-Version 0.2.8-beta carries 217 game profiles, 91 of them for Switch 2 games. Opened on our phones so far: the 12 in this first table. The other 79 are [listed below](#profiles-not-tested-here-yet), 68 of them new in 0.2.8.
+Version 0.2.8.1-beta carries 217 game profiles, 91 of them for Switch 2 games. Opened on our phones so far: the 12 in this first table. The other 79 are [listed below](#profiles-not-tested-here-yet), 68 of them new in 0.2.8.
 
 ### Tested on the phone
 
@@ -31,7 +31,7 @@ Status on the phone and the frame rates measured there, from each game's note (P
 | [Hyrule Warriors: Age of Imprisonment](dm/games/04003F40232DE000/README.md) | `04003F40232DE000` | update v196608 | 60 fps in the opening, 30 fps in the first field (891.14) | **In bring-up**: the opening and the first field; battles not reached |
 | [Splatoon Raiders](dm/games/0400380020056000/README.md) | `0400380020056000` | update v65536 | 60 fps in menus; 27-56 fps in the hub (Turnip Gen8 V39) | **In bring-up**: menus and the hub; use Turnip (the 3D scenes come out white on 891.14) |
 | [Fire Emblem Fortune's Weave](dm/games/04007EF01F8AE000/README.md) | `04007EF01F8AE000` | v131072 | 30 fps, the game's own rate (891.14) | **In bring-up**: the opening's dialogue scenes; the opening movie is black |
-| [Mario Tennis Fever](dm/games/0400D4201C6EA000/README.md) | `0400D4201C6EA000` | update v327680 (1.1.1) | 60 fps on the practice court (891.14 and Swap2-Turnip) | **In bring-up**: the title and the practice court; matches not checked yet. 0.2.6-beta to 0.2.8-beta cannot prepare it on the phone (it stops at 96 %); fixed for the next version |
+| [Mario Tennis Fever](dm/games/0400D4201C6EA000/README.md) | `0400D4201C6EA000` | update v327680 (1.1.1) | 60 fps on the practice court (891.14 and Swap2-Turnip) | **In bring-up**: the title and the practice court; matches not checked yet. 0.2.6-beta to 0.2.8-beta could not prepare it on the phone (it stopped at 96 %); fixed in 0.2.8.1-beta |
 | [Star Fox](dm/games/0400E88025B1A000/README.md) | `0400E88025B1A000` | update v131072 | 60 fps at the title and menus, 30 fps in cutscenes (891.14) | **In bring-up**: up to the first mission; its cutscenes were too bright in November, corrected since but not checked again |
 | [Yoshi and the Mysterious Book](dm/games/0400245021D2C000/README.md) | `0400245021D2C000` | update v131072 (Ver. 1.0.2) | 52-60 fps at the title and the first chapter's opening (891.14 and Turnip) | **In bring-up**: the first chapter's opening, drawn right since 0.2.8 |
 | [Resident Evil Requiem](dm/games/0400A58024718000/README.md) | `0400A58024718000` | v0 | 4-13 fps in its first 3D scenes (Swap2-Turnip) | **Not playable yet**: the menus, the opening and the first street |
@@ -214,7 +214,7 @@ A pack can also be made on a computer with `scripts/pack_android.py` and copied 
 - The phone gets hot, and the frame rate drops when it throttles.
 - Some Android skins freeze the app in the background, which stops a preparation: exempt it from battery optimization or keep it in front.
 - A new app version can need a game's shaders made again; the app says so and offers Prepare.
-- Mario Tennis Fever cannot be prepared on the phone in 0.2.6-beta to 0.2.8-beta: the fix comes with the next version.
+- Mario Tennis Fever cannot be prepared on the phone in 0.2.6-beta to 0.2.8-beta: update to 0.2.8.1-beta.
 - Per-game issues are in each game's note (linked in [Games](#games)).
 
 ## Building
