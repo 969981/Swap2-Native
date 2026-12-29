@@ -16,22 +16,121 @@ Forked from Banana Native v0.1.1 by moceure, itself built on nxnative by seedds 
 
 ## Games
 
+Version 0.2.8-beta carries 217 game profiles, 91 of them for Switch 2 games. Opened on our phones so far: the 12 in this first table. The other 79 are [listed below](#profiles-not-tested-here-yet), 68 of them new in 0.2.8.
+
+### Tested on the phone
+
 Status on the phone and the frame rates measured there, from each game's note (POCO F7 Ultra, Snapdragon 8 Elite; 891.14 is Qualcomm's driver the app offers, Turnip the Mesa driver from its driver download):
 
 | Game | Title ID | Version | Frame rate on the POCO F7 Ultra | Status on Android |
 |---|---|---|---|---|
 | [The Legend of Zelda: Ocarina of Time](dm/games/0400486024DEC000/README.md) | `0400486024DEC000` | update v131072 | about 30 fps in Kokiri Forest (the 30 fps cap); 17-18 fps in its heaviest views (Qualcomm 891.14) | **In bring-up, gets into gameplay**: Link's house, Kokiri Forest, Hyrule Field. Open: heavy scenes limited by the GPU, memory pressure |
-| [Donkey Kong Bananza](dm/games/040074A01BF12000/README.md) | `040074A01BF12000` | update v458752 | about 30 fps in the first level (measured on an Adreno 840 phone; not yet measured on the POCO) | **Plays** the first level |
-| [Mario Kart World](dm/games/0400C3F00006E000/README.md) | `0400C3F00006E000` | 1.8.0 | 26-51 fps in Time Trials (Turnip Gen8 V39) | **Plays** races with Turnip; Qualcomm's 891.x drivers crash in it |
+| [Donkey Kong Bananza](dm/games/040074A01BF12000/README.md) | `040074A01BF12000` | update v458752 | 18-20 fps in the first level (Swap2-Turnip) | **Plays** the first level |
+| [Mario Kart World](dm/games/0400C3F00006E000/README.md) | `0400C3F00006E000` | 1.8.0 | 26-51 fps in Time Trials (Turnip Gen8 V39) | **Plays** races with Turnip; Qualcomm 891.14 runs it too |
 | [Pokémon Pokopia](dm/games/0400A3A01EE4C000/README.md) | `0400A3A01EE4C000` | updates v655360 (Ver. 2.0.1), v720896 (3.0.0) | 60 fps in the first area (891.14) | **Experimental**: the opening and the first area; a long pause while one shader compiles |
 | [Hyrule Warriors: Age of Imprisonment](dm/games/04003F40232DE000/README.md) | `04003F40232DE000` | update v196608 | 60 fps in the opening, 30 fps in the first field (891.14) | **In bring-up**: the opening and the first field; battles not reached |
 | [Splatoon Raiders](dm/games/0400380020056000/README.md) | `0400380020056000` | update v65536 | 60 fps in menus; 27-56 fps in the hub (Turnip Gen8 V39) | **In bring-up**: menus and the hub; use Turnip (the 3D scenes come out white on 891.14) |
 | [Fire Emblem Fortune's Weave](dm/games/04007EF01F8AE000/README.md) | `04007EF01F8AE000` | v131072 | 30 fps, the game's own rate (891.14) | **In bring-up**: the opening's dialogue scenes; the opening movie is black |
 | [Mario Tennis Fever](dm/games/0400D4201C6EA000/README.md) | `0400D4201C6EA000` | update v327680 (1.1.1) | 60 fps on the practice court (891.14) | **In bring-up**: the title and the practice court; matches not checked yet |
 | [Star Fox](dm/games/0400E88025B1A000/README.md) | `0400E88025B1A000` | update v131072 | 60 fps at the title and menus, 30 fps in cutscenes (891.14) | **In bring-up**: up to the first mission; the picture is too bright |
-| [Yoshi and the Mysterious Book](dm/games/0400245021D2C000/README.md) | `0400245021D2C000` | update v131072 (Ver. 1.0.2) | 52-60 fps at the title and the first chapter's opening (891.14 and Turnip) | **In bring-up**: the first chapter's opening; colours over-exposed |
+| [Yoshi and the Mysterious Book](dm/games/0400245021D2C000/README.md) | `0400245021D2C000` | update v131072 (Ver. 1.0.2) | 52-60 fps at the title and the first chapter's opening (891.14 and Turnip) | **In bring-up**: the first chapter's opening, drawn right since 0.2.8 |
+| [Resident Evil Requiem](dm/games/0400A58024718000/README.md) | `0400A58024718000` | v0 | 4-13 fps in its first 3D scenes (Swap2-Turnip) | **Not playable yet**: the menus, the opening and the first street |
+| [FINAL FANTASY VII REBIRTH](dm/games/04008BE0262BC000/README.md) | `04008BE0262BC000` | v262144 | 30 fps in the menus, 1-4 fps in the first 3D place (Swap2-Turnip) | **Not playable yet**: the menus, the opening movie and the first 3D scenes, with parts of the world missing |
 
-A dump of another game build is refused by the build check, with a message that says which build the app needs. The [games table](dm/games/README.md#games) lists every profile in this tree, most of them nxnative's Switch 1 games for Apple platforms.
+### Profiles not tested here yet
+
+These Switch 2 games have a profile in the app, taken from Banana Native or upstream nxnative, but nobody has run them on our phones: they may not start. The last column is what the source reported, on a Mac unless it says Android. Their shaders are made on the phone, which can take hours. **(new)** marks the profiles added in 0.2.8. If you own one of these games, reports are welcome in the [issues](https://github.com/mamcjr/Swap2-Native/issues).
+
+<details>
+<summary>79 games</summary>
+
+| Game | Title ID | Version | Profile from | Reported there |
+|---|---|---|---|---|
+| [Animal Crossing: New Horizons – Nintendo Switch 2 Edition](dm/games/04006F8002326000/README.md) **(new)** | `04006F8002326000` | 3.0.3 | Banana Native | Mac bring-up |
+| [Assassin's Creed Shadows](dm/games/04008150213A2000/README.md) **(new)** | `04008150213A2000` | 1.0.21 | Banana Native | Provisional profile |
+| [Back to the Dawn](dm/games/040055202608A000/README.md) **(new)** | `040055202608A000` | V2.0.0.33-RC | Banana Native | Provisional profile |
+| [Bravely Default Flying Fairy HD Remaster](dm/games/0400DC401FCE6000/README.md) **(new)** | `0400DC401FCE6000` | v131072 | nxnative | Mac: opening verified |
+| [BRIGANDINE ABYSS](dm/games/040010002804A000/README.md) **(new)** | `040010002804A000` | 1.0.2 | nxnative | Mac: opening battle verified |
+| [Cronos: The New Dawn](dm/games/040023502410A000/README.md) **(new)** | `040023502410A000` | v655360 | Banana Native | Provisional profile |
+| [Cyberpunk 2077](dm/games/0400DDB020648000/README.md) **(new)** | `0400DDB020648000` | v262144 | nxnative | See its note |
+| [DAVE THE DIVER – Nintendo Switch 2 Edition](dm/games/040097F018538001/README.md) **(new)** | `040097F018538001` | 1.0.5.1111 | nxnative | Mac: opening verified |
+| [DELTARUNE](dm/games/0400303021AAC000/README.md) **(new)** | `0400303021AAC000` | v655360 | nxnative | Mac: Chapter 1 opening tested |
+| [Devil May Cry 5](dm/games/0400CA902660C000/README.md) **(new)** | `0400CA902660C000` | 1.1.0 | nxnative | Mac: opening tested |
+| [Dragon’s Dogma 2: Dark Arisen](dm/games/0400BB80271AE000/README.md) **(new)** | `0400BB80271AE000` | 1.4.20 | nxnative | Mac: Gaol gameplay verified |
+| [DYNASTY WARRIORS: ORIGINS](dm/games/0400617024E42000/README.md) **(new)** | `0400617024E42000` | 1.0.6 | nxnative | Mac: opening verified |
+| [EA SPORTS FC 26](dm/games/0400C460219B2000/README.md) **(new)** | `0400C460219B2000` | 1.8b.4f9d | nxnative | Mac: match tested |
+| [EA SPORTS FC 27](dm/games/0400CE0025D42000/README.md) **(new)** | `0400CE0025D42000` | 1.8f.d0b6 | nxnative | Mac: match tested |
+| [eFootball Kick-Off!](dm/games/0400984020BE8000/README.md) **(new)** | `0400984020BE8000` | v0 | nxnative | Mac: opening verified |
+| [ELDEN RING Tarnished Edition](dm/games/0400F5802371E000/README.md) **(new)** | `0400F5802371E000` | v0 (1.0.1) | Banana Native | See its note |
+| [Fallout 4 Anniversary Edition](dm/games/0400B7A02454A000/README.md) **(new)** | `0400B7A02454A000` | 1.11.290.0 | nxnative | Mac: opening verified |
+| [Fast Fusion](dm/games/040041E0212AE000/README.md) | `040041E0212AE000` | v262144 | Banana Native | See its note |
+| [FATAL FRAME II: Crimson Butterfly REMAKE](dm/games/04005550254B8000/README.md) **(new)** | `04005550254B8000` | 1.04.00 | Banana Native | Provisional profile |
+| [FINAL FANTASY VII REMAKE INTERGRADE](dm/games/040093D0233B0000/README.md) **(new)** | `040093D0233B0000` | 1.0.1 | nxnative | Mac: opening verified |
+| [Hades II – Nintendo Switch 2 Edition](dm/games/0400A00019DE0000/README.md) **(new)** | `0400A00019DE0000` | 1.0.132876 | Banana Native | Provisional profile |
+| [Harvest Moon: Echoes of Teradea – Nintendo Switch 2 Edition](dm/games/0400839022642001/README.md) **(new)** | `0400839022642001` | 1.1.0 | nxnative | See its note |
+| [High On Life 2](dm/games/0400410024C4E000/README.md) **(new)** | `0400410024C4E000` | 1.0.9 | nxnative | Mac: opening verified |
+| [HITMAN World of Assassination – Signature Edition](dm/games/04006CC0223D2000/README.md) **(new)** | `04006CC0223D2000` | 1.0.12 | nxnative | Mac: offline prologue verified |
+| [Hogwarts Legacy (Nintendo Switch 2)](dm/games/04009570209F8000/README.md) **(new)** | `04009570209F8000` | v0 | Banana Native | Mac: opening verified |
+| [Hollow Knight: Silksong – Nintendo Switch 2 Edition](dm/games/040013C00E930000/README.md) **(new)** | `040013C00E930000` | 1.0.30000 | Banana Native | Mac: opening tested |
+| [HOT WHEELS INFINITE RUSH](dm/games/0400DBB02626E000/README.md) **(new)** | `0400DBB02626E000` | 1.0.9 | nxnative | Mac: opening driving verified |
+| [Indiana Jones and the Great Circle](dm/games/0400C11023B5A000/README.md) **(new)** | `0400C11023B5A000` | 1.0.3 | nxnative | Mac: Peru opening verified |
+| [Kirby Air Riders](dm/games/040077201BE50000/README.md) | `040077201BE50000` | v458752 | Banana Native | See its note |
+| [Kirby and the Forgotten Land - Nintendo Switch 2 Edition](dm/games/04004D300C5AE001/README.md) | `04004D300C5AE001` | 1.1.0 | Banana Native | See its note |
+| [Kunitsu-Gami: Path of the Goddess](dm/games/04000470212CE000/README.md) **(new)** | `04000470212CE000` | 4.1.0 | nxnative | Mac: title + Mt. Kafuku Summit verified |
+| [Lies of P: Complete Edition](dm/games/0400F0E024D46000/README.md) **(new)** | `0400F0E024D46000` | 1.13.0 | Banana Native | Provisional profile |
+| [Mario Kart 8 Deluxe (Switch 2)](dm/games/0400152000022000/README.md) **(new)** | `0400152000022000` | 4.0.1 | Banana Native | Mac bring-up |
+| [Metroid Prime 4: Beyond – Nintendo Switch 2 Edition](dm/games/040019A01E2F2001/README.md) **(new)** | `040019A01E2F2001` | 1.1.0 | nxnative | Mac: Tanamaar tested |
+| [Mewgenics](dm/games/04009B802881A000/README.md) **(new)** | `04009B802881A000` | 1.1.21220 | Banana Native | See its note |
+| [Mina the Hollower – Nintendo Switch 2 Edition](dm/games/0400DCD01F306000/README.md) **(new)** | `0400DCD01F306000` | 1.0.5 | nxnative | Mac: ship deck tested |
+| [Minecraft: Nintendo Switch 2 Edition](dm/games/04008A90274EC000/README.md) **(new)** | `04008A90274EC000` | 26.60 | Banana Native | Provisional profile |
+| [MONSTER HUNTER STORIES 3: TWISTED REFLECTION](dm/games/0400D1E0237CC000/README.md) **(new)** | `0400D1E0237CC000` | 1.1.10 | Banana Native | Provisional profile |
+| [MOUSE: P.I. For Hire](dm/games/040094B02455C000/README.md) **(new)** | `040094B02455C000` | 1.2.2 | Banana Native | Provisional profile |
+| [Nintendo Switch 2 Welcome Tour](dm/games/040057C02159A000/README.md) | `040057C02159A000` | v262144 | Banana Native | See its note |
+| [Nintendo Switch Sports Resort](dm/games/04008E001F098000/README.md) | `04008E001F098000` | v65536 | Banana Native | See its note |
+| [Orbitals](dm/games/040032B023CA4000/README.md) | `040032B023CA4000` | 1.1.2.0 | Banana Native | See its note |
+| [Overcooked! 2 - Nintendo Switch 2 Edition](dm/games/04006FD0080B2001/README.md) **(new)** | `04006FD0080B2001` | 1.0.19 | Banana Native | See its note |
+| [Persona 3 Reload (Nintendo Switch 2)](dm/games/040091C0232EE000/README.md) **(new)** | `040091C0232EE000` | v262144 | Banana Native | See its note |
+| [Pikmin 4 – Nintendo Switch 2 Edition](dm/games/0400B7C00933A000/README.md) **(new)** | `0400B7C00933A000` | 2.0.0 | nxnative | See its note |
+| [Pokémon Legends: Z-A – Nintendo Switch 2 Edition](dm/games/0400F43008C44001/README.md) **(new)** | `0400F43008C44001` | 2.0.2 | nxnative | See its note |
+| [Pokémon Scarlet – Nintendo Switch 2 Edition](dm/games/0400A3D008C5C000/README.md) **(new)** | `0400A3D008C5C000` | 4.0.0 | nxnative | See its note |
+| [PRAGMATA](dm/games/0400C76024710000/README.md) | `0400C76024710000` | v196608 | Banana Native | See its note |
+| [RAIDOU Remastered: The Mystery of the Soulless Army](dm/games/04003FB022F4E000/README.md) **(new)** | `04003FB022F4E000` | 1.11 | nxnative | Mac: opening verified |
+| [Red Dead Redemption: Nintendo Switch 2 Edition](dm/games/040000B0196AA000/README.md) **(new)** | `040000B0196AA000` | v458752 | Banana Native | Mac; Android on Turnip: Qualcomm 819.2 flickers to black |
+| [Resident Evil 4](dm/games/0400569027BF4000/README.md) | `0400569027BF4000` | v131072 | Banana Native | See its note |
+| [Resident Evil 7 Biohazard Gold Edition](dm/games/0400101024F7A000/README.md) **(new)** | `0400101024F7A000` | v0 | nxnative | Mac: opening tested |
+| [Resident Evil Village Gold Edition](dm/games/0400B78024F7E000/README.md) **(new)** | `0400B78024F7E000` | 1.1.0 | Banana Native | Provisional profile |
+| [SnowRunner](dm/games/0400B3E026C64000/README.md) **(new)** | `0400B3E026C64000` | 1.45.1 | nxnative | Mac: opening verified |
+| [Sonic Frontiers Definitive Edition](dm/games/0400921025B32000/README.md) | `0400921025B32000` | v65536 | Banana Native | See its note |
+| [Sonic Racing: CrossWorlds Nintendo Switch 2 Edition](dm/games/04006E001823C001/README.md) **(new)** | `04006E001823C001` | 2.01 | nxnative | Mac: opening and E-Stadium verified |
+| [Star Wars Outlaws](dm/games/0400FED0215A4000/README.md) **(new)** | `0400FED0215A4000` | 1.0.6 | Banana Native | Provisional profile |
+| [Starsand Island](dm/games/0400C3F0272EE000/README.md) **(new)** | `0400C3F0272EE000` | 1.0.0.15234.219951 | nxnative | Mac: opening verified |
+| [Stellar Blade Complete Edition](dm/games/0400341027E14000/README.md) **(new)** | `0400341027E14000` | 1.0.0 | Banana Native | Mac: development opening |
+| [STREET FIGHTER 6](dm/games/040078001CCF6000/README.md) **(new)** | `040078001CCF6000` | 1.0.17 | nxnative | Mac: Fighting Ground / Character Select verified |
+| [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](dm/games/040015100B514001/README.md) | `040015100B514001` | 1.2.1 | Banana Native | See its note |
+| [Super Mario Galaxy 2 – Nintendo Switch 2 Edition](dm/games/0400FD8022DAA000/README.md) **(new)** | `0400FD8022DAA000` | 1.4.0 | Banana Native | Provisional profile |
+| [Super Mario Odyssey - Nintendo Switch 2 Edition](dm/games/0400000000010000/README.md) **(new)** | `0400000000010000` | 1.4.1 | Banana Native | Android experimental |
+| [Super Mario Party Jamboree - Nintendo Switch 2 Edition + Jamboree TV](dm/games/0400965017338001/README.md) **(new)** | `0400965017338001` | 2.3.0 | Banana Native | See its note |
+| [Super Meat Boy 3D](dm/games/040062C02722A000/README.md) **(new)** | `040062C02722A000` | 1.5.3 | nxnative | Mac: Level 1 verified |
+| [The Adventures of Elliot: The Millennium Tales](dm/games/0400B6302227E000/README.md) **(new)** | `0400B6302227E000` | v196608 | nxnative | Mac: opening verified |
+| [The Duskbloods Network Test](dm/games/0400D1D02399A000/README.md) | `0400D1D02399A000` | v0 | Banana Native | Provisional profile |
+| [The Elder Scrolls IV: Oblivion Remastered](dm/games/0400A71024D16000/README.md) **(new)** | `0400A71024D16000` | 0.1 | nxnative | Mac: opening verified |
+| [The Elder Scrolls V: Skyrim Anniversary Edition](dm/games/04008C6024BB4000/README.md) **(new)** | `04008C6024BB4000` | 1.7.86.0 | nxnative | Mac: opening tested |
+| [The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition](dm/games/04007EF00011E001/README.md) **(new)** | `04007EF00011E001` | 1.9.0 | nxnative | Mac: opening tested |
+| [The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition](dm/games/0400F2C0115B6001/README.md) **(new)** | `0400F2C0115B6001` | 1.4.3 | Banana Native | Android bring-up |
+| [The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition](dm/games/040012F028BC2000/README.md) **(new)** | `040012F028BC2000` | 5.01 | nxnative | Mac |
+| [Wo Long Fallen Dynasty Complete Edition](dm/games/04009360204A8000/README.md) **(new)** | `04009360204A8000` | 1.0.1 | nxnative | Mac: opening verified |
+| [Xenoblade Chronicles 2 - Nintendo Switch 2 Edition](dm/games/0400E95004038001/README.md) **(new)** | `0400E95004038001` | v1114112 | Banana Native | See its note |
+| [Xenoblade Chronicles 3 - Nintendo Switch 2 Edition](dm/games/040074F013262001/README.md) **(new)** | `040074F013262001` | v786432 3.0.0 | Banana Native | See its note |
+| [Xenoblade Chronicles X: Definitive Edition, Switch 2 Edition](dm/games/0400453019AA8001/README.md) **(new)** | `0400453019AA8001` | 2.0.0 | Banana Native | Plays on Android |
+| [Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition](dm/games/0400FF500E34A001/README.md) **(new)** | `0400FF500E34A001` | 2.0.0 | nxnative | See its note |
+| [Yakuza 0 Director's Cut](dm/games/0400BBB020FF0000/README.md) **(new)** | `0400BBB020FF0000` | 1.15 | nxnative | Mac: opening verified |
+| [Yakuza Kiwami (Switch 2)](dm/games/0400F65024266000/README.md) **(new)** | `0400F65024266000` | 2.12 | nxnative | Mac: opening verified |
+
+</details>
+
+### Other builds and Switch 1 games
+
+A dump of another game build is refused by the build check, with a message that says which build the app needs. The [games table](dm/games/README.md#games) lists every profile in this tree, including 126 of Switch 1 games, kept from upstream for Apple platforms.
 
 ## Tested phones
 
