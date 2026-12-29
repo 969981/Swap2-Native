@@ -46,6 +46,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `game` → `host` | one vertex shader's visibility counter (VertexCounterLowering) | shaders | gap | judgement | — | [Program.cs:318](../../dm/gfx/tools/dmsh_xlate/Program.cs#L318) | a general lowering of subgroup ballots in vertex shaders would cover any shader that counts that way |
 | `game` → `host` | pixel shaders that store to memory depth tested before they run (Android) | frame rate | gap | judgement | 1 | `early_stores`: [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md) | a hidden fragment then stores nothing, which the shader did not ask for: per game, once its stores are known to be hints (texture page requests) |
 | `game` → `host` | present snapshots | rendering | gap | judgement | 1 | `present_snap`: [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | a setting the game was tested with: a default for every game after `regress.py check` on the games |
+| `game` → `host` | S2NFG, our own frame generation, offered by the launcher (Android) | frame rate | gap | judgement | 1 | `s2nfg`: [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | it needs the game's scene camera layout by build and a look at its generated frames; a camera found without a table would let every game with agl's upscaler offer it |
 | `build` → `engine` | the dynamic resolution's level lists, lowered at load to fit DM_WINDOW_SIZE (the Android launcher's Game resolution) | rendering | gap | judgement | 1 | `res_levels`: [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | KTGL's size table and level lists, at fixed offsets per main build; a fingerprint of the controller that picks the list (oe::GetOperationMode, oe::GetCurrentGraphicsScale, the 34-level table) could find them in other KTGL games |
 | `build` → `engine` | Unity QualitySettings.vSyncCount held at 1 | frame rate | gap | judgement | 1 | [Fire Emblem Engage](../../dm/games/0100A6301214E000/README.md) | an IL2CPP player registers the setter by its icall name, so the place can be found in any Unity game; holding it at 1 stays this profile's choice (its logic steps by the count) |
 | `build` → `engine` | Unity's Application.targetFrameRate at a fixed address | frame rate | gap | judgement | 1 | [Pokémon Brilliant Diamond](../../dm/games/0100000011D90000/README.md) | an IL2CPP player registers the setter by its icall name, so the field can be found in any Unity game; whether to raise it stays the profile's |
@@ -304,7 +305,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **`build` → `engine`**, frame rate, blocked: one game with this controller here, judgement: sead's dynamic interval controller floor behind a fixed global (the app object's framework). Sead's game framework code that other Nintendo EPD games ship, so the controller could be found by its code (the clamp to [+0, +4] and 60 / interval) instead of a fixed address
 
 - **v458752 `main`** `e25c90c1…`
-  - host [vka_ndsr.c:176](../../dm/gfx/vk_android/vka_ndsr.c#L176): scene camera block layout for the temporal NDSR path
+  - host [vka_ndsr.c:177](../../dm/gfx/vk_android/vka_ndsr.c#L177): scene camera block layout for the temporal NDSR path
   - host [hle_fpslock.c:39](../../dm/host/hle_fpslock.c#L39): engine frame limit set to fps_target: sead frame-rate controller minimum interval
 
 ### EA SPORTS FC 27 (0100C49025D3E000)
@@ -651,7 +652,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 - **1.1.1 `main`** `e0f3ccfa…` ([patches.py:320](../../dm/games/0400486024DEC000/patches.py#L320))
   - frame step `+0x6e6cc4`: frame step: the frame ratio is the host's vsyncs times the base rate / 60 (state page target fps; 0 = the game's own fps)
-  - host [vka_ndsr.c:175](../../dm/gfx/vk_android/vka_ndsr.c#L175): scene camera block layout for the temporal NDSR path
+  - host [vka_ndsr.c:176](../../dm/gfx/vk_android/vka_ndsr.c#L176): scene camera block layout for the temporal NDSR path
 
 ### The Legend of Zelda: Tears of the Kingdom
 
@@ -826,6 +827,7 @@ Profile keys (`game.tsv`) whose value changes what the host does, set away from 
 | `present_snap on` | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | `game` → `host`, gap | a setting the game was tested with: a default for every game after `regress.py check` on the games |
 | `pso_mtl4 on` | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | `game` → `host`, gap | a setting the game was tested with on an iPhone: a default for every game after `regress.py check` on the games |
 | `res_levels 76a489f3bd3642fa5e18bd83d32c98ba 0x2849658 34 0x2804ff0:8 0x2805160:8 0x2805198:8 0x2805458:8 0x28055c0:8 0x2808b60:9 0x2808b69:10 0x2808b73:9 0x2808b7c:9` | [Pokemon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) | `build` → `engine`, gap | KTGL's size table and level lists, at fixed offsets per main build; a fingerprint of the controller that picks the list (oe::GetOperationMode, oe::GetCurrentGraphicsScale, the 34-level table) could find them in other KTGL games |
+| `s2nfg on` | [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md) | `game` → `host`, gap | it needs the game's scene camera layout by build and a look at its generated frames; a camera found without a table would let every game with agl's upscaler offer it |
 | `shader_key_skip 0x770+0x78` | [Batman: Arkham Knight](../../dm/games/0100ACD0163D0000/README.md) | `game`, at goal | the engine shares one control section among shaders; leaving GLSLC's compile information out of every game's keys would change every shader key |
 | `shader_key_skip 0x7d0+0x18` | [EA SPORTS FC 27 (0100C49025D3E000)](../../dm/games/0100C49025D3E000/README.md) | `game`, at goal | the engine shares one control section among shaders; leaving GLSLC's compile information out of every game's keys would change every shader key |
 | `stdalloc_cap 0xa0000000` | [Absolum](../../dm/games/0100A83022A22000/README.md) | `game`, at goal | what the regions after it need, measured by the NSP script's region check; the host's cap is the default |

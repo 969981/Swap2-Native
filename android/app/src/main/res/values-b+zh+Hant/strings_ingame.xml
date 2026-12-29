@@ -23,6 +23,8 @@
     <string name="s2g_lsfg_head">影格生成（Lossless Scaling，使用你自己的 Lossless.dll）</string>
     <string name="s2g_lsfg_not_built">此組建未包含（以 -PnxLsfg=false 建置）。</string>
     <string name="s2g_lsfg_on">影格生成（LSFG）</string>
+    <string name="s2g_fg_generator">產生器</string>
+    <string name="s2g_fg_s2nfg_note">S2NFG 是我們自己的方案：利用遊戲的深度與鏡頭，不需要 Lossless.dll，每個遊戲影格產生一個影格。實驗性功能；目前僅支援 Zelda: Ocarina of Time，其他遊戲使用 LSFG。</string>
     <string name="s2g_lsfg_mult">每個遊戲影格產生的影格數</string>
     <string name="s2g_lsfg_target">目標影格率（倍數會隨之調整）</string>
     <string name="s2g_lsfg_fixed">固定</string>

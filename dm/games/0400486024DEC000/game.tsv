@@ -63,6 +63,8 @@ shader_note	The Legend of Zelda: Ocarina of Time shaders
 # frames showed 25 and 33 ms in turn. With 30: 30.0 fps in all six runs (dm/tools/android_bench.py), every frame 33.3 ms on screen at p50 and p95, 78-80 % of frames
 # within 2 ms of 33.3 (docs/RESULTADOS-ETAPA1-2026-11-15.md). 60 with fps_hold went to a 3-vsync hold (22.9 fps) in one of two runs: the frame costs about 2.1 vsyncs there
 fps_target	30
+# our own frame generation is offered: the scene camera is known (vka_ndsr.c k_tsr_cam) and the frames were checked on the POCO (2026-12-18)
+s2nfg	on
 # fps_hold off (2026-11-16): at the 30 cap the hold stays at 2 vsyncs, a frame that runs long shows for 3 and the time it lost is paid back with steps of 3, so game time
 # stays real time. With on, three late frames (loading's, at every start) stepped the hold to 3 for good: the GPU clock falls at the longer hold, so the cost never looked
 # like 2 vsyncs again. POCO F7 Ultra (891.14), Link's porch, two runs each (dm/tools/android_bench.py): mesh geometry off, on 20.0 / 20.0 fps, off 30.0 / 30.0 fps

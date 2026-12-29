@@ -78,6 +78,7 @@ uint32_t *vka_ndsr_words(int packed, uint16_t tex_b, uint16_t img_b, uint16_t ba
 #include <sys/stat.h>
 #include "vka_ndsr_tsr_spv.h"   // the temporal path's motion pass and the no-op network dispatch
 #include "vka_npu.h"
+#include "vka_s2nfg.h"
 
 static struct { int mode, enc, map, log, full, camlog, dump, dmax, jit, camscan; } g_sw;   // mode: 0 net, 1 fsr, 2 bilinear, 3 nearest, 4 gsr2 (the temporal path), 5 npu (vka_npu.c)
 static _Atomic int g_jit_on;
@@ -103,7 +104,7 @@ static void switches(void) {   // read again after a live change (vka_env_gen), 
     g_sw.dump = vka_env_str("DM_VK_NDSR_DUMP", v, sizeof v) ? atoi(v) : 0;
     if (g_sw.dump < 0) g_sw.dump = 0;
     g_sw.dmax = vka_env_str("DM_VK_NDSR_DUMP_MAX", v, sizeof v) ? atoi(v) : 200;
-    atomic_store(&g_tsr_want, g_sw.mode == 4 || g_sw.mode == 5 || g_sw.camlog > 0);
+    atomic_store(&g_tsr_want, g_sw.mode == 4 || g_sw.mode == 5 || g_sw.camlog > 0 || vka_s2nfg_on());   // (S2NFG: the depth for its records, vka_s2nfg_capture)
     g_sw.jit = vka_env_str("DM_VK_NDSR_JITTER", v, sizeof v) ? atoi(v) : 0;
     if (g_sw.jit < 0) g_sw.jit = 0; if (g_sw.jit > 1024) g_sw.jit = 1024;
     atomic_store(&g_jit_on, g_sw.mode == 4 ? g_sw.jit : 0);
@@ -640,7 +641,8 @@ VkPipeline vka_ndsr_pipeline(const vka_dstate *d, vka_shader *cs, const vka_layo
     pthread_mutex_lock(&g_mu);
     switches();
     VkPipeline p = VK_NULL_HANDLE; uint16_t tb = 0, ib = 0, bb = 0;
-    if (!g_sw.mode && !g_sw.camlog && !g_sw.dump && !g_dump.cur) goto out;
+    int nfg = vka_s2nfg_on();   // S2NFG (vka_s2nfg.c): this frame's depth and camera recorded at the dispatch, whatever the mode
+    if (!g_sw.mode && !g_sw.camlog && !g_sw.dump && !g_dump.cur && !nfg) goto out;
     if (!vka_ndsr_match(cs->e, cs->b, &tb, &ib, &bb)) {   // (another HMMA program: NDVE's movie networks; logged once each, so a network of another interface shows)
         int i = 0; while (i < g_nref && g_ref[i] != cs->key) i++;
         if (i == g_nref && g_nref < NREF) { g_ref[g_nref++] = cs->key; VLOG("NDSR: HMMA compute %016llx is not of agl's network interface: it runs as it is", (unsigned long long)cs->key); }
@@ -659,6 +661,11 @@ VkPipeline vka_ndsr_pipeline(const vka_dstate *d, vka_shader *cs, const vka_layo
                 cam_scan(d, "the NDSR dispatch"); atomic_fetch_sub(&g_scan_left, 1); } }
     }
     if ((g_sw.dump || g_dump.cur) && t && o && t->what == VKA_R_TEX && o->what == VKA_R_IMG && t->tid > 0 && o->tid > 0) dump_step(t, o, cb);
+    if (nfg && t && t->what == VKA_R_TEX && t->tid > 0) {
+        if (!atomic_load(&g_tsr_want)) atomic_store(&g_tsr_want, 1);   // (DM_S2NFG turned on live: the depth targets noted from the next frame)
+        vka_img *a = vka_tex_id_img(t->tid, cb); vka_npu_cam cam;
+        if (a && npu_cam(d, a->w, a->h, cb, &cam)) vka_s2nfg_capture(cb, &cam, a->w, a->h);
+    }
     if (!g_sw.mode) goto out;
     if (rt && rt->b[0]) { refused(cs->key, "its images are retyped for integer textures"); goto out; }
     if (!t || !o || t->what != VKA_R_TEX || o->what != VKA_R_IMG || t->tid <= 0 || o->tid <= 0) { refused(cs->key, "its input or output has no texture bound"); goto out; }

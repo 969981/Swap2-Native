@@ -947,7 +947,7 @@ public final class MainActivity extends Activity {
         }
         if (resRow != null) resRow.value(resLabel());
         if (capRow != null) capRow.value(capLabel(Prefs.fpsCap(this)));
-        if (lsfgRow != null) lsfgRow.value(!BuildConfig.NX_LSFG ? getString(R.string.s2_lsfg_not_built) : Lsfg.on(this)
+        if (lsfgRow != null) lsfgRow.value(!BuildConfig.NX_LSFG ? getString(R.string.s2_lsfg_not_built) : Lsfg.on(this) && Lsfg.gen(this) == Lsfg.GEN_S2NFG ? getString(R.string.s2_lsfg_on, 2) + " · S2NFG" : Lsfg.on(this)
                 ? getString(R.string.s2_lsfg_on, Lsfg.multiplier(this)) + (Lsfg.find(this) == null ? " · " + getString(R.string.s2_lsfg_dll_missing) : "") : getString(R.string.s2_off));
         if (fsrRow != null) {
             boolean on = Fsr.on(this);

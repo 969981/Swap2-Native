@@ -49,6 +49,7 @@ int nxhost_main(int argc, char **argv);
 #pragma weak nxhost_low1_set
 #pragma weak nxhost_framegen_set
 #pragma weak nxhost_framegen_quality
+#pragma weak nxhost_framegen_s2nfg
 #pragma weak nxhost_framegen_status
 #pragma weak nxhost_picture_place
 #pragma weak nxhost_fps_cap_set
@@ -358,6 +359,9 @@ JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenSet(JNIEnv *env,
 }
 JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenQuality(JNIEnv *env, jclass cls, jboolean quality) {
     (void)env; (void)cls; if (nxhost_framegen_quality) nxhost_framegen_quality(quality);
+}
+JNIEXPORT void JNICALL Java_dev_nxnative_android_Native_frameGenS2nfg(JNIEnv *env, jclass cls, jboolean on) {
+    (void)env; (void)cls; if (nxhost_framegen_s2nfg) nxhost_framegen_s2nfg(on);
 }
 JNIEXPORT jstring JNICALL Java_dev_nxnative_android_Native_frameGenStatus(JNIEnv *env, jclass cls) {
     (void)cls; char buf[300], out[320];

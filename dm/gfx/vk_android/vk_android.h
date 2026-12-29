@@ -26,6 +26,9 @@ __attribute__((visibility("default"))) void nxhost_framegen_set(int on, int mult
 // The shader set: 1 quality (lsfg-vk's v3.1: more channels, about four times the GPU time and a fifth more working memory: Donkey Kong Bananza at 1080p, flow 50 %, on Turnip 8.5 against 1.9 ms, 28.7 against 24.1 MiB), 0 performance (the default). Without the quality set in the
 // DLL, performance (the status says so). Taken from the next frame (the chain is made again)
 __attribute__((visibility("default"))) void nxhost_framegen_quality(int quality);
+// The generator, live: 1 S2NFG (vka_s2nfg.c: from the game's own depth and camera, one generated frame a game frame, no Lossless.dll; on whatever nxhost_framegen_set says),
+// 0 LSFG. Before the first call: DM_S2NFG
+__attribute__((visibility("default"))) void nxhost_framegen_s2nfg(int on);
 __attribute__((visibility("default"))) int nxhost_framegen_status(char *buf, int n);
 // Where the letterboxed picture sits in the window's free space, never scaled or cropped: x 0 = left, 1 = right; y 0 = top, 1 = bottom (as the user sees it); 0.5 = centred,
 // the default. Taken from the next present; values outside 0..1 are clamped

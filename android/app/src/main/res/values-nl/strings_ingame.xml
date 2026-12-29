@@ -26,6 +26,8 @@
     <string name="s2g_lsfg_head">Framegeneratie (Lossless Scaling, je eigen Lossless.dll)</string>
     <string name="s2g_lsfg_not_built">Niet in deze build (gebouwd met -PnxLsfg=false).</string>
     <string name="s2g_lsfg_on">Framegeneratie (LSFG)</string>
+    <string name="s2g_fg_generator">Generator</string>
+    <string name="s2g_fg_s2nfg_note">S2NFG is van ons: het gebruikt de diepte en camera van het spel, heeft geen Lossless.dll nodig en maakt één frame per spelframe. Experimenteel; voorlopig alleen in Zelda: Ocarina of Time. Andere spellen gebruiken LSFG.</string>
     <string name="s2g_lsfg_mult">Frames per gameframe</string>
     <string name="s2g_lsfg_target">Doel-framerate (de vermenigvuldiger volgt die)</string>
     <string name="s2g_lsfg_fixed">Vast</string>

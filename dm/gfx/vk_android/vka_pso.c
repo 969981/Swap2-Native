@@ -1497,7 +1497,9 @@ static int prep_raises(void) { char set[16]; return V.driver_id != VK_DRIVER_ID_
 // The closed-game warm (g_warm_only) has no cap of Turnip's own: that process submits nothing to the GPU, so there is no work under way whose device a compile could lose
 static int gate_turnip(void) { return V.driver_id == VK_DRIVER_ID_MESA_TURNIP && !g_warm_only; }
 static int gate_cap(void) {
-    int cap = VKA_ENV("DM_VK_PSO_SLOTS", VKA_ENV("DM_VK_RAM_SAVER", 0) > 0 ? 1 : vkpg_cap_default(gate_turnip()));   // (1 with the RAM saver: the idea from Asterwake 1.0.12)
+    // 1 with the RAM saver (the idea from Asterwake 1.0.12), beside the game only: the closed-game warm has no game's memory to leave room for, and vkpg_slots gives fewer
+    // when MemAvailable is short
+    int cap = VKA_ENV("DM_VK_PSO_SLOTS", !g_warm_only && VKA_ENV("DM_VK_RAM_SAVER", 0) > 0 ? 1 : vkpg_cap_default(gate_turnip()));
     if (atomic_load_explicit(&g_prep, memory_order_relaxed) && prep_raises()) { int p = VKA_ENV("DM_VK_PREPARE_SLOTS", VKPG_CAP); if (p > cap) cap = p; }
     return cap;
 }
