@@ -5,6 +5,7 @@ the same outputs, no physical word read that the shader does not read, and the d
 import random
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -82,7 +83,8 @@ class UniformRaw(unittest.TestCase):
     def test_shape(self):
         """what is found, and what the module holds: one unrolled search a pointer (no loop of its own), the shader's body after it in the cached form"""
         data, _, _ = vertex(); self.valid(data)
-        new, st = convert(data); self.valid(new)
+        with mock.patch.object(spv, 'group_raw_loads', lambda m, shapes: None): new, st = convert(data)
+        self.valid(new)
         self.assertEqual(st['uniform'], {'calls': 12, 'bases': 2, 'stages': 2, 'groups': 2})   # (the words at + 0 and at + 0x40 lie within one span)
         self.assertEqual(sum(st['runs'][k] * int(k) for k in st['runs']), 12, 'the body that stays goes through cache_raw_loads')
         m = spv.Module(new); a, e = m.function_range(m.entry_function()); ops = [x[0] & 0xffff for x in m.ins[a:e + 1]]

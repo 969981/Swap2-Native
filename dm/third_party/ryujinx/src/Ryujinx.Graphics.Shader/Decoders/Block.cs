@@ -70,6 +70,20 @@ namespace Ryujinx.Graphics.Shader.Decoders
 
             rightBlock.EndAddress = EndAddress;
             rightBlock.Successors.AddRange(Successors);
+
+            // The successors' predecessor is the right half now: the decoders walk these lists back from a BRX to the load of its jump table, and a list still naming the
+            // left half started the walk before the load (upstream nxnative 3553400d, MIT: "BRX with no target found in the c1 jump table", 16 pixel shaders of Pokopia).
+            // One entry a successor edge, a block that is its own successor included
+            foreach (Block successor in Successors)
+            {
+                int i = successor.Predecessors.IndexOf(this);
+
+                if (i >= 0)
+                {
+                    successor.Predecessors[i] = rightBlock;
+                }
+            }
+
             rightBlock.Predecessors.Add(this);
 
             EndAddress = rightBlock.Address;
