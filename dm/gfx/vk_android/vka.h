@@ -273,8 +273,8 @@ uint64_t vka_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *
 uint64_t vka_gpu_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // the same, and an address in an NVN sparse pool through its page table (vka_mem.c)
 int vka_gpu_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // 1 = [addr, addr + len) is one run of vka_gpu_addr_run
 int vka_gpu_addr_bda(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, VkDeviceAddress *bda);   // vka_gpu_view and the device address of addr (0 = none)
-int vka_gpu_view(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // commands that take a buffer and offset: vka_gpu_addr while virtual pool windows are on, else vka_addr
-uint64_t vka_addr_run_need(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, const char *why);   // vka_addr_run after placing a pool no command placed (mtl_pool_need; Banana Native 78ce310c)
+int vka_gpu_view(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off);   // commands that take a buffer and offset: vka_gpu_addr (a virtual pool's window, or its page table when the range is one physical run)
+uint64_t vka_addr_run_need(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, const char *why);   // vka_gpu_addr_run after placing a pool no command placed (mtl_pool_need; Banana Native 78ce310c): copies, fills, inline updates
 // A texel buffer view of the placed guest bytes at addr (at most bytes, whole texels of texel bytes) in format f, storage or uniform: kept per segment buffer, offset,
 // range and format, destroyed with the segment's buffer; *range the bytes it covers. NULL with why (a sentence) when it cannot be made
 VkBufferView vka_buf_view(uint64_t addr, uint64_t bytes, VkFormat f, uint32_t texel, int storage, int atomic, uint64_t *range, char *why, size_t nwhy);

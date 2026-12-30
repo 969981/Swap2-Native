@@ -942,17 +942,21 @@ uint64_t vka_gpu_addr_run(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSi
                                            (unsigned long long)addr, (unsigned long long)physical, (unsigned long long)run, (unsigned long long)mapped);
     return run;
 }
+// Copies, fills and inline updates into guest memory: a placed segment or a virtual pool window, else (windows off: Qualcomm's drivers, which have no aliased sparse
+// residency or cannot share exported memory with a sparse buffer) an address in a virtual pool through its page table, one physical run at a time, as uniform and
+// storage buffers and indirect arguments are bound. The callers loop run by run, so a copy across physical runs lands whole. Street Fighter 6's mode menu drew its
+// 3D backdrop black on both Qualcomm drivers without it: the 4- and 32-byte copies that write its indirect-count draws' counts and records were dropped
 uint64_t vka_addr_run_need(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, const char *why) {
-    uint64_t r = vka_addr_run(addr, len, buf, off);
-    if (!r && addr) { mtl_pool_need((const void *)(uintptr_t)addr, len ? len : 1, why); r = vka_addr_run(addr, len, buf, off); }
+    uint64_t r = vka_gpu_addr_run(addr, len, buf, off);
+    if (!r && addr) { mtl_pool_need((const void *)(uintptr_t)addr, len ? len : 1, why); r = vka_gpu_addr_run(addr, len, buf, off); }
     return r;
 }
 int vka_gpu_addr(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) { return len != 0 && vka_gpu_addr_run(addr, len, buf, off) == len; }
-// Commands that take a buffer and an offset (indirect arguments, the indirect count, buffer <-> texture copies, a joined draw's uniform buffers): with virtual pool
-// windows on, an address in a virtual pool resolves (its window, or a gap's first physical run); off, they look up placed segments only (vka_addr), as before
-int vka_gpu_view(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) { return vka_vpool_on() ? vka_gpu_addr(addr, len, buf, off) : vka_addr(addr, len, buf, off, NULL); }
+// Commands that take a buffer and an offset (indirect arguments, the indirect count, buffer <-> texture copies, a joined draw's uniform buffers): an address in a
+// virtual pool resolves through its window, or (a window's gap, or windows off) through its page table when the whole range is one physical run. With windows off this
+// used to look up placed segments only, so on Qualcomm's drivers an indirect-count draw whose count sits in a virtual pool was skipped (Street Fighter 6's mode menu)
+int vka_gpu_view(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off) { return vka_gpu_addr(addr, len, buf, off); }
 int vka_gpu_addr_bda(uint64_t addr, uint64_t len, VkBuffer *buf, VkDeviceSize *off, VkDeviceAddress *bda) {
-    if (!vka_vpool_on()) return vka_addr(addr, len, buf, off, bda);
     if (!vka_gpu_addr(addr, len, buf, off)) return 0;
     seg_t tmp; const seg_t *g = lookup((uintptr_t)addr, &tmp, 1);
     *bda = g && g->buf == *buf && g->bda ? g->bda + *off : 0;
