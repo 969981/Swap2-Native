@@ -269,6 +269,8 @@ void mtl_set_frame(uint64_t f) {
                      g_stat_draws > d0 ? (g_rec_ns - r0) / 1e3 / (double)(g_stat_draws - d0) : 0.0);
         { char pb[1024]; void vka_draw_prof(char *b, size_t n, double draws); vka_draw_prof(pb, sizeof pb, (double)(g_stat_draws - d0)); if (pb[0]) VLOG("draw path per draw (us): %s", pb);
           vka_enc_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
+          { static uint64_t m0, z0; uint64_t z, m = vka_scratch_churn(&z); uint32_t nb; vka_scratch_bytes(&nb);
+            VLOG("scratch blocks per frame: %.2f made, %.2f freed; %u now (DM_VK_SCRATCH_KEEP_MB)", (m - m0) / n, (z - z0) / n, nb); m0 = m; z0 = z; }
           vka_floor_stats(pb, sizeof pb); if (pb[0]) VLOG("%s", pb);
           vka_rp_bar_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
           vka_disp_stats(pb, sizeof pb, n); if (pb[0]) VLOG("%s", pb);
