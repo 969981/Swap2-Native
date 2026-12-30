@@ -176,7 +176,7 @@ class Source(unittest.TestCase):
     def test_prepare_loop(self):
         f = body(self.t, 'void vka_tex_prepare(VkCommandBuffer cb) {')
         i = f.index('write_tex(id, cb, &w[nw], &ii[nw], &ready);')
-        loop = f[i:f.index('g_ntd = 0;', i)]
+        loop = f[i:f.index('g_ntd = nkept;', i)]
         pre = f[f.rindex('\n', 0, f.rindex('\n', 0, i)):i]
         self.assertIn('uint32_t g0 = atomic_load_explicit(&g_vgen, memory_order_acquire);', pre, 'g0 read just before write_tex')
         self.assertIn('VKA_ENV("DM_VK_POOL_SLOT_DEDUP", 1)', loop)
