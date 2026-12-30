@@ -2173,6 +2173,13 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Check:** `fill_selftest` in `nxhost_vk_selftest` (140 fills of 1 KiB, then one of each size from 4 bytes to 128 KiB). On a POCO F7 Ultra it passes on 512.800.75 (with `DM_VK_FILL_UPDATE=0` it fails there, 3 of the 140 lost), and on 512.891.14, 512.891.17 and Swap2-Turnip v0.2.0, which keep their own fill. `t_android_auto` tests the driver rule.
 - **Found on:** the host's selftest. Any game that clears a small buffer at such a place can hit it on that driver; none has been shown to yet, and none of the four profiles with a usage manifest calls `nvnCommandBufferClearBuffer`.
 
+### Streamed textures magenta for one frame as they sharpen (Android)
+
+- **Symptom:** a coat, a motorcycle or part of a passer-by turns magenta (the ASTC error colour) for one frame. It comes at another moment each run.
+- **Cause:** the texture table is one update-after-bind set, so a slot's write is seen at once by the submissions already on the GPU. A sparse texture whose finer levels were mapped gets a new image (`img_rebase`) or a finer first level (`sparse_refresh`), filled only in the submission being recorded: the frames in flight read memory nothing had been copied into. The uploads themselves were clean: no invalid ASTC block in a level the views show, over two runs.
+- **Fix:** the slot keeps the coarser view it holds until the submission that fills the new one is done (`vka_slotswap.h`, `vka_tex.c` "Pool slots keep the image the GPU still reads"). It must also hold when the game registers the same texture again, which it does as it streams: about 1,000 swaps a minute got past a first version that compared the registration count, and magenta stayed. What was registered is compared now (`reg_sig`). `DM_VK_SLOT_KEEP=0` (live) writes at once, as before.
+- **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md) (POCO F7 Ultra, Swap2-Turnip, `DM_VK_EAGER_TEX=1`, 2026-12-30): 70 s of its street had magenta frames in 11 of 13 runs without the fix or with its first versions, in none of 3 with it. `t_android_slotswap` checks the rule. Not covered: a texture read for the first time through the pool in the default mode, one frame of the null view.
+
 ### NVN2's sample position table is signed from the pixel centre (Android)
 
 - **Symptom:** pixel shaders that compute their own sample position (they read `c[0][0x620 + sample index]`) work half a pixel up and left.

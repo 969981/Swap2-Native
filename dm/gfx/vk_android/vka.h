@@ -366,6 +366,8 @@ typedef struct vka_img {
     // Texture levels in views, render targets and copies go through vka_img_lv
     // vmin: the texture level its sampled views start at (vka_tex.c sparse_base: the finest level from which every level is wholly mapped)
     uint32_t base, vmin;
+    uint64_t slot_ready;     // the submission that fills what a swap behind its texture IDs brought (a new image, finer levels in its views): the pool slots keep the view they
+                             // hold until it is done (vka_slotswap.h; 0: none)
     // soft: a soft texture (vka_tex.c "Soft textures", DM_VK_TEX_SOFT): base is its finest levels left out on purpose, made whole again (vka_tex_soft_copy) when a copy names one
     // saver_back: made again within VKTL_SAVER_BACK frames of the RAM saver's eviction (vka_tex.c "RAM saver"): the saver leaves it until it is unused that long
     uint8_t soft, saver_back;

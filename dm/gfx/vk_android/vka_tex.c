@@ -8,6 +8,7 @@
 #include "vka.h"
 #include "vka_rb.h"
 #include "vka_texown.h"
+#include "vka_slotswap.h"
 #include "vka_wbfollow.h"
 #include "vka_texfollow.h"   // the follow rule: CPU-written textures for every game, kept off GPU-written storage (dm/host/tests/t_android_texfollow.c; Peanuts Native 513d1579, MIT)
 #include "vka_relist.h"      // when an image is made again with a view's format in its list (img_relist; dm/host/tests/t_android_relist.c)
@@ -1853,7 +1854,8 @@ int vka_tex_id_is_buffer(int id) { return id > 0 && id < 1 << 20 && (atomic_load
 // What each pool slot holds now, per texture ID: [0] binding 0 (sampled), [1] binding 2 (storage), the view written there and its g_vgen_h bucket when it was ("Pool slot writes" at
 // vka_tex_prepare). Grown with g_treg (under g_tmu); NULL / 0 after a failed allocation, which writes every slot as before
 // held: the view last sent to the slot, whatever the memo's validity (slots_let_go)
-typedef struct { VkImageView view[2]; uint32_t gen[2]; uint8_t valid; VkImageView held[2]; } pool_written;
+// sig: what the ID was registered as when the slot was last written (reg_sig; "Pool slots keep the image the GPU still reads")
+typedef struct { VkImageView view[2]; uint32_t gen[2]; uint8_t valid; VkImageView held[2]; uint64_t sig[2]; } pool_written;
 static pool_written *g_pool_written; static int g_pool_written_cap;
 static uint64_t g_pool_slot_write, g_pool_slot_skip;   // (under g_tmu) slot writes sent and skipped as unchanged (DM_VK_POOL_SLOT_DEDUP)
 // Pool slots of an image that goes. A texture's Finalize (mtl_tex_release) let its image go (img_destroy once the submission being recorded is done) but left every pool
@@ -1892,6 +1894,45 @@ static unsigned slots_let_go(vka_img *im) {
     }
     return n;
 }
+// Pool slots keep the image the GPU still reads. The texture table is one update-after-bind set, so a slot's write is seen at once by the submissions already on the GPU,
+// not only by the one being recorded. A streamed sparse texture whose finer levels were mapped gets a new image (img_rebase) or a view that starts finer (sparse_refresh),
+// and both are filled in the submission being recorded: written at once, the slot had the frames in flight read an image nothing had been copied into. Resident Evil
+// Requiem on the POCO F7 Ultra: clothes, faces, a motorcycle or a whole passer-by magenta (garbage ASTC blocks) or black for one frame, each time a texture sharpened.
+// So such a slot keeps the view it holds (coarser, its content right) until the submission that fills the new one is done (vkss_keep, vka_img.slot_ready), staying in the
+// dirty list; the submission being recorded reads the coarser one too. The image left behind goes on g_swap_old and is destroyed once no kept slot names it.
+// A slot registered since with another texture, format or view is the game's own change, which it orders against the GPU itself: written at once. The same texture registered
+// again is not: Requiem does so as it streams levels in (about 1,000 swaps in a minute of its street, 2026-12-30), hence the comparison of what was registered (reg_sig)
+// rather than of g_tver. The levels of a view may differ: the view held is of the same storage. DM_VK_SLOT_KEEP=0 (live): written at once, as before
+static vka_img **g_swap_old; static int g_nswap, g_swap_cap;   // (under g_tmu)
+static uint64_t g_slot_kept;   // (under g_tmu) slot writes put off
+static uint64_t reg_sig(const treg_ent *e) {   // never 0
+    const nvn_texdesc *d = &e->t.d; const view_t *v = &e->v; uint64_t h = 1469598103934665603ull;
+    const uint64_t f[] = {e->t.serial, (uint64_t)(uintptr_t)e->t.mem, e->pgen, (uint32_t)d->target | (uint64_t)(uint32_t)d->format << 32, (uint32_t)d->flags | (uint64_t)(uint32_t)d->samples << 32,
+        d->width | (uint64_t)d->height << 32, d->depth | (uint64_t)d->levels << 32, e->t.swz | (uint64_t)e->t.set_swz << 16 | (uint64_t)e->t.stencil << 17 | (uint64_t)e->img << 18 | (uint64_t)e->has_v << 19,
+        !e->has_v ? 0 : v->set_layers | (uint64_t)v->set_format << 1 | (uint64_t)v->set_target << 2 | (uint64_t)v->set_swizzle << 3 | (uint64_t)v->set_dsmode << 4 | (uint64_t)v->dsmode << 5 |
+            (uint64_t)v->target << 8 | (uint64_t)v->format << 16 | (uint64_t)v->min_layer << 32 | (uint64_t)v->nlayers << 48,
+        !e->has_v ? 0 : v->swz[0] | (uint64_t)v->swz[1] << 8 | (uint64_t)v->swz[2] << 16 | (uint64_t)v->swz[3] << 24};
+    for (size_t i = 0; i < sizeof f / sizeof *f; i++) { h ^= f[i]; h *= 1099511628211ull; h ^= h >> 32; }
+    return h ? h : 1;
+}
+static int slot_keep_on(void) { return VKA_ENV("DM_VK_SLOT_KEEP", 1) != 0; }
+static void swap_old_add(vka_img *old) {
+    if (g_nswap == g_swap_cap) { int c = g_swap_cap ? g_swap_cap * 2 : 64; vka_img **p = realloc(g_swap_old, (size_t)c * sizeof *p);
+        if (!p) { vka_after(vka_fence_last() + 1, img_destroy, old); return; }
+        g_swap_old = p; g_swap_cap = c; }
+    g_swap_old[g_nswap++] = old;
+}
+// After the slot writes of vka_tex_prepare: the images left behind that none of the slots kept (the nk IDs at the head of g_tdirty) names go after the submission being recorded
+static void swap_old_sweep(int nk) {
+    int k = 0;
+    for (int j = 0; j < g_nswap; j++) {
+        vka_img *o = g_swap_old[j]; int named = 0;
+        for (int i = 0; i < nk && !named && g_pool_written; i++) { int id = g_tdirty[i]; if (id >= g_pool_written_cap) continue;
+            for (view_ent *v = (view_ent *)o->views; v && !named; v = v->next) named = g_pool_written[id].held[0] == v->v || g_pool_written[id].held[1] == v->v; }
+        if (named) g_swap_old[k++] = o; else vka_after(vka_fence_last() + 1, img_destroy, o);
+    }
+    g_nswap = k;
+}
 // The image made again from texture level base (caller holds g_tmu): the old image, its memory and views go when the GPU is done with them, and the texture IDs that name it
 // are written again at this submission (vka_tex_prepare); then everything is uploaded
 static uint64_t g_rebase;
@@ -1927,7 +1968,7 @@ static int img_rebase(vka_img *im, uint32_t base, VkCommandBuffer cb) {
     im->rs = n->rs; im->va = n->va; im->rs_tw = n->rs_tw; im->rs_th = n->rs_th; im->bfloor = n->bfloor; im->bneed = n->bneed; im->dcap = n->dcap;   // (old's address space, still counted, goes back
                                                                                                                            // at its img_destroy: a finer start is tried again once enough is free)
     free(n);
-    vka_after(vka_fence_last() + 1, img_destroy, old);
+    im->slot_ready = vka_fence_last() + 1; swap_old_add(old);   // (its pool slots name the old image until this one is filled)
     vka_img_barrier(cb, im->img, im->aspect, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
     unsigned nid = redirty_ids(im);
     if (g_rebase++ < 32) VLOG("sparse texture serial %llu %ux%u format %#x: levels %u+%u → %u+%u (%.1f → %.1f MiB of image memory, %u texture IDs written again)", (unsigned long long)im->serial, im->d.width, im->d.height,
@@ -1943,6 +1984,7 @@ static void sparse_refresh(vka_img *im, VkCommandBuffer cb) {
     if (im->dcap && !im->rs) { uint32_t bd = dense_floor(&im->d, &im->L, b); if (bd > b) b = bd; }   // (a dense image under DM_VK_SPARSE_DENSE_MB: no rebase to a start the cap moves back)
     if (vmin != im->vmin) {   // the views start elsewhere: the texture IDs that name it are written again
         if (g_rebase < 32) VLOG("sparse texture serial %llu %ux%u format %#x: sampled from level %u (was %u)", (unsigned long long)im->serial, im->d.width, im->d.height, im->d.format, vmin, im->vmin);
+        if (vmin < im->vmin) im->slot_ready = vka_fence_last() + 1;   // (finer levels, filled by this submission's upload; coarser: levels it holds already)
         im->vmin = vmin; redirty_ids(im);
     }
     // A new image (rebase): its barrier and its whole upload in the upload batch when cb is the replay's (nothing recorded before reads the new image)
@@ -2076,7 +2118,7 @@ static int img_own(vka_img *im, VkCommandBuffer cb) {   // caller holds g_tmu; 1
     n->inited = 1;
     VkImage oi = im->img; vka_imem om = im->m; void *ov = im->views;
     im->img = n->img; im->m = n->m; im->views = NULL; im->usage = n->usage; im->bytes = n->bytes; im->alt = n->alt; im->any_fmt = n->any_fmt; im->nx = n->nx; memcpy(im->xfmt, n->xfmt, sizeof im->xfmt);
-    n->img = oi; n->m = om; n->views = ov; n->bytes = 0;
+    n->img = oi; n->m = om; n->views = ov; n->bytes = 0; im->slot_ready = 0;   // (as img_swap_in)
     if (im->holds) { n->zold = im->zold; im->zold = n; }   // (a holder may read im->img unlocked: the old image stays until it lets go, vka_tex_drop)
     else vka_after(vka_fence_last() + 1, img_destroy, n);   // (after the submission being recorded, which may hold commands that read it)
     atomic_fetch_add_explicit(&g_tgen, 1, memory_order_release);
@@ -3938,6 +3980,7 @@ static void img_swap_in(vka_img *im, vka_img *n) {
     // R32_UINT storage view fell back to the image's own format, which has no storage use)
     memcpy(im->xfmt, n->xfmt, sizeof im->xfmt); im->nx = n->nx;
     n->img = oi; n->m = od; n->views = ov; n->bytes = ob; g_img_bytes -= ob;
+    im->slot_ready = 0;   // (the old views go with this submission: no pool slot keeps one)
 }
 static int img_storage_upgrade(vka_img *im, VkCommandBuffer cb) {
     if (im->usage & VK_IMAGE_USAGE_STORAGE_BIT) return 1;
@@ -4082,7 +4125,7 @@ static VkImageView pool_ph(const treg_ent *e, VkCommandBuffer cb) {
     pthread_mutex_unlock(&g_phmu);
     return r;
 }
-static void write_tex(int id, VkCommandBuffer cb, VkWriteDescriptorSet *w, VkDescriptorImageInfo *ii) {   // caller holds g_tmu; it is let go while the image is made
+static void write_tex(int id, VkCommandBuffer cb, VkWriteDescriptorSet *w, VkDescriptorImageInfo *ii, uint64_t *ready) {   // caller holds g_tmu; it is let go while the image is made
     treg_ent ent = g_treg[id], *e = &ent;
     if (e->img && VKA_ENV("DM_VK_IMG_UPGRADE", 1)) e->t.d.flags |= NVN_TEXTURE_FLAGS_IMAGE;   // an image registration is image intent (nvn_mtl.m image_prepare), with or without the texture's IMAGE flag
     // Eager (tex_eager: the pool reads not reported, DM_VK_POOL_FB=0, or DM_VK_EAGER_TEX=1): the slot's image is made here (and uploaded) when it is not made yet, as
@@ -4135,6 +4178,7 @@ static void write_tex(int id, VkCommandBuffer cb, VkWriteDescriptorSet *w, VkDes
         if (none) g_pfb_st[id] |= PFB_NULL; else g_pfb_st[id] &= (uint8_t)~PFB_NULL;
         if (want && im) { g_pfb_made++; g_pfb_made_b += im->bytes; if (g_pfb_st[id] & PFB_MADE) g_pfb_again++; g_pfb_st[id] |= PFB_MADE; }   // (again: an ID whose image a read made before, evicted since)
     }
+    *ready = im && !none ? im->slot_ready : 0;
     if (im && !none) im->pooled = 1;   // (slots_let_go: its slots are written again before it goes)
     im_unhold_locked(im);
     if (im && e->img) { pthread_mutex_unlock(&g_tmu); vka_img_written(im); pthread_mutex_lock(&g_tmu); }   // an image registration: shaders write it (vka_tex_id_view)
@@ -4968,13 +5012,20 @@ void vka_tex_prepare(VkCommandBuffer cb) {
         }
     }
     nvn_pool_use(0);   // (write_tex takes it again for each ID, after letting g_tmu go: never twice on one thread)
-    if (!g_set) { g_ntd = g_nsd = 0; if (g_tdflag) memset(g_tdflag, 0, 1 << 20); if (g_sdflag) memset(g_sdflag, 0, 4096 * 4); pthread_mutex_unlock(&g_tmu); return; }
+    if (!g_set) { if (g_nswap) swap_old_sweep(0); g_ntd = g_nsd = 0; if (g_tdflag) memset(g_tdflag, 0, 1 << 20); if (g_sdflag) memset(g_sdflag, 0, 4096 * 4); pthread_mutex_unlock(&g_tmu); return; }
     enum { BATCH = 64 }; VkWriteDescriptorSet w[BATCH]; VkDescriptorImageInfo ii[BATCH]; int nw = 0;
+    int nkept = 0, keep_on = slot_keep_on(); uint64_t slot_done = vka_done();   // ("Pool slots keep the image the GPU still reads")
     for (int k = 0; k < g_ntd; k++) {
         int id = g_tdirty[k]; g_tdflag[id] = 0;
         if (id >= (int)(g_treg[id].img ? g_nimg_slots : g_ntex_slots)) { VRED_ONCE("texture ID %d beyond the table", id); continue; }
         uint32_t g0 = atomic_load_explicit(&g_vgen, memory_order_acquire);   // (before the view is read: "Pool slot writes" below)
-        write_tex(id, cb, &w[nw], &ii[nw]);
+        uint64_t sig = reg_sig(&g_treg[id]), ready;   // (under g_tmu, before write_tex lets it go: registered again meanwhile, the ID is dirtied again)
+        write_tex(id, cb, &w[nw], &ii[nw], &ready);
+        int kd = w[nw].dstBinding == 2; pool_written *pk = id < g_pool_written_cap && g_pool_written ? &g_pool_written[id] : NULL;
+        if (keep_on && pk && ii[nw].imageView != pk->held[kd] && vkss_keep(ready, slot_done, pk->held[kd] != VK_NULL_HANDLE, pk->sig[kd] == sig)) {
+            if (!g_tdflag[id]) { g_tdflag[id] = 1; g_tdirty[nkept++] = id; g_slot_kept++; }   // (nkept <= k: this entry or an earlier one; dirtied again meanwhile: it is further down the list)
+            continue;
+        }
         if (!slot_write_keep(w[nw].pImageInfo)) continue;   // (a null-view write only with the pool reads reported: slot_write_keep)
         // Pool slot writes: a slot that already holds this view is not written again. Many IDs are dirtied with what they hold (every registration dirties its ID; a
         // pool read, a remade image or the blind fallback dirty many at once), and each write costs the driver, and rewrites a slot that pending command buffers may
@@ -4996,17 +5047,18 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             uint32_t b = atomic_load_explicit(vgen_h(view), memory_order_acquire), g1 = atomic_load_explicit(&g_vgen, memory_order_acquire);
             pool_written *p = id < g_pool_written_cap && g_pool_written ? &g_pool_written[id] : NULL;
             if (g0 != g1) { if (p) p->valid &= (uint8_t)~(1u << kind); }
-            else if (VKA_ENV("DM_VK_POOL_SLOT_DEDUP", 1) && p && (p->valid >> kind & 1) && p->view[kind] == view && p->gen[kind] == b) { g_pool_slot_skip++; continue; }
+            else if (VKA_ENV("DM_VK_POOL_SLOT_DEDUP", 1) && p && (p->valid >> kind & 1) && p->view[kind] == view && p->gen[kind] == b) { p->sig[kind] = sig; g_pool_slot_skip++; continue; }
             else if (p) { p->view[kind] = view; p->gen[kind] = b; p->valid |= (uint8_t)(1u << kind); }
-            if (p) { p->held[kind] = view; if (view && id > g_pool_held_hi) g_pool_held_hi = id; }   // (what the slot holds once this write is sent: slots_let_go)
+            if (p) { p->held[kind] = view; p->sig[kind] = sig; if (view && id > g_pool_held_hi) g_pool_held_hi = id; }   // (what the slot holds once this write is sent: slots_let_go)
             g_pool_slot_write++; nw++;
         }
         if (nw == BATCH) { vk.vkUpdateDescriptorSets(V.dev, (uint32_t)nw, w, 0, NULL); nw = 0; }
     }
-    g_ntd = 0;
+    g_ntd = nkept;
+    if (g_nswap) swap_old_sweep(nkept);
     if (nprep % 600 == 0) { static uint64_t w0, s0;   // (the phone log's measure of the pool slot memo's hit rate)
-        if (g_pool_slot_write != w0 || g_pool_slot_skip != s0) VLOG("pool slot writes: %llu written, %llu skipped as unchanged (DM_VK_POOL_SLOT_DEDUP), in the last 600 prepares",
-                                                                     (unsigned long long)(g_pool_slot_write - w0), (unsigned long long)(g_pool_slot_skip - s0));
+        if (g_pool_slot_write != w0 || g_pool_slot_skip != s0) VLOG("pool slot writes: %llu written, %llu skipped as unchanged (DM_VK_POOL_SLOT_DEDUP), in the last 600 prepares; put off until a swapped image is filled: %llu so far (DM_VK_SLOT_KEEP), %d images waiting for them",
+                                                                     (unsigned long long)(g_pool_slot_write - w0), (unsigned long long)(g_pool_slot_skip - s0), (unsigned long long)g_slot_kept, g_nswap);
         w0 = g_pool_slot_write; s0 = g_pool_slot_skip; }
     for (int k = 0; k < g_nsd; k++) {
         int id = g_sdirty[k]; g_sdflag[id] = 0;
