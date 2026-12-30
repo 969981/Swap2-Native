@@ -1880,12 +1880,12 @@ def _address_parts(m, V, defs, lo, hi):
         d = V.ops.get(s)
         if d is None or d[0] != OP_SELECT or _const32(m, d[1][1]) != 1 or _const32(m, d[1][2]) != 0: return False
         lt = V.ops.get(d[1][0])
-        return lt is not None and lt[0] == OP_ULESS_THAN and lt[1] == (vl, b)
+        return lt is not None and lt[0] == OP_ULESS_THAN and lt[1][0] == vl and (lt[1][1] == b or (_const32(m, b) is not None and _const32(m, lt[1][1]) == _const32(m, b)))
     k0, k1 = _const32(m, sl[0]), _const32(m, sl[1])
     if (k0 is None) != (k1 is None):   # (exactly one of the low word's addends a constant)
         b, c = (sl[1], k0) if k0 is not None else (sl[0], k1)
         for h, s in ((sh[0], sh[1]), (sh[1], sh[0])):
-            if carry_of(s, b): return (b, h, c)
+            if carry_of(s, b) or carry_of(s, sl[0] if k0 is not None else sl[1]): return (b, h, c)   # (a sum is below one addend exactly when it is below the other)
         return (vl, vh, 0)
     for b, o in ((sl[0], sl[1]), (sl[1], sl[0])):
         dk = _dyn_offset(m, V, o)
@@ -2578,6 +2578,217 @@ def uniform_base_loads(m, shapes):
     return {'calls': n, 'bases': len(bases), 'words': len(got), 'chunks': sum(len(b['chunks']) for b in bases)}
 
 
+GROUP_MIN_CALLS = 3           # fewer reads at one base: cache_raw_loads' form
+
+
+def _group_entry_fn(m, h, T):
+    """group_raw_loads' function: (low, high of a group's first address F) -> {uvec4 physical address of F through entry A, through entry B; uvec4 b, a, e, 0}: the
+    helper's search as a loop (the form vka_gmpage.h starts from the page map) answers A for F, B is the entry after it, b its start less F, a and e the ends of A and
+    B less F (0 at or below F, 0x7fffffff when 4 GiB or more above)"""
+    ins, bty, u32, v2, v4, u64, U = [], T['bool'], T['u32'], T['v2'], T['v4'], T['u64'], T['U']
+    ity, tptr, table = h['ity'], h['tptr'], h['table']; tword = m.pointee(tptr)[1]
+    first_step, last_entry = 1 << (GMEM_MAP_LOG2 - 1), (1 << GMEM_MAP_LOG2) - 1
+    I = {v: m.add_const(ity, v) for v in (0, 1, 2, 3, 4, 5, GMEM_MAP_ENTRY_WORDS, first_step, last_entry)}
+    fty = m.add_type(OP_TYPE_FUNCTION_, T['st'], u32, u32)
+    def op(o, *w): ins.append([(len(w) + 1) << 16 | o, *w])
+    def val(o, ty, *w): r = m.new_id(); ins.append([(len(w) + 3) << 16 | o, ty, r, *w]); return r
+    def word(idx, w):
+        p = val(OP_ACCESS_CHAIN, tptr, table, I[0], val(OP_IADD, ity, val(OP_IMUL, ity, idx, I[GMEM_MAP_ENTRY_WORDS]), I[w])); v = val(OP_LOAD, tword, p)
+        return v if tword == u32 else val(OP_BITCAST, u32, v)
+    def lt(ahi, alo, bhi, blo, eq=False):
+        return val(OP_LOGICAL_OR, bty, val(OP_ULESS_THAN, bty, ahi, bhi),
+                   val(OP_LOGICAL_AND, bty, val(OP_IEQUAL, bty, ahi, bhi), val(OP_ULESS_THAN_EQUAL if eq else OP_ULESS_THAN, bty, alo, blo)))
+    fid, lo, hi, E, SH, SB, SC, SM, x0, s0, x1, s1 = (m.new_id() for _ in range(12))
+    ins += [[5 << 16 | OP_FUNCTION, T['st'], fid, 0, fty], [3 << 16 | OP_FUNCTION_PARAMETER, u32, lo], [3 << 16 | OP_FUNCTION_PARAMETER, u32, hi]]
+    op(OP_LABEL, E); op(OP_BRANCH, SH); op(OP_LABEL, SH)
+    ins.append([7 << 16 | OP_PHI, ity, x0, I[0], E, x1, SC]); ins.append([7 << 16 | OP_PHI, ity, s0, I[first_step], E, s1, SC])
+    op(OP_LOOP_MERGE, SM, SC, LOOP_DONT_UNROLL); op(OP_BRANCH, SB); op(OP_LABEL, SB)
+    nx = val(OP_IADD, ity, x0, s0); take = lt(word(nx, 1), word(nx, 0), hi, lo, eq=True)
+    ins.append([6 << 16 | OP_SELECT, ity, x1, take, nx, x0]); ins.append([5 << 16 | OP_SHR_LOGICAL, ity, s1, s0, I[1]])
+    more = val(OP_INOT_EQUAL, bty, s1, I[0])
+    op(OP_BRANCH, SC); op(OP_LABEL, SC); op(OP_BRANCH_CONDITIONAL, more, SH, SM); op(OP_LABEL, SM)
+    has = val(OP_ULESS_THAN, bty, x1, I[last_entry]); nxt = val(OP_SELECT, ity, has, val(OP_IADD, ity, x1, I[1]), x1)
+    A = [word(x1, w) for w in (2, 3, 4, 5)]; B = [word(nxt, w) for w in range(6)]
+    start = [val(OP_SELECT, u32, has, w, U[0xffffffff]) for w in B[:2]]   # (the last entry has none after it)
+    def above(w):   # a table address less F
+        l = val(OP_ISUB, u32, w[0], lo); g = val(OP_ISUB, u32, val(OP_ISUB, u32, w[1], hi), val(OP_SELECT, u32, val(OP_ULESS_THAN, bty, w[0], lo), U[1], U[0]))
+        far = val(OP_SELECT, u32, val(OP_INOT_EQUAL, bty, g, U[0]), U[0x7fffffff], l)
+        return val(OP_SELECT, u32, lt(w[1], w[0], hi, lo, eq=True), U[0], far)
+    def phys(d):
+        l = val(OP_IADD, u32, lo, d[0]); return l, val(OP_IADD, u32, val(OP_IADD, u32, hi, d[1]), val(OP_SELECT, u32, val(OP_ULESS_THAN, bty, l, lo), U[1], U[0]))
+    pa = val(OP_COMPOSITE_CONSTRUCT, v4, *phys(A[2:]), *phys(B[4:])); lim = val(OP_COMPOSITE_CONSTRUCT, v4, above(start), above(A[:2]), above(B[2:4]), U[0])
+    op(OP_RETURN_VALUE, val(OP_COMPOSITE_CONSTRUCT, T['st'], pa, lim)); op(OP_FUNCTION_END)
+    m.ins += ins
+    return fid
+
+
+class _ReadNumbers(_Numbers):
+    """_Numbers with the loads of variables the module never writes (inputs, constant and storage buffers: ro) numbered by the place they read: one number for a
+    descriptor read again at every use"""
+    def __init__(self, ro): super().__init__(); self.ro, self.root = ro, {}
+    def see(self, m, x):
+        op = x[0] & 0xffff
+        if op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and (x[3] in self.ro or x[3] in self.root): self.root[x[2]] = 1; self.vn[x[2]] = self.num('at', *(self(i) for i in x[3:]))
+        elif op == OP_LOAD and (x[3] in self.ro or x[3] in self.root): self.vn[x[2]] = self.num('read', x[1], self(x[3]))
+        elif op == OP_COMPOSITE_EXTRACT: self.vn[x[2]] = self.num(op, x[1], self(x[3]), *(('n', i) for i in x[4:]))
+        else: super().see(m, x)
+
+
+def _unwritten(m):
+    """The module's input, constant buffer and push constant variables, and its storage buffers when nothing in the module writes memory another variable may reach: two
+    storage buffers, or one and a raw address, can be the same bytes, so one write anywhere (a store, a copy, an atomic, a pointer handed to a function or chosen by a
+    phi or select, whose use is not followed) leaves none of them out"""
+    sc, wrote = {v: c for v, (_, c) in ((v, m.vars[v][:2]) for v in m.vars)}, False
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_COPY_OBJECT) and x[3] in sc: sc[x[2]] = sc[x[3]]
+        elif op == OP_CONVERT_U_TO_PTR: sc[x[2]] = SC_PHYSICAL_STORAGE_BUFFER
+        elif op in (OP_STORE, 63, 64): wrote |= sc.get(x[1], SC_STORAGE_BUFFER) not in (SC_FUNCTION, SC_PRIVATE, SC_OUTPUT)
+        elif 227 <= op <= 242: wrote |= sc.get(x[1] if op == 228 else x[3], SC_STORAGE_BUFFER) not in (SC_FUNCTION, SC_PRIVATE)
+        elif op in (OP_FUNCTION_CALL, OP_PHI, OP_SELECT): wrote |= any(sc.get(i, SC_FUNCTION) not in (SC_FUNCTION, SC_PRIVATE, SC_OUTPUT, 0, 1) for i in x[3:])
+    def buffer_block(v): return 3 in m.decos.get(m.pointee(m.vars[v][0])[1] if m.op(m.pointee(m.vars[v][0])[1]) != OP_TYPE_ARRAY else m.types[m.pointee(m.vars[v][0])[1]][2], {})   # (a storage buffer in the Uniform class)
+    return {v for v in m.vars if sc[v] in (1, SC_PUSH_CONSTANT) or (sc[v] == SC_UNIFORM and not buffer_block(v)) or (sc[v] in (SC_UNIFORM, SC_STORAGE_BUFFER) and not wrote)}
+
+
+def group_raw_loads(m, shapes):
+    """Raw loads at one base + constants, anywhere in the entry function: the pool table searched once for a group of them, and no search left at a load. cache_raw_loads'
+    functions carry a search loop each, which Turnip inlines at every call: Resident Evil Requiem's material pixel shader acee113d1dc7611a has 454 loads at two bases,
+    351 loops, 95,000 instructions, and its registers spill. A group is GROUP_MIN_CALLS calls or more whose addresses are one (B, H) of _address_parts plus constants, at
+    most UNIFORM_BASE_SPAN bytes from the first word to past the last: at most one entry starts inside it after its first word (uniform_base_loads), so the entry A of
+    the first word and the entry after it answer for every word. _group_entry_fn finds both in a block that dominates the calls (the address is computed again there from
+    values that reach it; where one does not, the group is the calls the first one dominates). Each load stays where it is, under a branch when its word lies in an entry
+    (else it is 0, as the helper's): nothing is read that the helper does not read, and no read moves over a write. Up to four neighbours that follow each other with
+    nothing but plain values between them are read at once when they lie in one entry. A call in a loop's header block stays (the header must keep its merge).
+    Run after loop_pool_search and before cache_raw_loads, which handles the calls that stay -> {calls, groups, vectors} or None: the module is not touched"""
+    if not shapes: return None
+    m.index()
+    ent = m.entry_function(); a, e = m.function_range(ent); body = m.ins[a:e + 1]
+    if len({(h['table'], h['tptr'], h['ity']) for h in shapes.values()}) != 1: return None
+    h = next(iter(shapes.values()))
+    defs = {x[2]: x for x in body if len(x) > 2 and (x[0] & 0xffff) not in NO_RESULT_OPS and x[0] & 0xffff != OP_LABEL}
+    ro = _unwritten(m)
+    V, blk_of, pos_of, cur, header, calls, runs, run = _ReadNumbers(ro), {}, {}, None, set(), [], [], []
+    for k, x in enumerate(body):
+        op = x[0] & 0xffff
+        if op == OP_LABEL: cur = x[1]
+        elif op == OP_LOOP_MERGE: header.add(cur)
+        if op == OP_FUNCTION_CALL and x[3] in shapes and len(x) == 6:
+            ad = _address_parts(m, V, defs, x[4], x[5]); c = {'k': k, 'x': x, 'key': ad[:2], 'c': ad[2], 'b': cur}; calls.append(c)
+            if run and run[-1]['key'] == c['key'] and c['c'] == run[-1]['c'] + 4 and len(run) < 4: run.append(c)
+            else: run = [c]; runs.append(run)
+        elif op == OP_LABEL or op in _RUN_BREAKERS or op == OP_FUNCTION_CALL or (op == OP_STORE and _store_class(m, defs, x[1]) not in (SC_FUNCTION, SC_PRIVATE)): run = []
+        V.see(m, x)
+        if x[0] & 0xffff in (OP_PHI,) or (len(x) > 2 and defs.get(x[2]) is x): blk_of[x[2]] = cur; pos_of[x[2]] = k
+    if len(calls) < GMEM_CACHE_MIN_CALLS: return None
+    succ, order, _, _ = _cfg(body); preds = {b: [] for b in order}
+    for b in order:
+        for t in succ[b]:
+            if t != 'exit' and b not in preds[t]: preds[t].append(b)
+    dom = _dominance(order, preds); label_at = {x[1]: k for k, x in enumerate(body) if x[0] & 0xffff == OP_LABEL}
+    end_of = {}   # where a block's tail (its merge and branch) begins
+    for k, x in enumerate(body):
+        op = x[0] & 0xffff
+        if op == OP_LABEL: cur = x[1]
+        elif cur is not None and op in (OP_SELECTION_MERGE, OP_LOOP_MERGE, OP_BRANCH, OP_BRANCH_CONDITIONAL, OP_SWITCH, OP_RETURN, OP_KILL, 255) and cur not in end_of: end_of[cur] = k
+    def reach(i, b, k, seen):   # whether value i can be had at instruction k of block b: there already, or computed again from such values
+        if i not in defs: return True
+        if (blk_of[i] == b and pos_of[i] < k) or (blk_of[i] != b and dom(blk_of[i], b)): return True
+        if i in seen: return seen[i]
+        x = defs[i]; op = x[0] & 0xffff; seen[i] = False
+        if op in _PURE_OPS or op in (OP_IADD, OP_BITCAST, OP_COPY_OBJECT, OP_COMPOSITE_EXTRACT): seen[i] = all(reach(x[p], b, k, seen) for p in value_operands(x))
+        return seen[i]
+    def place(cs):   # (block, position) for the search of the calls cs (in program order; the first is the address's), or None
+        bs = list(dict.fromkeys(c['b'] for c in cs)); best = None
+        for b in order:
+            if all(dom(b, t) for t in bs) and (best is None or dom(best, b)): best = b
+        if best is None: return None
+        k = cs[0]['k'] if best == cs[0]['b'] else end_of.get(best)
+        if k is None or any(c['b'] == best and c['k'] < k for c in cs): return None
+        seen = {}
+        return (best, k) if all(reach(i, best, k, seen) for i in cs[0]['x'][4:6]) else None
+    by = collections.OrderedDict()
+    for c in calls:
+        if c['b'] not in header: by.setdefault(c['key'], []).append(c)
+    groups = []
+    for cs in by.values():
+        cs = sorted(cs, key=lambda c: (c['c'], c['k']))
+        while len(cs) >= GROUP_MIN_CALLS:
+            c0 = cs[0]['c']; g = [c for c in cs if c['c'] + 4 - c0 <= UNIFORM_BASE_SPAN and (c['c'] - c0) % 4 == 0]; ids = {c['k'] for c in g}; cs = [c for c in cs if c['k'] not in ids]
+            g.sort(key=lambda c: c['k'])
+            while len(g) >= GROUP_MIN_CALLS:
+                at, mine = place(g), g
+                if at is None:   # at the first call, for those it dominates
+                    f = g[0]; mine = [c for c in g if c['b'] == f['b'] or dom(f['b'], c['b'])]; at = (f['b'], f['k'])
+                ks = {c['k'] for c in mine}; g = [c for c in g if c['k'] not in ks]
+                if len(mine) >= GROUP_MIN_CALLS: groups.append({'at': at, 'calls': mine, 'c0': min(c['c'] for c in mine)})
+    if not groups: return None
+    bty, u32, u64 = m.add_type(OP_TYPE_BOOL), m.add_type(OP_TYPE_INT, 32, 0), m.add_type(OP_TYPE_INT, 64, 0)
+    T = {'bool': bty, 'u32': u32, 'u64': u64, 'v2': m.add_type(OP_TYPE_VECTOR, u32, 2), 'v4': m.add_type(OP_TYPE_VECTOR, u32, 4)}
+    T['st'] = m.new_id(); y = [4 << 16 | OP_TYPE_STRUCT, T['st'], T['v4'], T['v4']]; m._insert_decl(y); m.types[T['st']] = y
+    U = T['U'] = {v: m.add_const(u32, v) for v in sorted({0, 1, 0x7fffffff, 0xffffffff} | {c['c'] - g['c0'] for g in groups for c in g['calls']} | {g['calls'][0]['c'] - g['c0'] for g in groups})}
+    U64 = {}
+    for v in sorted({c['c'] - g['c0'] for g in groups for c in g['calls']} - {0}):
+        U64[v] = next((i for i, (t, w) in m.consts.items() if t == u64 and w == [v, 0]), None)
+        if U64[v] is None: U64[v] = m.new_id(); m._insert_decl([5 << 16 | OP_CONSTANT, u64, U64[v], v, 0]); m.consts[U64[v]] = (u64, [v, 0])
+    group_of, before = {}, {}
+    for g in groups:
+        before.setdefault(g['at'][1], []).append(g)
+        for c in g['calls']: group_of[c['k']] = g
+    vecs, chunk_at, inner = {}, {}, set()
+    for r in runs:   # runs wholly in one group
+        r = [c for c in r if group_of.get(c['k']) is group_of.get(r[0]['k'])] if r[0]['k'] in group_of else []
+        if len(r) > 1 and [c['c'] for c in r] == list(range(r[0]['c'], r[0]['c'] + 4 * len(r), 4)): chunk_at[r[0]['k']] = r; inner |= {c['k'] for c in r[1:]}
+    pv = {n: (t, m.add_type(OP_TYPE_POINTER, SC_PHYSICAL_STORAGE_BUFFER, t)) for n in sorted({1} | {len(r) for r in chunk_at.values()}) for t in [u32 if n == 1 else m.add_type(OP_TYPE_VECTOR, u32, n)]}
+    fid = _group_entry_fn(m, h, T)
+    out, last, cur = [], {}, None   # last: a block's label -> the label of the block its tail is in now
+    def op_(o, *w): out.append([(len(w) + 1) << 16 | o, *w])
+    def val(o, ty, *w): r = m.new_id(); out.append([(len(w) + 3) << 16 | o, ty, r, *w]); return r
+    def start(l): op_(OP_LABEL, l); last[cur] = l
+    def search(g):
+        new, (b, k) = {}, g['at']
+        def copy(i):
+            if i not in defs or (blk_of[i] == b and pos_of[i] < k) or (blk_of[i] != b and dom(blk_of[i], b)): return i
+            if i not in new:
+                x = list(defs[i])
+                for p in value_operands(x): x[p] = copy(x[p])
+                x[2] = new[i] = m.new_id(); out.append(x)
+            return new[i]
+        c = g['calls'][0]; lo, hi = (val(OP_BITCAST, u32, copy(i)) if (defs[i][1] if i in defs else m.consts[i][0]) != u32 else copy(i) for i in c['x'][4:6]); d = c['c'] - g['c0']
+        if d: lo, hi = val(OP_ISUB, u32, lo, U[d]), val(OP_ISUB, u32, hi, val(OP_SELECT, u32, val(OP_ULESS_THAN, bty, lo, U[d]), U[1], U[0]))
+        r = val(OP_FUNCTION_CALL, T['st'], fid, lo, hi)
+        g['p'] = [val(OP_COMPOSITE_EXTRACT, u32, r, 0, j) for j in range(4)]; g['l'] = [val(OP_COMPOSITE_EXTRACT, u32, r, 1, j) for j in range(3)]
+    def read(g, d, inb, n):
+        p = [val(OP_SELECT, u32, inb, g['p'][2 + j], g['p'][j]) for j in (0, 1)]; q = val(OP_BITCAST, u64, val(OP_COMPOSITE_CONSTRUCT, T['v2'], *p))
+        return val(OP_LOAD, pv[n][0], val(OP_CONVERT_U_TO_PTR, pv[n][1], val(OP_IADD, u64, q, U64[d]) if d else q), MA_ALIGNED_, 4)
+    def one(g, d):   # the word d bytes after the group's first
+        frm = last[cur]; inb = val(OP_ULESS_THAN_EQUAL, bty, g['l'][0], U[d]); ok = val(OP_ULESS_THAN, bty, U[d], val(OP_SELECT, u32, inb, g['l'][2], g['l'][1]))
+        t, f = m.new_id(), m.new_id(); op_(OP_SELECTION_MERGE, f, 0); op_(OP_BRANCH_CONDITIONAL, ok, t, f); start(t); v = read(g, d, inb, 1); op_(OP_BRANCH, f); start(f)
+        return val(OP_PHI, u32, v, t, U[0], frm)
+    def give(c, v): x = c['x']; out.append([4 << 16 | (OP_COPY_OBJECT if x[1] == u32 else OP_BITCAST), x[1], x[2], v])
+    for k, x in enumerate(body):
+        for g in before.get(k, ()): search(g)
+        if x[0] & 0xffff == OP_LABEL: cur = x[1]; last[cur] = cur
+        if k in inner: continue
+        g = group_of.get(k)
+        if g is None: out.append(x); continue
+        if k not in chunk_at: c = next(c for c in g['calls'] if c['k'] == k); give(c, one(g, c['c'] - g['c0'])); continue
+        r = chunk_at[k]; n, d, e_ = len(r), r[0]['c'] - g['c0'], r[-1]['c'] - g['c0']
+        inb = val(OP_ULESS_THAN_EQUAL, bty, g['l'][0], U[d]); below = val(OP_ULESS_THAN, bty, U[e_], val(OP_SELECT, u32, inb, g['l'][2], g['l'][1]))
+        ok = val(OP_LOGICAL_AND, bty, below, val(OP_LOGICAL_OR, bty, inb, val(OP_ULESS_THAN, bty, U[e_], g['l'][0])))
+        t, f, z = m.new_id(), m.new_id(), m.new_id(); op_(OP_SELECTION_MERGE, z, 0); op_(OP_BRANCH_CONDITIONAL, ok, t, f)
+        start(t); v = read(g, d, inb, n); op_(OP_BRANCH, z); start(f)
+        ws = [one(g, c['c'] - g['c0']) for c in r]; w = val(OP_COMPOSITE_CONSTRUCT, pv[n][0], *ws); frm = last[cur]; op_(OP_BRANCH, z); start(z)
+        v = val(OP_PHI, pv[n][0], v, t, w, frm)
+        for j, c in enumerate(r): give(c, val(OP_COMPOSITE_EXTRACT, u32, v, j))
+    old = {id(x) for x in body}
+    out = [[*x[:3], *(last.get(v, v) if i % 2 else v for i, v in enumerate(x[3:]))] if x[0] & 0xffff == OP_PHI and id(x) in old else x for x in out]
+    a, e = m.function_range(ent); m.ins[a:e + 1] = out
+    if 24 not in m.decos.get(h['table'], {}):   # NonWritable
+        k = max(k for k, y in enumerate(m.ins) if y[0] & 0xffff in (OP_DECORATE, OP_MEMBER_DECORATE)) + 1; m.ins[k:k] = [[3 << 16 | OP_DECORATE, h['table'], 24]]
+    m.index()
+    return {'calls': len(group_of), 'groups': len(groups), 'vectors': len(chunk_at)}
+
+
 def raw_global_memory(m, tables=None):
     """The raw global memory passes on a module that has a raw helper (raw_helpers), in the order they need: value_params on each helper, promote_locals on the
     module (the helpers' steps and the callers' addresses become values), _raw_load_helper (which helpers are the 32-bit load; tables: the pool table variables the
@@ -2598,6 +2809,8 @@ def raw_global_memory(m, tables=None):
     if ub: st['uniform_base'] = ub
     st['loops'] = sum(1 for f in hs if loop_pool_search(w, f))
     st['unlooped'] = len(hs) - st['loops']
+    gr = group_raw_loads(w, shapes)
+    if gr: st['grouped'] = gr
     st['cached'], runs = cache_raw_loads(w, shapes)
     st['runs'] = {str(n): c for n, c in sorted(runs.items())}
     st['left'] = sum(1 for x in w.ins if x[0] & 0xffff == OP_FUNCTION_CALL and x[3] in hs)

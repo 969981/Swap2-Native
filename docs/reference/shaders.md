@@ -2101,6 +2101,14 @@ See also [Android task/mesh execution without native mesh shading](#android-task
 - **Validation:** `dm/tools/tests/test_vk_android_rawbase.py` runs the entry block over random tables with page boundaries near the addresses: the helper's answer for every word, nothing else read. The same check passed on 28 of Requiem's modules (not in the repository).
 - **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md#performance).
 
+### A pool search inlined at every raw read (Android)
+
+- **Symptom:** none in the picture: GPU time in material pixel shaders with hundreds of raw global memory reads; the driver's shader has hundreds of loops, spills registers and runs few waves.
+- **Cause:** `cache_raw_loads`' function keeps a search loop for the read that misses, and the driver inlines it at every call. Most reads go through one or two pointers that differ between draws or invocations, at constant offsets, so one search answers for all of them. They were not recognised as one pointer: the carry of `low + c` may be written as `sum < c` as well as `sum < low`, and a pointer read again from the same read-only buffer had another value number.
+- **Fix:** `vk_android_spv.py` `group_raw_loads`, after `loop_pool_search` and before `cache_raw_loads`. Reads at one base plus constants, at most 4 KiB apart, share one search, made in a block that dominates them. It finds the entry of the first word and the entry after it; at most one page boundary lies inside the span, so the two answer for every word. Each read stays where it was, under one comparison and no loop. Reads of a storage buffer count as equal only when nothing in the module writes memory, since two variables may be the same bytes.
+- **Validation:** `dm/tools/tests/test_vk_android_rawbase.py` and `dm/gfx/tests/test_vk_raw_global.py` (`GroupedForm`). 90 of Requiem's modules were also run whole before and after the pass over random tables, with every operation the check does not model a fixed function of its operands: the same writes and the same words read; two deliberately broken versions of the pass were caught (not in the repository).
+- **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md#performance).
+
 ### Float atomic adds of a subgroup to one word summed first (Android)
 
 - **Symptom:** none as such: compute shaders that sum into one word (a luminance sum, a probe filter) run one [compare-and-swap loop](#compare-and-swap-loops-retry-with-the-value-the-cas-returned) per invocation, and every invocation of a subgroup retries against the others' adds.
