@@ -36,5 +36,30 @@ class EncoderRing(unittest.TestCase):
         self.assertIn('g_ring + t % RING', self.src, 'the encoder thread reads records modulo RING')
 
 
+class CacheLines(unittest.TestCase):
+    """The replay thread's and the encoder thread's variables keep cache lines of their own (docs/reference/rendering.md, "The command encoder's two threads share
+    cache lines"): a store to g_head's line at every call ends the waiting encoder's WFE, whatever DM_VK_ENC_BATCH says."""
+    def setUp(self):
+        self.src = ENC.read_text(encoding='utf-8')
+
+    def test_groups_are_aligned(self):
+        self.assertIn('#define ENC_LINE 128', self.src)
+        self.assertIn('#define ENC_GROUP static __attribute__((used))', self.src, 'LLVM splits a static struct whose address is not taken')
+        for end in ('g_prod = {', 'g_head_;', 'g_tail_;', 'g_slp;', 'g_cons = {', 'g_shr;'):
+            i = self.src.index('} ' + end)
+            group = self.src[self.src.rindex('ENC_GROUP struct {', 0, i):i]
+            self.assertEqual(group.count('_Alignas(ENC_LINE)'), 1, end)
+            self.assertNotIn(',', re.search(r'_Alignas\(ENC_LINE\) ([^;]*);', group).group(1), f'{end}: _Alignas would align each name of the declaration')
+
+    def test_no_other_shared_variables(self):
+        # a counter added outside the groups may land on any of their neighbours' lines again
+        top = re.findall(r'^static (?!inline|void|int |long|const|struct)[^(=]*?\b(g_\w+)', self.src, re.M)
+        self.assertEqual(set(top), {'g_ring'})
+
+    def test_tail_is_published_before_the_encoder_idles(self):
+        loop = self.src[self.src.index('static void *enc_main(void *arg) {'):]
+        self.assertIn('if (t != h && t - pt < TAIL_BATCH && !atomic_load_explicit(&g_slp.pwait, memory_order_relaxed)) continue;', loop)
+
+
 if __name__ == '__main__':
     unittest.main()

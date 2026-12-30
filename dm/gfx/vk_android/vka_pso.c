@@ -483,28 +483,38 @@ static void pcd_missed(uint64_t ns) {
     uint64_t n = atomic_fetch_add(&g_pcd_miss, 1) + 1, t = atomic_fetch_add(&g_pcd_miss_ns, ns) + ns;
     if (vkpcd_slow(n, t) && !atomic_exchange(&g_pcd_off, 1))
         VLOG("pipeline cache delta: off for this run: the main cache's tries took %.1f ms each over %llu misses (the driver compiles before it answers COMPILE_REQUIRED?); "
-             "new pipelines go into the main cache, saved whole", t / 1e6 / (double)n, (unsigned long long)n);
+             "new pipelines go into the main cache, saved whole%s", t / 1e6 / (double)n, (unsigned long long)n, g_warm_only ? " (this warm counts what it finds as compiled from here on)" : "");
 }
+// Whether the pipeline cache had what this thread made since it last cleared them (pw_main, once a key). From the cache-only try alone, which cannot make what the cache
+// lacks: Turnip sets the creation feedback's APPLICATION_PIPELINE_CACHE_HIT for pipelines it has just compiled (Ocarina of Time from an empty cache, 2026-12-29: 200 of 200
+// slow ones "hit", 446 ms of vertex shader among them)
+static _Thread_local unsigned t_pc_hit, t_pc_miss;
 static int pcd_on(VkPipelineCache pc) { return pc && pc == g_pc && g_pcd && !atomic_load_explicit(&g_pcd_off, memory_order_relaxed); }
+// The closed-game warm has no delta, but asks the same way, so that it can tell what it found from what it compiled (vkpcd_slow turns the asking off here too)
+static int warm_asks(VkPipelineCache pc) { return g_warm_only && V.cache_ctl && pc && pc == g_pc && !atomic_load_explicit(&g_pcd_off, memory_order_relaxed); }
 static VkResult pc_gfx(VkPipelineCache pc, const VkGraphicsPipelineCreateInfo *ci, VkPipeline *p) {
-    if (!pcd_on(pc)) return vk.vkCreateGraphicsPipelines(V.dev, pc, 1, ci, NULL, p);
+    int wa = warm_asks(pc);
+    if (!wa && !pcd_on(pc)) { t_pc_miss++; return vk.vkCreateGraphicsPipelines(V.dev, pc, 1, ci, NULL, p); }
     VkGraphicsPipelineCreateInfo c = *ci; c.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
     unsigned s0 = atomic_load(&g_pc_copy); uint64_t t0 = now_ns(); *p = VK_NULL_HANDLE;
     VkResult r = vk.vkCreateGraphicsPipelines(V.dev, g_pc, 1, &c, NULL, p);
-    if (r == VK_SUCCESS && *p) { atomic_fetch_add(&g_pcd_hit, 1); return r; }
+    if (r == VK_SUCCESS && *p) { atomic_fetch_add(&g_pcd_hit, 1); t_pc_hit++; return r; }
     if (*p) vk.vkDestroyPipeline(V.dev, *p, NULL);
     *p = VK_NULL_HANDLE; if (!(s0 & 1) && atomic_load(&g_pc_copy) == s0) pcd_missed(now_ns() - t0);
-    return vk.vkCreateGraphicsPipelines(V.dev, g_pcd, 1, ci, NULL, p);
+    t_pc_miss++;
+    return vk.vkCreateGraphicsPipelines(V.dev, wa ? pc : g_pcd, 1, ci, NULL, p);
 }
 static VkResult pc_cs(VkPipelineCache pc, const VkComputePipelineCreateInfo *ci, VkPipeline *p) {
-    if (!pcd_on(pc)) return vk.vkCreateComputePipelines(V.dev, pc, 1, ci, NULL, p);
+    int wa = warm_asks(pc);
+    if (!wa && !pcd_on(pc)) { t_pc_miss++; return vk.vkCreateComputePipelines(V.dev, pc, 1, ci, NULL, p); }
     VkComputePipelineCreateInfo c = *ci; c.flags |= VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT;
     unsigned s0 = atomic_load(&g_pc_copy); uint64_t t0 = now_ns(); *p = VK_NULL_HANDLE;
     VkResult r = vk.vkCreateComputePipelines(V.dev, g_pc, 1, &c, NULL, p);
-    if (r == VK_SUCCESS && *p) { atomic_fetch_add(&g_pcd_hit, 1); return r; }
+    if (r == VK_SUCCESS && *p) { atomic_fetch_add(&g_pcd_hit, 1); t_pc_hit++; return r; }
     if (*p) vk.vkDestroyPipeline(V.dev, *p, NULL);
     *p = VK_NULL_HANDLE; if (!(s0 & 1) && atomic_load(&g_pc_copy) == s0) pcd_missed(now_ns() - t0);
-    return vk.vkCreateComputePipelines(V.dev, g_pcd, 1, ci, NULL, p);
+    t_pc_miss++;
+    return vk.vkCreateComputePipelines(V.dev, wa ? pc : g_pcd, 1, ci, NULL, p);
 }
 // One cache to its file, *bytes written (0: not). The cache grows between the size query and the copy while prewarm and optimizer threads add pipelines: the copy then
 // answers VK_INCOMPLETE with a partial blob. Tried up to 3 times with a quarter more room; only a complete copy (VK_SUCCESS) is written
@@ -1681,7 +1691,7 @@ static pthread_mutex_t g_pw_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t *g_pw_buf; static size_t g_pw_len, g_pw_cap; static uint32_t g_pw_n; static int g_pw_dirty;   // every record (loaded, then new), under g_pw_mu
 static uint64_t *g_pw_set; static size_t g_pw_setcap, g_pw_setn;   // their hashes
 static uint8_t *g_pw_load; static size_t g_pw_load_len; static uint32_t g_pw_load_n;   // the loaded records, read by the prewarm threads (not changed after pw_load)
-static _Atomic uint32_t g_pw_next, g_pw_next_mesh, g_pw_tix, g_pw_done, g_pw_made, g_pw_had, g_pw_bad; static int g_pw_threads; static uint64_t g_pw_t0; static uint32_t g_pw_seed_n;
+static _Atomic uint32_t g_pw_next, g_pw_next_mesh, g_pw_tix, g_pw_done, g_pw_made, g_pw_had, g_pw_bad, g_pw_hit; static int g_pw_threads; static uint64_t g_pw_t0; static uint32_t g_pw_seed_n;
 static _Atomic uint64_t g_pw_memwait_ns, g_pw_heavywait_ns, g_pw_turnwait_ns;   // (turn: at g_warm_gate, warm_limit; summed over the threads)
 static size_t pw_size(const pwrec *r) { return vka_pw_size(r); }
 static int pw_set_add(uint64_t h) {   // 1 = new
@@ -1919,8 +1929,8 @@ static void prep_end(const char *why) {
     if (!was) return;
     prep_clock(0);
     atomic_store(&g_gate_t, 0);   // the slots read again at the next compile: gate_cap's own from now on
-    VLOG("prepare: the game goes on (%s) after %.1f s: %u of %u pipeline keys taken, %u made, %u already in the pipeline cache, %u dropped; %u pipeline calls of the game waited; the prewarm threads go on with what is left",
-         why, (now_ns() - g_prep_t0) / 1e9, (unsigned)atomic_load(&g_pw_seen), prep_total(), (unsigned)atomic_load(&g_pw_made), (unsigned)atomic_load(&g_pw_had), (unsigned)atomic_load(&g_pw_bad),
+    VLOG("prepare: the game goes on (%s) after %.1f s: %u of %u pipeline keys taken, %u made (%u of them from the driver's cache), %u already there, %u dropped; %u pipeline calls of the game waited; the prewarm threads go on with what is left",
+         why, (now_ns() - g_prep_t0) / 1e9, (unsigned)atomic_load(&g_pw_seen), prep_total(), (unsigned)atomic_load(&g_pw_made), (unsigned)atomic_load(&g_pw_hit), (unsigned)atomic_load(&g_pw_had), (unsigned)atomic_load(&g_pw_bad),
          (unsigned)atomic_load(&g_prep_calls));
     if (g_mp_n) VLOG("prepare: mesh compute prediction %u of %u programs taken so far (%u compiled, %u already in the driver's cache); the rest goes on beside the game",
                      (unsigned)mp_taken(), (unsigned)g_mp_n, (unsigned)atomic_load(&g_mp_made), (unsigned)atomic_load(&g_mp_hit));
@@ -2164,12 +2174,20 @@ static uint64_t pw_absent_key(const pwrec *r) {
     for (int s = 0; s < n; s++) if (r->key[s] && vka_shader_absent(r->key[s])) return r->key[s];
     return 0;
 }
+// The closed-game warm after an app update (DM_VK_WARM_CHECK=<n>, set by the launcher when nothing but the app changed since a complete warm; default 0): n keys spread over
+// the list come first, a quarter of them at most from its mesh records (thread 0's), and with all of them in the driver's cache the warm ends there (vka_pso_warm). Asking
+// the driver covers what no version number can: an update that changes how a pipeline is made misses, and the whole list is made as before
+static _Atomic uint32_t g_ck_n, g_ck_fin, g_ck_hit, g_ck_miss;   // the sample's size; of it: taken to the end, from the driver's cache, not from it
+static void ck_front(size_t *o, uint32_t n, uint32_t k) {   // k of o's n entries, evenly spread, to its front (a permutation)
+    if (!k || k >= n) return;
+    for (uint32_t j = 0; j < k; j++) { uint32_t f = (uint32_t)((uint64_t)j * n / k); size_t t = o[j]; o[j] = o[f]; o[f] = t; }
+}
 static void *pw_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "vk-prewarm"); vka_host_fp("vk-prewarm");
     setpriority(PRIO_PROCESS, 0, 10); t_spec = 1;
     uint32_t max = (uint32_t)VKA_ENV("DM_VK_PREWARM_MAX", 8192);
     size_t *offs = NULL;
-    uint32_t n = g_pw_load_n, nm = 0, me = atomic_fetch_add(&g_pw_tix, 1);
+    uint32_t n = g_pw_load_n, nm = 0, me = atomic_fetch_add(&g_pw_tix, 1), cm = 0, cr = 0;
     offs = malloc((n ? n : 1) * sizeof *offs);
     if (offs) {
         // DM_VK_PREWARM_ORDER=1 (restart; Banana Native #697's order, MIT; default 0): graphics before compute
@@ -2183,6 +2201,12 @@ static void *pw_main(void *a) {
             pwrec r; memcpy(&r, g_pw_load + offs[j], sizeof r);
             if (r.kind != VKA_PW_MESH) break;
             nm++;
+        }
+        uint32_t ck = g_warm_only ? (uint32_t)VKA_ENV("DM_VK_WARM_CHECK", 0) : 0;
+        if (ck && ck < n) {   // (every thread makes the same order)
+            cm = nm < ck / 4 ? nm : ck / 4; cr = n - nm < ck - cm ? n - nm : ck - cm;
+            ck_front(offs, nm, cm); ck_front(offs + nm, n - nm, cr);
+            atomic_store(&g_ck_n, cm + cr);
         }
     }
     uint32_t mem_mb = (uint32_t)VKA_ENV("DM_VK_PREWARM_MEM_MB", 2048);
@@ -2269,7 +2293,7 @@ static void *pw_main(void *a) {
         }
         vka_layout lay;
         if (!bad && !vka_layout_of(sh, r.kind == VKA_PW_CS, &lay)) bad = 1;
-        int made = 0;
+        int made = 0; t_pc_hit = t_pc_miss = 0;
         if (skip) {}
         else if (bad) { atomic_fetch_add(&g_pw_bad, 1); pw_mark_bad(offs[i]); }
         else if (r.kind == VKA_PW_CS) {
@@ -2294,7 +2318,11 @@ static void *pw_main(void *a) {
             }
         }
         gate_leave(tok);
-        if (made) atomic_fetch_add(&g_pw_made, 1); else if (!bad) atomic_fetch_add(&g_pw_had, 1);
+        if (made) { atomic_fetch_add(&g_pw_made, 1); if (t_pc_hit && !t_pc_miss) atomic_fetch_add(&g_pw_hit, 1); } else if (!bad) atomic_fetch_add(&g_pw_had, 1);
+        if (i < cm || (i >= nm && i - nm < cr)) {   // one of the sample (hit or miss first: g_ck_fin is what vka_pso_warm waits for)
+            if (made) atomic_fetch_add(t_pc_hit && !t_pc_miss ? &g_ck_hit : &g_ck_miss, 1);
+            atomic_fetch_add(&g_ck_fin, 1);
+        }
         vkc_leave(&g_warm_gate);
         atomic_fetch_add(&g_pw_fin, 1);
         setpriority(PRIO_PROCESS, 0, 10);
@@ -2306,9 +2334,9 @@ static void *pw_main(void *a) {
         if (!g_mp_n || atomic_load(&g_mp_next) >= g_mp_n || atomic_load(&g_mp_full) || mp_hold_over()) prep_end("every key taken");
         // (apart from the wait for memory below: with one compile at a time, Turnip's default, three of four threads always stand here)
         VLOG("prewarm: the threads waited %.1f s, summed, for one of the prewarm's compiles to end (DM_VK_PREWARM_CONCURRENCY) or for a pipeline the game was waiting for", atomic_load(&g_pw_turnwait_ns) / 1e9);
-        VLOG("prewarm: %u of %u pipeline keys in %.1f s on %d threads: %u made, %u already there, %u dropped; the frame path waited %.0f ms for them; threads waited %.1f s for memory, "
+        VLOG("prewarm: %u of %u pipeline keys in %.1f s on %d threads: %u made (%u of them from the driver's cache), %u already there, %u dropped; the frame path waited %.0f ms for them; threads waited %.1f s for memory, "
              "%.1f s for a long compile (DM_VK_PREWARM_HEAVY_MS), %.1f s for their turn at the gate",
-             (unsigned)(atomic_load(&g_pw_made) + atomic_load(&g_pw_had) + atomic_load(&g_pw_bad)), n, (now_ns() - g_pw_t0) / 1e9, g_pw_threads, (unsigned)atomic_load(&g_pw_made),
+             (unsigned)(atomic_load(&g_pw_made) + atomic_load(&g_pw_had) + atomic_load(&g_pw_bad)), n, (now_ns() - g_pw_t0) / 1e9, g_pw_threads, (unsigned)atomic_load(&g_pw_made), (unsigned)atomic_load(&g_pw_hit),
              (unsigned)atomic_load(&g_pw_had), (unsigned)atomic_load(&g_pw_bad), atomic_load(&g_pw_wait_ns) / 1e6, atomic_load(&g_pw_memwait_ns) / 1e9, atomic_load(&g_pw_heavywait_ns) / 1e9,
              atomic_load(&g_gate_spec_wait_ns) / 1e9);
     }
@@ -2350,8 +2378,11 @@ static void pw_start(void) {
 // a GPU driver change, or when asked (android WarmActivity). The same records, threads and gate as the in-game prewarm (pw_main), without a game to share the phone with:
 // its compiles run at nice 10 under nothing, DM_VK_PREWARM_CONCURRENCY defaults to four, and the cache is saved at the end. The idea is SCSKiller's (fill the driver's
 // cache with the game closed; docs/ANALISE-SCSKILLER-2026-11-16.md); the work is this file's prewarm. The game's own prewarm then finds the keys already there ("already
-// there" in its line) and its frames wait for no compile of a key the list had. out: made, already in the cache, dropped, the list's length. Returns 0, or -1 without a
-// shader library (nothing to compile from)
+// there" in its line) and its frames wait for no compile of a key the list had. out: compiled, there already (from the driver's cache, or the same pipeline as an earlier
+// key), dropped, the list's length. Returns 0, 1 when a sample showed the driver's cache to hold the list already (DM_VK_WARM_CHECK, pw_main), or -1 without a shader
+// library (nothing to compile from).
+// Until 2026-12-30 "already in the cache" counted only the second kind, and a pipeline the driver's cache had counted as made: Ocarina of Time's 3,334 "made" after the
+// 0.2.8.1 update read as a lost cache, where the run had finished what the one before left at its 5 minutes
 static _Atomic uint32_t g_warm_total;
 int vka_pso_warm(unsigned out[4]) {
     g_warm_only = 1;
@@ -2361,15 +2392,28 @@ int vka_pso_warm(unsigned out[4]) {
     uint64_t t0 = now_ns();
     pthread_once(&g_pc_once, pc_open_once);   // reads the cache, loads the list, starts the threads (pw_start)
     atomic_store(&g_warm_total, g_pw_load_n);
-    while (g_pw_threads && atomic_load(&g_pw_done) < (uint32_t)g_pw_threads) { usleep(200000); vka_pso_save(0); }   // (saved now and then on the saver thread: a warm killed midway keeps most of it)
+    int held = 0;
+    while (g_pw_threads && atomic_load(&g_pw_done) < (uint32_t)g_pw_threads) {
+        uint32_t cn = atomic_load(&g_ck_n);
+        if (cn && !held && atomic_load(&g_ck_fin) >= cn) {
+            uint32_t h = atomic_load(&g_ck_hit), m = atomic_load(&g_ck_miss);
+            if (!m && h >= cn / 2) { held = 1; vka_pso_warm_stop(); }   // (each thread ends after the pipeline it is in)
+            VLOG("pipeline warm: %u of a sample of %u keys were in the driver's cache, %u were not: %s", h, cn, m, held ? "the last complete warm still holds" : "the whole list is made");
+            atomic_store(&g_ck_n, 0);
+        }
+        usleep(held || cn ? 20000 : 200000);
+        if (!held) vka_pso_save(0);   // (saved now and then on the saver thread: a warm killed midway keeps most of it)
+    }
     vka_pso_save(1);
-    out[0] = atomic_load(&g_pw_made); out[1] = atomic_load(&g_pw_had); out[2] = atomic_load(&g_pw_bad); out[3] = g_pw_load_n;
-    VLOG("pipeline warm: %u of %u keys made, %u already in the cache, %u dropped, in %.1f s on %d threads; cache saved", out[0], out[3], out[1], out[2], (now_ns() - t0) / 1e9, g_pw_threads);
-    return 0;
+    uint32_t hit = atomic_load(&g_pw_hit), dup = atomic_load(&g_pw_had);
+    out[0] = atomic_load(&g_pw_made) - hit; out[1] = hit + dup; out[2] = atomic_load(&g_pw_bad); out[3] = g_pw_load_n;
+    VLOG("pipeline warm: %u of %u keys compiled, %u from the driver's cache, %u the same pipeline as another key's, %u dropped, in %.1f s on %d threads; cache saved", out[0], out[3], hit, dup, out[2],
+         (now_ns() - t0) / 1e9, g_pw_threads);
+    return held;
 }
 // The warm stopped early (the launcher's Play now): each thread ends after the compile it is in, and vka_pso_warm saves what was made (the next warm or the game's prewarm
 // finds those keys there)
-void vka_pso_warm_stop(void) { atomic_store(&g_pw_next_mesh, 0x40000000u); atomic_store(&g_pw_next, 0x40000000u); atomic_store(&g_mp_next, 0x40000000u); VLOG("pipeline warm: stopped by the launcher"); }
+void vka_pso_warm_stop(void) { atomic_store(&g_pw_next_mesh, 0x40000000u); atomic_store(&g_pw_next, 0x40000000u); atomic_store(&g_mp_next, 0x40000000u); VLOG("pipeline warm: stopped before the list's end"); }
 // The warm's progress for the launcher: the keys and the predicted mesh compute programs it is through with, and how many there are of both (0 until the list is loaded).
 // Without the programs the count stood at the last key for the 86 s they took (Ocarina of Time, 2026-12-28)
 void vka_pso_warm_progress(unsigned out[2]) {
