@@ -2193,6 +2193,20 @@ See also [Android task/mesh execution without native mesh shading](#android-task
 - **Validation:** `dm/host/tests/t_android_spvpatch.c` (two shuffles of the form rewritten, a shuffle of a computed lane left, the capability added, `spirv-val`). On the phone (2026-11-21, nxreplay of one Kokiri capture made on 891.14; the same rewrite from Python through `DM_VK_SPV_OVERRIDE`, 36 of the library's 520 task and mesh modules, 1,152 shuffles): Swap2-Turnip's mesh compute 51.8 → 20.0 ms of a profiled frame; 891.14 with the rewritten modules 324-336 pixels from the live frame (largest byte difference 11) against 76-80 with the library's. The host's rewrite itself (2026-11-21 20:24-20:36, another capture): 16 modules and 672 shuffles of that frame rewritten; Swap2-Turnip's mesh compute 51.7 → 22.9 ms; 891.14 with it on 96-99 pixels from the live frame, with it off 41-129. Live (a test APK with it, Swap2-Turnip, every mesh draw on, on and off in turn): Kokiri Forest at Link's porch 12.2 → 14.2 fps, GPU 71.3 → 59.4 ms a frame; Hyrule Field 20.7 → 21.4 fps.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game).
 
+### A loop exit's subgroup block ran for every iteration together
+
+- **Symptom:** a warp-aggregated loop (elect a leader, the lanes with its key leave and reduce with VOTE / REDUX / SHFL) mixes keys: the lanes of every iteration reduce as one group. No picture has been traced to it.
+- **Cause:** `GotoElimination` turns a conditional branch out of a loop into `f = X; if (f) break;` and runs the target after the loop as `if (false || f) { B }`. NVIDIA runs each iteration's lanes as their own group before they reconverge.
+- **Fix:** `StructuredIr/LoopExitCohort.cs` (upstream nxnative ad8bca6c, MIT) moves B into the loop before the break, only for a B with subgroup operations and only in the exact shape its header lists. `test_dmsh_control_flow.py`, three `loop_exit` tests.
+- **Found on:** PRAGMATA upstream; here [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md)'s full-screen G-buffer pixel shader `e04819c02d6d97c6` changes with it (not yet compared on the phone).
+
+### Ampere carries, predicate pairs and negated operands
+
+- **Symptom:** wrong results in 64-bit address arithmetic, chained comparisons or bit counts; found upstream by comparing instructions one by one with Mesa NAK's folds, not from a picture.
+- **Cause:** `InstEmitAmpereAlu.cs` tested IADD3's two carries as the bits of the count (a carry of 2 must set both); wrote the first predicate of FSETP / ISETP / HSETP2 / PLOP3 before computing the second, which then read the new value; read LEA's high word from a source register with `.SX32` (it is the sign of the low word); negated LEA's B without its `+ 1` in the carry; took bit 63 of an immediate as POPC's and FLO's bitwise not, and the other slot's bit as a negation of IMAD's B; and let a bindless ULDC.64 overwrite its own handle between its two reads.
+- **Fix:** each corrected there, after upstream nxnative b97f0dc6, ccd834e0 and 6661f7ff (MIT; HSETP2 is ours). `test_dmsh_ampere_alu.py` `CarriesAndModifiers`. With them came 3553400d: a block split later kept its successors' predecessor lists, and a BRX found no jump table.
+- **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md): of 507 shaders of the street scene 96 change, 82 of them, by instruction counts, only in how a carry is tested.
+
 ### MATCH, REDUX and SHFL.BFLY looped on Turnip (Android)
 
 - **Symptom:** (Android, Turnip on the Adreno 830) none in the picture at first sight: GPU time. Resident Evil Requiem's street ran at 4-5 fps with about 290 ms of GPU a frame (`DM_VK_GPUPROF`); skipping the dispatches of the RE Engine compute `f4bd58fc8cf1af9a` alone gave +35 %. Characters showed blocky patches. Street Fighter 6's fight frame spent most of its 135-150 ms in `0e97e75ef514f155`, which Turnip compiled to about 30,000 instructions with register spills.
