@@ -2,10 +2,10 @@
 #pragma once
 #include <stdint.h>
 // Texture pool reads (vka_spv_pool_fb), glslangValidator -V --target-env vulkan1.1 of two pixel shaders that read the pool (set 1 binding 0) at an index from a storage buffer:
-// SPV_PFB_FRAG  int t = int(rec.h[idx] & 0xFFFFFu); a = texture(sampler2D(pool[nonuniformEXT(t)], samp[0]), ...); a += the same ID with samp[1];
+// SPV_TPFB_FRAG  int t = int(rec.h[idx] & 0xFFFFFu); a = texture(sampler2D(pool[nonuniformEXT(t)], samp[0]), ...); a += the same ID with samp[1];
 //               for (i < idx) a += texture(sampler2D(pool[nonuniformEXT(t + i)], samp[0]), ...); c = idx > 3u ? a : a * 2.0   (3 reads)
 // SPV_PFB_DISCARD  one read of pool[t], then if (a.w < 0.5) discard   (a discard of its own: no early depth tests)
-static const uint32_t SPV_PFB_FRAG[] = {
+static const uint32_t SPV_TPFB_FRAG[] = {
     0x07230203, 0x00010300, 0x0008000b, 0x0000006b, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x000014b5, 0x00020011, 0x000014bb, 0x0008000a,
     0x5f565053, 0x5f545845, 0x63736564, 0x74706972, 0x695f726f, 0x7865646e, 0x00676e69, 0x0006000b, 0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e,
     0x00000000, 0x0003000e, 0x00000000, 0x00000001, 0x0007000f, 0x00000004, 0x00000004, 0x6e69616d, 0x00000000, 0x00000010, 0x0000005e, 0x00030010,

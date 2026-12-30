@@ -381,14 +381,14 @@ int main(void) {
         free(x);
     }
     {   // Texture pool reads (vka_spv_pool_fb): a bit set before each read of the pool, early depth tests where they give the same result
-        size_t pn = sizeof SPV_PFB_FRAG / 4; int sites = 0, early = 0;
-        uint32_t *x = vka_spv_pool_fb(SPV_PFB_FRAG, pn, 1, 0, 2, 0, VKA_PFB_EARLY, 1, &on, &sites, &early, err, sizeof err);
+        size_t pn = sizeof SPV_TPFB_FRAG / 4; int sites = 0, early = 0;
+        uint32_t *x = vka_spv_pool_fb(SPV_TPFB_FRAG, pn, 1, 0, 2, 0, VKA_PFB_EARLY, 1, &on, &sites, &early, err, sizeof err);
         CHECK(x, "pool reads: not rewritten: %s", err);
         if (x) {
             CHECK(sites == 3, "pool reads: three reads (glslang loads t again for each, so the same-index test in a block does not apply): %d", sites);
             CHECK(early == 1, "pool reads: early depth tests (no discard, export or store): %d", early);
-            CHECK(count_op(x, on, 241) == 3 && count_op(x, on, 247) == count_op(SPV_PFB_FRAG, pn, 247) + 3, "pool reads: an atomic OR under a selection per site (%d)", count_op(x, on, 241));
-            CHECK(count_op(x, on, 16) == count_op(SPV_PFB_FRAG, pn, 16) + 1, "pool reads: EarlyFragmentTests added");
+            CHECK(count_op(x, on, 241) == 3 && count_op(x, on, 247) == count_op(SPV_TPFB_FRAG, pn, 247) + 3, "pool reads: an atomic OR under a selection per site (%d)", count_op(x, on, 241));
+            CHECK(count_op(x, on, 16) == count_op(SPV_TPFB_FRAG, pn, 16) + 1, "pool reads: EarlyFragmentTests added");
             {   // the bitmap in a set of its own (set 2 binding 0 here): in the pool's set Qualcomm's driver never wrote it
                 int set2 = 0;
                 for (size_t i = 5; i < on && (x[i] >> 16); i += x[i] >> 16)
@@ -398,8 +398,8 @@ int main(void) {
             if (val) CHECK(validate(x, on, "pool reads"), "pool reads valid");
             free(x);
         }
-        x = vka_spv_pool_fb(SPV_PFB_FRAG, pn, 1, 0, 2, 0, 0, 1, &on, &sites, &early, err, sizeof err);
-        CHECK(x && early == 0 && count_op(x, on, 16) == count_op(SPV_PFB_FRAG, pn, 16), "pool reads: without VKA_PFB_EARLY no mode added");
+        x = vka_spv_pool_fb(SPV_TPFB_FRAG, pn, 1, 0, 2, 0, 0, 1, &on, &sites, &early, err, sizeof err);
+        CHECK(x && early == 0 && count_op(x, on, 16) == count_op(SPV_TPFB_FRAG, pn, 16), "pool reads: without VKA_PFB_EARLY no mode added");
         if (x && val) CHECK(validate(x, on, "pool reads, late"), "pool reads (late) valid");
         free(x);
         size_t dn = sizeof SPV_PFB_DISCARD / 4;
@@ -423,8 +423,8 @@ int main(void) {
             {SPV_ES_POOL, sizeof SPV_ES_POOL / 4, ES | VKA_PFB_NO_FB, 1, 0, 1 | VKA_PFB_STORES, "an atomic and a pool read, no feedback"},
             {SPV_ES_POOL15, sizeof SPV_ES_POOL15 / 4, ES, 1, 1, 1 | VKA_PFB_STORES, "an atomic and a pool read (SPIR-V 1.5)"},
             {SPV_ES_POOL15, sizeof SPV_ES_POOL15 / 4, ES | VKA_PFB_NO_FB, 1, 0, 1 | VKA_PFB_STORES, "an atomic and a pool read, no feedback (SPIR-V 1.5)"},
-            {SPV_PFB_FRAG, sizeof SPV_PFB_FRAG / 4, ES, 1, 3, 1, "pool reads alone"},
-            {SPV_PFB_FRAG, sizeof SPV_PFB_FRAG / 4, ES | VKA_PFB_NO_FB, 0, 0, 0, "pool reads alone, no feedback"},
+            {SPV_TPFB_FRAG, sizeof SPV_TPFB_FRAG / 4, ES, 1, 3, 1, "pool reads alone"},
+            {SPV_TPFB_FRAG, sizeof SPV_TPFB_FRAG / 4, ES | VKA_PFB_NO_FB, 0, 0, 0, "pool reads alone, no feedback"},
             {SPV_TRI_FRAG, sizeof SPV_TRI_FRAG / 4, ES, 0, 0, 0, "no store"},
         };
         for (size_t k = 0; k < sizeof t / sizeof *t; k++) {
@@ -529,7 +529,7 @@ int main(void) {
         CHECK(!vka_spv_shuffle_halves(SPV_SHX_COMP, sizeof SPV_SHX_COMP / 4, &on3, &ns3, e, sizeof e) && !e[0], "shuffles of other lanes: nothing to do");
     }
     {   // vka_spv_exact_float: every float arithmetic result NoContraction once (the compute form of a mesh program; a depth prepass and its EQUAL colour pass)
-        const uint32_t *src = SPV_PFB_FRAG; size_t sn = sizeof SPV_PFB_FRAG / 4, on = 0; int ns = 0; char e[256];
+        const uint32_t *src = SPV_TPFB_FRAG; size_t sn = sizeof SPV_TPFB_FRAG / 4, on = 0; int ns = 0; char e[256];
         static uint8_t ft[1 << 16]; memset(ft, 0, sizeof ft); int want = 0;   // float types, then the float arithmetic results the pass must decorate
         for (size_t i = 5; i < sn; i += src[i] >> 16) {
             uint32_t op = src[i] & 0xffff;
