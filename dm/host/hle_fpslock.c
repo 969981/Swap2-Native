@@ -542,7 +542,29 @@ static void sead_step(uint64_t *r, int param) {
     struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
     sead_step_at(r, now);
 }
-__attribute__((constructor)) static void sead_rate_attach(void) { gate_obs_set(OBS_SEAD_RATE, sead_rate); gate_obs_set(OBS_SEAD_LOCKED, sead_locked); gate_obs_set(OBS_SEAD_STEP, sead_step); }
+// OBS_RE_STEPS (Street Fighter 6, its profile's patches.py): the fight steps 1/60 s, one step per frame at MaxFps 60, so it runs slow below 60 fps. The game has a second way to
+// count them, app.battle.BattleInputUpdater.updateNum (main+0x55b8220): as many steps as fit in the real time that passed, at least 1 and at most 7. app.battle.bBattleFlow turns it
+// on for the intro and at the end of a round and off for the round itself, with a halfword at its +0xb0 (0x100: off, and break this frame's steps). The gate sits on the two stores
+// that turn it off, before the round and after the intro, with the halfword in x8; 0x101 keeps it on. The game resets the time it carries right after the store, as when it turns it on.
+// Only in fights against the console or a second player on it: a match over a network counts steps in lockstep with the other side. The mode is app.EGameMode at
+// [[[main+0xd12acf8] + 0x60] + 0x18] (app.battle.BattleRule.GameMode, the read uBattleCore.update makes at main+0x4e9bd9c)
+#define RE_STEPS_MODES (0x1feu | 7u << 20)   // ARCADE 1, TRAINING, VERSUS_2P, VERSUS_CPU, TUTORIAL, CHARACTER_GUIDE, MISSION, DEATHMATCH 8; EXAM_CPU_MATCH 20, CABINET_CPU_MATCH, LEARNING_AI_MATCH 22
+static int re_steps_mode(void) {   // the fight's mode, or -1
+    uint8_t *b = NULL; uint64_t st, rule; int32_t mode;
+    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) b = g_mod[i].base;
+    if (!b || !rd((uint64_t)(uintptr_t)b + 0xd12acf8, &st, sizeof st) || !rd(st + 0x60, &rule, sizeof rule)) return -1;
+    return rd(rule + 0x18, &mode, sizeof mode) && mode >= 0 && mode < 64 ? mode : -1;
+}
+static void re_steps_at(uint64_t *r) {   // the gate's work, the platform aside (the unit tests call it)
+    if ((uint16_t)r[8] != 0x100) return;
+    int mode = re_steps_mode(), on = sead_rate_on() && mode >= 0 && mode < 32 && RE_STEPS_MODES >> mode & 1;
+    if (on) r[8] = 0x101;
+    static int nlog; if (nlog++ < 8) LOG("main: the fight's steps follow %s (mode %d; DM_FPS_DECOUPLE)", on ? "real time" : "its frames, the game's own way", mode);
+}
+static void re_steps(uint64_t *r, int param) { if (PLAT_ANDROID && !param) re_steps_at(r); }
+__attribute__((constructor)) static void sead_rate_attach(void) {
+    gate_obs_set(OBS_SEAD_RATE, sead_rate); gate_obs_set(OBS_SEAD_LOCKED, sead_locked); gate_obs_set(OBS_SEAD_STEP, sead_step); gate_obs_set(OBS_RE_STEPS, re_steps);
+}
 // Whether the game's speed follows its measured frame rate (the rewriter gated sead's controller in this main, decoupling on): the paced cap then tells the game (no bit 6 in
 // dm_fps_lock_rates, so the in-game panel does not say it may slow down). Live: the in-game panel may turn it off
 int nxhost_fps_decoupled(void) { return PLAT_ANDROID && (gate_obs_present(OBS_SEAD_RATE) || gate_obs_present(OBS_SEAD_STEP)) && sead_rate_on(); }

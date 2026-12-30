@@ -89,6 +89,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | `build` → `game` | skip duplicate 60 GB address region init in nnMain (already initialized by nninitStartup) | memory | blocked: one build on hand (v1114112) | checked: v1114112 crash log and disassembly, 2026-12-24: nnMain SIGSEGV at sdk+0x798ce8 lr=main+0xb7a650 memset(0,0,0x20000) with x12=[main+0x11ceab0]=0; 0x735044 (bl #0xbd51e0) does not read x0 | 1 | [Xenoblade Chronicles 2 - Nintendo Switch 2 Edition](../../dm/games/0400E95004038001/README.md) | main+0x735040 repeats main+0x734f10 bl #0xbd7bf0, zeroing main+0x11cea90 and failing a second 60 GB AllocateAddressRegion inside the 64 GB alias region |
 | `build` → `game` | the 60 fps mode's setter: the mode the game asks for, for the frame rate cap | frame rate | blocked: one build on hand | judgement | 1 | [Xenoblade Chronicles X: Definitive Edition - Nintendo Switch 2 Edition](../../dm/games/0400453019AA8001/README.md) | a short leaf function of this game's own code at a fixed offset per main build; a function match could find it in another build of the game |
 | `build` → `game` | the allocators' NaN fill of new blocks: off | memory | blocked: one build of program 1; program 0 not yet checked for the same fill | checked: the five fill sites (movn w9, #0x8040, lsl #16 in main) and their no-fill checks, 2026-11-14 | 1 | [Kirby and the Forgotten Land - Nintendo Switch 2 Edition](../../dm/games/04004D300C5AE001/README.md) | HAL's allocator wrappers; a function-matched rule could carry it over the game's updates and to program 0 if its allocators fill as well |
+| `build` → `game` | the fight's steps follow real time, so it keeps its speed below 60 fps (DM_FPS_DECOUPLE) | frame rate | blocked: one build on hand (1.0.17); the two functions could be found by fingerprint | checked: 1.0.17 by disassembly, 2026-12-30: both original words read from main (faba45b8) | 1 | [STREET FIGHTER 6](../../dm/games/040078001CCF6000/README.md) | app.battle.bBattleFlow is the game's own code; the engine's type database names its methods, but fills in their addresses only when the game runs |
 | `build` → `game` | the frame interval's setter: the interval the game asks for, for the frame rate cap | frame rate | blocked: one build on hand | judgement | 1 | [Xenoblade Chronicles X: Definitive Edition - Nintendo Switch 2 Edition](../../dm/games/0400453019AA8001/README.md) | a short leaf function of this game's own code at a fixed offset per main build; a function match could find it in another build of the game |
 
 ## Summary
@@ -118,7 +119,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 | [Paper Mario: The Thousand-Year Door](#paper-mario-the-thousand-year-door) | 1 | 0 | 1 | 0 | 0 | `build` → `game` |
 | [Persona 3 Reload (Nintendo Switch 2)](#persona-3-reload-nintendo-switch-2) | 0 | 0 | 0 | 0 | 0 | `build` → `host` |
 | [Pokémon Brilliant Diamond](#pokémon-brilliant-diamond) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
-| [STREET FIGHTER 6](#street-fighter-6) | 0 | 0 | 0 | 0 | 1 | `build` → `engine` |
+| [STREET FIGHTER 6](#street-fighter-6) | 0 | 2 | 0 | 0 | 1 | `build` → `game`, `build` → `engine` |
 | [Subnautica](#subnautica) | 1 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Subnautica: Below Zero](#subnautica-below-zero) | 1 | 0 | 0 | 0 | 0 | `build` → `game` |
 | [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](#super-mario-bros-wonder---nintendo-switch-2-edition) | 1 | 0 | 0 | 0 | 0 | `build` → `host` |
@@ -543,11 +544,14 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 
 ### STREET FIGHTER 6
 
-[STREET FIGHTER 6](../../dm/games/040078001CCF6000/README.md), `040078001CCF6000`.
+[STREET FIGHTER 6](../../dm/games/040078001CCF6000/README.md), `040078001CCF6000`, [patches.py](../../dm/games/040078001CCF6000/patches.py).
 
+- **`build` → `game`**, frame rate, blocked: one build on hand (1.0.17); the two functions could be found by fingerprint, checked: 1.0.17 by disassembly, 2026-12-30: both original words read from main (faba45b8): the fight's steps follow real time, so it keeps its speed below 60 fps (DM_FPS_DECOUPLE). App.battle.bBattleFlow is the game's own code; the engine's type database names its methods, but fills in their addresses only when the game runs
 - **`build` → `engine`**, frame rate, blocked: one RE Engine game here, judgement: RE Engine's frame limit at a fixed pointer. Engine code other RE Engine games ship
 
-- **1.0.17 `main`** `faba45b8…`
+- **1.0.17 `main`** `faba45b8…` ([patches.py:10](../../dm/games/040078001CCF6000/patches.py#L10))
+  - gate 30 at `+0x7604b20`: app.battle.bBattleFlow.updateIntro: real-time stepping off after the intro (strh w8,[x20,#0xb0])
+  - gate 30 at `+0x7604f8c`: app.battle.bBattleFlow.updateSetupRound: real-time stepping off for the round (strh w8,[x20,#0xb0])
   - host [hle_fpslock.c:58](../../dm/host/hle_fpslock.c#L58): engine frame limit set to fps_target: RE Engine frame limit
 
 ### Subnautica

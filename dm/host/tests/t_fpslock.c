@@ -209,6 +209,23 @@ static double run(double fps, int frames, int *lo, int *hi) {   // frames at a s
     }
     return game;
 }
+// Street Fighter 6's fight (re_steps): real-time stepping kept on in fights against the console or on one console, left as the game sets it in every other mode and with the switch off
+static void re_steps_check(void) {
+    static uint64_t st[16], rule[4]; size_t len = 0xd12b000;
+    uint8_t *b = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); assert(b != MAP_FAILED);
+    g_nmod = 1; strcpy(g_mod[0].name, "main"); g_mod[0].base = b;
+    uint64_t r[31] = {0};
+    r[8] = 0x100; re_steps_at(r); assert(r[8] == 0x100);   // no fight set up yet
+    *(uint64_t **)(b + 0xd12acf8) = st; st[12] = (uint64_t)(uintptr_t)rule;
+    for (int mode = -1; mode < 40; mode++) {
+        *(int32_t *)&rule[3] = mode; r[8] = 0x100; re_steps_at(r);
+        assert(r[8] == ((mode >= 1 && mode <= 8) || (mode >= 20 && mode <= 22) ? 0x101u : 0x100u));
+    }
+    *(int32_t *)&rule[3] = 4; r[8] = 1; re_steps_at(r); assert(r[8] == 1);   // not the store that turns it off
+    nxhost_fps_decouple_set(0); r[8] = 0x100; re_steps_at(r); assert(r[8] == 0x100); nxhost_fps_decouple_set(1);
+    re_steps_at(r); assert(r[8] == 0x101);
+    atomic_store(&g_decouple, -1); munmap(b, len);   // unset again: the next check reads DM_FPS_DECOUPLE
+}
 static void sead_rate_check(void) {
     int lo, hi;
     for (int k = 0; k <= 71; k++) {   // 10 to 59.7 at awkward rates (steps of 0.7): the game's time follows real time within one frame's step
@@ -223,6 +240,7 @@ static void sead_rate_check(void) {
     uint64_t r[30] = {0}; r[8] = 60; r[21] = 0; memset(&g_sr, 0, sizeof g_sr);   // no interval (0): the game's own division, untouched
     sead_rate_at(r, 8 | 21 << 5 | 20 << 10, at(1)); atomic_fetch_add(&g_presents, 1); sead_rate_at(r, 8 | 21 << 5 | 20 << 10, at(1.05)); assert(r[8] == 60);
     r[21] = 1; atomic_fetch_add(&g_presents, 2); sead_rate_at(r, 8 | 21 << 5 | 20 << 10, at(1.15)); assert(r[8] == 20);   // two presents in 0.1 s since the last call: 20 fps, not 10
+    re_steps_check();
     assert(g_sead_gate == sead_rate);   // the callback the gate number reaches
     // On and off: DM_FPS_DECOUPLE=0 at start, then the in-game panel live (nxhost_fps_decouple_set); off leaves the dividend at 60
     const int P = 8 | 21 << 5 | 20 << 10;
