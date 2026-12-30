@@ -1876,17 +1876,16 @@ def _address_parts(m, V, defs, lo, hi):
     vl, vh = V(lo), V(hi)
     sl, sh = V.adds.get(vl), V.adds.get(vh)
     if not sl or not sh: return (vl, vh, 0)
-    def carry_of(s, b, c=None):   # whether number s is (vl < b ? 1 : 0), or (vl < c ? 1 : 0) for the sum vl = b + c with the constant c (the same carry)
+    def carry_of(s, b):   # whether number s is (vl < b ? 1 : 0)
         d = V.ops.get(s)
         if d is None or d[0] != OP_SELECT or _const32(m, d[1][1]) != 1 or _const32(m, d[1][2]) != 0: return False
         lt = V.ops.get(d[1][0])
-        if lt is None or lt[0] != OP_ULESS_THAN or len(lt[1]) != 2 or lt[1][0] != vl: return False
-        return lt[1][1] == b or (c is not None and _const32(m, lt[1][1]) == c)
+        return lt is not None and lt[0] == OP_ULESS_THAN and lt[1] == (vl, b)
     k0, k1 = _const32(m, sl[0]), _const32(m, sl[1])
     if (k0 is None) != (k1 is None):   # (exactly one of the low word's addends a constant)
         b, c = (sl[1], k0) if k0 is not None else (sl[0], k1)
         for h, s in ((sh[0], sh[1]), (sh[1], sh[0])):
-            if carry_of(s, b, c): return (b, h, c)
+            if carry_of(s, b): return (b, h, c)
         return (vl, vh, 0)
     for b, o in ((sl[0], sl[1]), (sl[1], sl[0])):
         dk = _dyn_offset(m, V, o)
@@ -1949,140 +1948,6 @@ class _Numbers:
                 if p in self.fvars or p in self.fbase: self.bump(p)
 
 
-_LABEL_OPERANDS = {OP_BRANCH: (1,), OP_BRANCH_CONDITIONAL: (2, 3), OP_SELECTION_MERGE: (1,), OP_LOOP_MERGE: (1, 2)}
-
-
-def _label_refs(body):   # how many times each label is named by a branch, a merge, a switch or a phi of a function body
-    n = {}
-    for x in body:
-        op = x[0] & 0xffff
-        if op in _LABEL_OPERANDS: pos = _LABEL_OPERANDS[op]
-        elif op == OP_SWITCH: pos = range(2, len(x), 2)
-        elif op == OP_PHI: pos = range(4, len(x), 2)
-        else: continue
-        for p in pos: n[x[p]] = n.get(x[p], 0) + 1
-    return n
-
-
-def hoist_guarded_raw_loads(m, helpers):
-    """Raw loads under a branch of their own taken out of it: the translator keeps each guarded global read of Maxwell's code as
-        OpSelectionMerge M; OpBranchConditional c T M; T: r = helper(lo, hi); [bit casts of r]; OpStore v <r or a cast>; ...; OpBranch M; M: ...
-    (Resident Evil Requiem's G-buffer pixel shaders read the fields of a material record, each behind its own bounds check, ((base << 4) + 896, 900, 904, 908 ...)),
-    so every read sat in a block of its own and cache_raw_loads joined none: acee113d1dc7611a made 234 calls of one word, and Turnip's compiler, which inlines the
-    cached load at every call, built 95,000 instructions with 351 search loops and 2,134 spilled values. Here such a branch becomes straight code: the call (and its
-    casts) runs unconditionally, and each store keeps its variable's value unless c holds (OpSelect c, value, the variable's value before), so the blocks join and
-    the reads of one record can form runs. The call may run where it did not: a raw load reads guest memory only inside a pool of the table, with no side effect and
-    no fault (0 outside every pool), and nothing between the branch and the call writes memory. Only a branch whose block holds nothing else (stores into the
-    function's own Function variables, of scalar types) and whose labels nothing else names. → the branches taken out"""
-    m.index()
-    done = 0
-    scalar = lambda t: m.op(t) in (OP_TYPE_INT, OP_TYPE_FLOAT, OP_TYPE_BOOL)
-    for f in [x[2] for x in m.ins if x[0] & 0xffff == OP_FUNCTION]:
-        if f in helpers: continue
-        a, e = m.function_range(f)
-        body = m.ins[a:e + 1]
-        if not any(x[0] & 0xffff == OP_FUNCTION_CALL and x[3] in helpers for x in body): continue
-        fvars = {x[2]: m.pointee(x[1])[1] for x in body if x[0] & 0xffff == OP_VARIABLE and x[3] == SC_FUNCTION}
-        refs = _label_refs(body)
-        out, k, n0 = [], 0, done
-        while k < len(body):
-            x = body[k]
-            got = None
-            if x[0] & 0xffff == OP_SELECTION_MERGE and k + 3 < len(body) and body[k + 1][0] & 0xffff == OP_BRANCH_CONDITIONAL and len(body[k + 1]) == 4:
-                M, (c, t1, t2) = x[1], body[k + 1][1:4]
-                T, neg = (t1, False) if t2 == M else (t2, True) if t1 == M else (None, False)
-                lab = body[k + 2]
-                if T is not None and T != M and lab[0] & 0xffff == OP_LABEL and lab[1] == T and refs.get(T) == 1 and refs.get(M) == 3:
-                    j, made, moved, stores = k + 3, set(), [], []
-                    call = body[j]
-                    if call[0] & 0xffff == OP_FUNCTION_CALL and call[3] in helpers and scalar(call[1]):
-                        made.add(call[2]); moved.append(call); j += 1
-                        while j < len(body):
-                            y = body[j]; op = y[0] & 0xffff
-                            if op in (OP_BITCAST, OP_COPY_OBJECT) and y[3] in made and scalar(y[1]): made.add(y[2]); moved.append(y)
-                            elif op == OP_STORE and len(y) == 3 and y[1] in fvars and y[2] in made and scalar(fvars[y[1]]): stores.append(y)
-                            else: break
-                            j += 1
-                        if (stores and j + 1 < len(body) and body[j][0] & 0xffff == OP_BRANCH and body[j][1] == M
-                                and body[j + 1][0] & 0xffff == OP_LABEL and body[j + 1][1] == M and body[j + 2][0] & 0xffff != OP_PHI):
-                            got = (moved, stores, c, neg, j + 2)
-            if got is None:
-                out.append(x); k += 1; continue
-            moved, stores, c, neg, k = got
-            out += moved
-            for s in stores:
-                old, sel = m.new_id(), m.new_id()
-                out += [[4 << 16 | OP_LOAD, fvars[s[1]], old, s[1]],
-                        [6 << 16 | OP_SELECT, fvars[s[1]], sel, c, *((old, s[2]) if neg else (s[2], old))], [3 << 16 | OP_STORE, s[1], sel]]
-            done += 1
-        if done != n0: m.ins[a:e + 1] = out
-    m.index()
-    return done
-
-
-class _Run(list):
-    """A run of cache_raw_loads: its calls (index in the body, call, _address_parts), the lowest address first. pos: where its one call goes (the first of its
-    calls in the body); pre: instructions placed before that call computing its address (lo, hi) when the lowest-addressed call comes later than pos"""
-    pos, pre, lo, hi = None, (), None, None
-
-
-def _base_ids(m, defs, x, ad):
-    """(B, H): ids holding the base words of a call whose address _address_parts took apart as (H:B) + c with the constant c (ad[2]), read off the call's own
-    operands (lo = B + c, hi = H + its carry), so they are defined before the call. None when the operands are not of that form"""
-    def strip(i):
-        while i in defs and defs[i][0] & 0xffff in (OP_BITCAST, OP_COPY_OBJECT): i = defs[i][3]
-        return i
-    dl, dh = defs.get(strip(x[4])), defs.get(strip(x[5]))
-    if not dl or not dh or dl[0] & 0xffff != OP_IADD or dh[0] & 0xffff != OP_IADD: return None
-    b = next((q for p, q in ((dl[3], dl[4]), (dl[4], dl[3])) if _const32(m, p) == ad[2] and _const32(m, q) is None), None)
-    def is_carry(q):
-        s = defs.get(strip(q))
-        return s is not None and s[0] & 0xffff == OP_SELECT and _const32(m, s[4]) == 1 and _const32(m, s[5]) == 0
-    h = next((p for p, q in ((dh[3], dh[4]), (dh[4], dh[3])) if is_carry(q)), None)
-    return None if b is None or h is None or x[4] not in defs or x[5] not in defs else (b, h)
-
-
-def _segment_runs(m, defs, seg):
-    """cache_raw_loads' runs of one segment of a block (seg: its helper calls in order, with nothing between them that writes or orders memory, ends the invocation or
-    calls anything else). The calls of one helper at one base are a group. A group whose first call's address is the base plus a constant (_base_ids) is ordered by
-    offset, and up to GMEM_RUN_WORDS words within GMEM_RUN_SPAN bytes, 4 bytes apart or more, are one run whatever their order in the block (the fields of Resident
-    Evil Requiem's material records are read 904, 896, 900, 908, ...): the run's call goes at its first call's place, with the lowest address computed there again
-    from the base when that call comes later (the words are read earlier than written in the block, which nothing between them can change). Another group keeps
-    the rule of consecutive calls at increasing offsets. A word read twice is a run of its own"""
-    groups, out = {}, []
-    for it in seg: groups.setdefault((it[1][3], it[2][0], it[2][1]), []).append(it)
-    for g in groups.values():
-        base = _base_ids(m, defs, g[0][1], g[0][2]) if len(g) > 1 else None
-        if base is None:
-            cur = []
-            for it in g:
-                o = it[2][2]
-                if cur and o > cur[-1][2][2] and (o - cur[-1][2][2]) % 4 == 0 and o - cur[0][2][2] < GMEM_RUN_SPAN and len(cur) < GMEM_RUN_WORDS: cur.append(it)
-                else:
-                    if cur: out.append(_Run(cur))
-                    cur = [it]
-            if cur: out.append(_Run(cur))
-            continue
-        cur = []
-        def flush():
-            r = _Run(cur); r.pos = min(k for k, _, _ in cur)
-            if r.pos != cur[0][0]:   # the lowest address from the base: lo = B + c, hi = H + (lo < B)
-                x = cur[0][1]; lt, ht = defs[x[4]][1], defs[x[5]][1]
-                lo, cy, cs, hi = (m.new_id() for _ in range(4))
-                r.pre = [[5 << 16 | OP_IADD, lt, lo, base[0], m.add_const(lt, cur[0][2][2] & 0xffffffff)],
-                         [5 << 16 | OP_ULESS_THAN, m.add_type(OP_TYPE_BOOL), cy, lo, base[0]],
-                         [6 << 16 | OP_SELECT, ht, cs, cy, m.add_const(ht, 1), m.add_const(ht, 0)], [5 << 16 | OP_IADD, ht, hi, base[1], cs]]
-                r.lo, r.hi = lo, hi
-            out.append(r)
-        for it in sorted(g, key=lambda it: (it[2][2], it[0])):
-            o = it[2][2]
-            if cur and o == cur[-1][2][2]: out.append(_Run([it])); continue
-            if cur and ((o - cur[-1][2][2]) % 4 or o - cur[0][2][2] >= GMEM_RUN_SPAN or len(cur) >= GMEM_RUN_WORDS): flush(); cur = []
-            cur.append(it)
-        if cur: flush()
-    return out
-
-
 def cache_raw_loads(m, helpers):
     """The calls of the raw load helpers (helpers: {function: _raw_load_helper's facts}) replaced by calls of one generated function per helper and run length
     (_cached_load_fn), which reads through the pool table entry of the last access: its start, the end of what it alone answers for and its delta, kept in six
@@ -2108,14 +1973,21 @@ def cache_raw_loads(m, helpers):
         if not any(x[0] & 0xffff == OP_FUNCTION_CALL and x[3] in helpers for x in body): continue
         defs = {x[2]: x for x in body if len(x) > 2 and (x[0] & 0xffff) not in NO_RESULT_OPS and x[0] & 0xffff != OP_LABEL}
         V = _Numbers()
-        seg = []
+        cur = []
         for k, x in enumerate(body):
             op = x[0] & 0xffff
-            if op == OP_FUNCTION_CALL and x[3] in helpers and len(x) == 6: seg.append((k, x, _address_parts(m, V, defs, x[4], x[5])))
+            if op == OP_FUNCTION_CALL and x[3] in helpers and len(x) == 6:
+                ad = _address_parts(m, V, defs, x[4], x[5])
+                if (cur and x[3] == cur[-1][1][3] and ad[:2] == cur[-1][2][:2] and ad[2] > cur[-1][2][2] and (ad[2] - cur[-1][2][2]) % 4 == 0
+                        and ad[2] - cur[0][2][2] < GMEM_RUN_SPAN and len(cur) < GMEM_RUN_WORDS): cur.append((k, x, ad))
+                else:
+                    if cur: runs.append((f, cur))
+                    cur = [(k, x, ad)]
             elif op == OP_LABEL or op in _RUN_BREAKERS or op == OP_FUNCTION_CALL or (op == OP_STORE and _store_class(m, defs, x[1]) not in (SC_FUNCTION, SC_PRIVATE)):
-                runs += [(f, r) for r in _segment_runs(m, defs, seg)]; seg = []
+                if cur: runs.append((f, cur))
+                cur = []
             V.see(m, x)
-        runs += [(f, r) for r in _segment_runs(m, defs, seg)]
+        if cur: runs.append((f, cur))
     if sum(len(c) for _, c in runs) < GMEM_CACHE_MIN_CALLS: return 0, {}
     # A run length with a run that has gaps takes its words' offsets as parameters (one function per length whatever the gaps); the others keep constant offsets
     def offsets(c): return [ad[2] - c[0][2][2] for _, _, ad in c[1:]]
@@ -2139,18 +2011,15 @@ def cache_raw_loads(m, helpers):
         cache = [m.new_id() for _ in range(6)]   # start (low, high), kept end (low, high), delta (low, high)
         rep = {}
         for c in mine:
-            _, x0, _ = c[0]; n = len(c); r = m.new_id()
-            k0 = c.pos if c.pos is not None else c[0][0]
-            lo, hi = (c.lo, c.hi) if c.lo is not None else (x0[4], x0[5])
+            k0, x0, _ = c[0]; n = len(c); r = m.new_id()
             extra = [U[o] for o in offsets(c)] if (x0[3], n) in spaced else []
-            new = [*c.pre, [(12 + len(extra)) << 16 | OP_FUNCTION_CALL, u32 if n == 1 else T['v4'], r, gfns[x0[3], n], lo, hi, *cache, *extra]]
+            new = [[(12 + len(extra)) << 16 | OP_FUNCTION_CALL, u32 if n == 1 else T['v4'], r, gfns[x0[3], n], x0[4], x0[5], *cache, *extra]]
             for j, (_, x, _) in enumerate(c):
                 w = r
                 if n > 1: w = m.new_id(); new.append([5 << 16 | OP_COMPOSITE_EXTRACT, u32, w, r, j])
                 new.append([4 << 16 | (OP_COPY_OBJECT if x[1] == u32 else OP_BITCAST), x[1], x[2], w])
             rep[k0] = new
-            for k, _, _ in c:
-                if k != k0: rep[k] = []
+            for k, _, _ in c[1:]: rep[k] = []
             done += n; hist[n] = hist.get(n, 0) + 1
         out = []
         defs = {x[2]: x for x in body if len(x) > 2 and (x[0] & 0xffff) not in NO_RESULT_OPS and x[0] & 0xffff != OP_LABEL}
@@ -2551,7 +2420,6 @@ def raw_global_memory(m, tables=None):
     st['load_helpers'] = len(shapes)
     x = Module(w.data()); u = uniform_raw_loads(x, shapes)   # (before the two passes below: they then handle the body it leaves for a failed check)
     if u: w = x; st['uniform'] = u
-    st['hoisted'] = hoist_guarded_raw_loads(w, shapes)
     st['loops'] = sum(1 for f in hs if loop_pool_search(w, f))
     st['unlooped'] = len(hs) - st['loops']
     st['cached'], runs = cache_raw_loads(w, shapes)
