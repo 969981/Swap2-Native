@@ -535,6 +535,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `hle_swkbd.c` takes over every entry that touches the applet: `Appear` arms a request, and the next `Calc` asks for the text the way `ShowKeyboard` does (`DM_KBD`, else the front end's input box) and hands it to the game's changed-string and enter callbacks, or calls its cancel callback; `GetImage` reports no picture. `GetImageMemoryRequirement` is not a pure computation: it asks vi, hence the `vi::GetIndirectImageMemoryRequirement` hook ([vi layer and display calls without vi service objects](#vi-layer-and-display-calls-without-vi-service-objects)).
 - **Found on:** [Super Mario 3D World + Bowser's Fury](../../dm/games/010028600EBDA000/README.md).
 
+### The modeless keyboard and input method sessions
+
+- **Symptom:** the game closes when a text field is opened: null read in `sdk` under `applet::CreateLibraryApplet` ← `swkbd::detail::ModelessKeyboardImpl::Initialize` (Street Fighter 6, World Tour's "Change Name": `sig=11 addr=0`, `sdk+0x1c8240`).
+- **Cause:** `swkbd::ModelessKeyboard`, the inline keyboard's successor in newer SDKs, starts a resident library applet, and the host has no applet proxy. Its callbacks carry no text. The text goes through an input method session (`nn::imf`, `ServiceId::Swkbd`), a service the host does not have either: the keyboard sends messages (ask for the text, select, insert, begin and end a composition) and the game edits its own text with them, often on another thread than the one that calls `Calc`.
+- **Fix:** general, `hle_swkbd.c` takes over both by symbol. After `Appear`, `Calc` asks the game for its text, shows the front end's input box with it (`DM_KBD` answers without one), sends the answer as one composition that replaces the whole text (so that the game applies its own length limit), and makes the confirmed or cancelled callback once the game has read every message. `PassHidStateSet` returns the controller states unchanged. Not taken over: `ModelessKeyboardForWebBrowser` and the `ReadText` with an offset (no game seen uses them).
+- **Found on:** [Street Fighter 6](../../dm/games/040078001CCF6000/README.md).
+- **Check:** `t_swkbd_modeless` (`dm/host/tests`).
+
 ### Inline keyboard window size, setters and callbacks
 
 - **Symptom:** texture creation returns null right after the inline keyboard's `Initialize`, then a null read at `main+0x7713044`.
