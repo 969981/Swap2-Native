@@ -26,7 +26,7 @@ typedef struct {
     uint32_t base_instance;            // the draw's base instance (c0 + DMSH_C0_BASE_INSTANCE)
     uint32_t mesh_x;                   // an NVN2 3D mesh draw's first-dimension workgroup count (the mesh stage's c0 + VKA_C0_MESH_GROUPS_X); 0 for every other draw
     uint32_t dispatch[3];              // the dispatch's group counts (c0 + DMSH_C0_DISPATCH, and with nvn2 also c0 + DMSH_C0_DISPATCH_NVN2)
-    uint32_t nvn2;                     // a Switch 2 game (NVN2): its compute reads the group counts at c0 + DMSH_C0_DISPATCH_NVN2. Set by the replay (vka_nvn2), not here: this file stays host-free
+    uint32_t nvn2;                     // a Switch 2 game (NVN2): its compute reads the group counts at c0 + DMSH_C0_DISPATCH_NVN2, its pixel shaders a sample table signed from the pixel centre. Set by the replay (vka_nvn2), not here: this file stays host-free
     uint32_t samples;                  // the pass's sample count (the pixel stage's sample table)
     int (*tex_known)(int id);          // a texture is registered at host table ID id (vka_bind.c slot0_tid: a pool's slot 0); NULL: none known. Set by the replay (vka_dstate_reset)
 } vka_bstate;

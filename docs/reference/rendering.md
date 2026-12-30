@@ -2173,6 +2173,13 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Check:** `fill_selftest` in `nxhost_vk_selftest` (140 fills of 1 KiB, then one of each size from 4 bytes to 128 KiB). On a POCO F7 Ultra it passes on 512.800.75 (with `DM_VK_FILL_UPDATE=0` it fails there, 3 of the 140 lost), and on 512.891.14, 512.891.17 and Swap2-Turnip v0.2.0, which keep their own fill. `t_android_auto` tests the driver rule.
 - **Found on:** the host's selftest. Any game that clears a small buffer at such a place can hit it on that driver; none has been shown to yet, and none of the four profiles with a usage manifest calls `nvnCommandBufferClearBuffer`.
 
+### NVN2's sample position table is signed from the pixel centre (Android)
+
+- **Symptom:** pixel shaders that compute their own sample position (they read `c[0][0x620 + sample index]`) work half a pixel up and left.
+- **Cause:** the driver segment held Switch 1's table, each nibble counted from the pixel's corner (0x88 for one sample). NVN2's is a signed offset from the centre (0x00), which its shaders turn back with `^ 0x88`.
+- **Fix:** `vka_bind.c` `c0_sample_rows` flips bit 3 of each nibble for a Switch 2 game (upstream nxnative 224ecb18, MIT). Host only, no shader changes.
+- **Found on:** PRAGMATA upstream; [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md): all 19 pixel shaders of the street scene that read the table flip it back.
+
 ### Pixel shaders that store to memory were depth tested late (Android)
 
 - **Symptom:** a scene pass takes far more GPU time than its visible pixels explain, on Turnip above all, in a game whose material shaders write texture page requests or counters to a buffer.
