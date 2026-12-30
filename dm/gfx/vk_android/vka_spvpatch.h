@@ -97,5 +97,7 @@ uint32_t *vka_spv_local_selects(const uint32_t *w, size_t nw, size_t *out_nw);
 uint32_t *vka_spv_reduction_barriers(const uint32_t *w, size_t nw, size_t *out_nw);
 // A compute module that asks for round-robin wave scheduling (dxil-spirv quirk 15), so the resident workgroups of a dispatch all make progress. NULL: already there
 uint32_t *vka_spv_cs_fair(const uint32_t *w, size_t nw, size_t *out_nw);
+// A compute module whose workgroups are interchangeable: no grid builtin read, a loop around atomics on memory not the workgroup's own (a work queue). 1 = such a module
+int vka_spv_cs_free_groups(const uint32_t *w, size_t nw);
 // 1 = the module's subgroup operations are shuffles only and it reads no subgroup built-in but its lane: right at any subgroup size of 32 lanes or more
 int vka_spv_only_shuffles(const uint32_t *w, size_t nw);

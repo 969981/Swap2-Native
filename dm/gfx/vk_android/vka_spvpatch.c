@@ -2255,3 +2255,36 @@ uint32_t *vka_spv_cs_fair(const uint32_t *w, size_t nw, size_t *out_nw) {
     *out_nw = o.n;
     return o.w;
 }
+
+// A compute module whose workgroups are interchangeable (vka_draw.c "Workgroups of a work queue"): it reads none of the grid builtins (NumWorkgroups, WorkgroupId,
+// GlobalInvocationId), so every workgroup runs the same code on the same inputs, and it loops around atomics on memory other than its workgroup's own (a work queue: each
+// workgroup takes items until none is left). 1 = such a module, 0 = not (or not readable)
+int vka_spv_cs_free_groups(const uint32_t *w, size_t nw) {
+    enum { BINumWorkgroups = 24, BIWorkgroupId = 26, BIGlobalInvocationId = 28, SCWorkgroup = 4, SCFunction = 7, OpLoopMerge = 246, OpDecorate_ = 71, OpMemberDecorate_ = 72,
+           OpTypePointer_ = 32, OpLabel_ = 248, OpString_ = 7, OpExtInstImport_ = 11, OpDecorationGroup_ = 73, OpAtomicLoad = 227, OpAtomicStore = 228, OpAtomicXor = 242 };
+    if (!w || nw < 5 || w[0] != 0x07230203 || w[3] > (1u << 22)) return 0;
+    uint32_t bound = w[3];
+    uint32_t *ty = calloc(bound, sizeof *ty);   // a result id → its type id; a pointer type id → its storage class + 1 (in sc)
+    uint32_t *sc = calloc(bound, sizeof *sc);
+    if (!ty || !sc) { free(ty); free(sc); return 0; }
+    int grid = 0, loop = 0, atom = 0;
+    for (int pass = 0; pass < 2 && !grid; pass++)   // (pass 0: types and results; pass 1: the atomics, whose pointers may be defined later in the module's order)
+        for (size_t i = 5; i < nw;) {
+            uint32_t n = w[i] >> 16, op = w[i] & 65535;
+            if (!n || n > nw - i) { grid = 1; break; }   // (unreadable: not taken)
+            if (pass == 0) {
+                if (op == OpDecorate_ && n >= 4 && w[i + 2] == 11 && (w[i + 3] == BINumWorkgroups || w[i + 3] == BIWorkgroupId || w[i + 3] == BIGlobalInvocationId)) grid = 1;
+                else if (op == OpMemberDecorate_ && n >= 5 && w[i + 3] == 11 && (w[i + 4] == BINumWorkgroups || w[i + 4] == BIWorkgroupId || w[i + 4] == BIGlobalInvocationId)) grid = 1;
+                else if (op == OpTypePointer_ && n >= 4 && w[i + 1] < bound) sc[w[i + 1]] = w[i + 2] + 1;
+                else if (op == OpLoopMerge) loop = 1;
+                else if (n >= 3 && !(op >= 19 && op <= 39) && op != OpLabel_ && op != OpString_ && op != OpExtInstImport_ && op != OpDecorationGroup_ && w[i + 2] < bound) ty[w[i + 2]] = w[i + 1];
+            } else if (op >= OpAtomicLoad && op <= OpAtomicXor && n >= 4) {
+                uint32_t p = op == OpAtomicStore ? w[i + 1] : w[i + 3];
+                uint32_t s = p < bound && ty[p] < bound ? sc[ty[p]] : 0;
+                if (s && s - 1 != SCWorkgroup && s - 1 != SCFunction) atom = 1;
+            }
+            i += n;
+        }
+    free(ty); free(sc);
+    return !grid && loop && atom;
+}

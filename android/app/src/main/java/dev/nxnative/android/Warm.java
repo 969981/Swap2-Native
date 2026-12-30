@@ -16,25 +16,49 @@ import java.util.List;
 /**
  * The pipeline warm's bookkeeping (WarmActivity): whether a game's pipeline cache needs warming before Play, the environment the warm runs with, and the record of the
  * last complete warm. The host fills the cache of the GPU driver the game will run on (vka_pso.c "Warming with the game closed"), so a warm holds for one driver, one shader
- * library, one host build and one system build: a change of any of them (a new GPU driver picked or installed, a system update, a shader update, a new APK) asks for another.
- * Another warm after a change is short where the cache still holds the pipelines (a pipeline already in it is found, not compiled). The idea is SCSKiller's: compile with
+ * library and one system build: a change of any of them (a new GPU driver picked or installed, a system update, a shader update) asks for another. A new APK alone rarely
+ * changes a pipeline, and no version number tells when it does: the host then asks the driver's cache for a sample of the list first and ends there when all of it is in it
+ * (DM_VK_WARM_CHECK; keeping the preparation across app updates is BOTWRecompAndroid's idea, MIT, 0c56b20). The idea of the warm is SCSKiller's: compile with
  * the game closed (docs/ANALISE-SCSKILLER-2026-11-16.md).
  */
 final class Warm {
     private Warm() {}
 
-    /** The record of the last complete warm: temp/&lt;title ID&gt;/pipelines.warm in the app's external files, beside the cache it describes (DM_TEMP) */
-    static File record(Context c, String id) { return new File(c.getExternalFilesDir(null), "temp/" + id + "/pipelines.warm"); }
+    /** nxhost_vk_warm's answer when the sample showed the last complete warm to hold still (vk_android.h NXHOST_WARM_HOLDS) */
+    static final String HOLDS = "4";
+    private static final String HOST = "\nhost ";
+
+    private static File temp(Context c, String id) { return new File(c.getExternalFilesDir(null), "temp/" + id); }
+
+    /**
+     * The record of the last complete warm: temp/&lt;title ID&gt;/pipelines[-&lt;driver&gt;].warm in the app's external files, beside the cache it describes (DM_TEMP). One for
+     * each driver, as the caches are: a game set back to a driver it was warmed on goes straight on
+     */
+    static File record(Context c, String id) {
+        GpuDriver.Info d = GpuDriver.selected(c, id);
+        return new File(temp(c, id), "pipelines" + (d == null ? "" : "-" + d.dir.getName()) + ".warm");
+    }
 
     /** Written as a warm starts and removed as it returns (begin, ended): still there afterwards, the warm's process died with it under way */
     private static File underWay(Context c, String id) { return new File(record(c, id).getPath() + "ing"); }
 
-    /** What a warm holds for: the system build, the GPU driver the game runs on, its shader library (path, size, time) and this host build */
+    /**
+     * What a warm holds for: the system build, the GPU driver the game runs on (its library's size and time too: a newer build installed under the same name empties the
+     * cache), its shader library (path, size, time) and, last (sameButApp), this host build
+     */
     static String stamp(Context c, String id, File pack) {
         GpuDriver.Info d = GpuDriver.selected(c, id);
-        File lib = Pack.loadedLibrary(pack, id);
-        return "system " + Build.FINGERPRINT + "\ndriver " + (d == null ? "system" : d.dir.getName()) + "\nlibrary " + (lib == null ? "none" : lib.getPath() + " " + lib.length() + " " + lib.lastModified())
-                + "\nhost " + BuildConfig.VERSION_CODE + " " + BuildConfig.NX_COMMIT + "\n";
+        File lib = Pack.loadedLibrary(pack, id), so = d == null ? null : new File(d.dir, d.library);
+        return "system " + Build.FINGERPRINT + "\ndriver " + (d == null ? "system" : d.dir.getName() + " " + so.length() + " " + so.lastModified()) + "\nlibrary " + (lib == null ? "none" : lib.getPath() + " " + lib.length() + " " + lib.lastModified())
+                + HOST + BuildConfig.VERSION_CODE + " " + BuildConfig.NX_COMMIT + "\n";
+    }
+
+    /** Whether the last complete warm differs from now in the app alone: the host then looks at a sample first (DM_VK_WARM_CHECK) */
+    static boolean sameButApp(Context c, String id, File pack) { return sameButHost(read(record(c, id)), stamp(c, id, pack)); }
+
+    static boolean sameButHost(String was, String now) {
+        int a = was == null ? -1 : was.lastIndexOf(HOST), b = now.lastIndexOf(HOST);
+        return a >= 0 && b >= 0 && !was.equals(now) && was.substring(0, a).equals(now.substring(0, b));
     }
 
     /**
@@ -47,7 +71,7 @@ final class Warm {
     static boolean wanted(Context c, String id, File pack) {
         if (!Prefs.of(c).getBoolean("warm_before_play", true)) return false;
         if (Pack.loadedLibrary(pack, id) == null) return false;   // nothing to compile from yet (the shader update or Prepare comes first)
-        if (!ShaderLibs.prewarmList(pack, record(c, id).getParentFile())) return false;   // nothing known to compile: a first start without a seed list
+        if (!ShaderLibs.prewarmList(pack, temp(c, id))) return false;   // nothing known to compile: a first start without a seed list
         String now = stamp(c, id, pack);
         if (now.equals(read(record(c, id)))) return false;
         if (!now.equals(read(underWay(c, id))) || !died(c, underWay(c, id).lastModified())) return true;

@@ -81,6 +81,7 @@ void vka_floor_done(int counted);
 void vka_gpu_floor(void);               // mtl_sub_begin: DM_VK_GPU_FLOOR's GPU clock floor on the queue (vka_dev.c)
 void vka_ctl_sub(void);                 // mtl_sub_begin: live switches queued since the last frame are applied
 void vka_ctl_frame(uint64_t f);         // mtl_set_frame: per-frame counters for "capture" and "stats"
+void vka_pso_frame_begin(void);                      // vka_pso.c, from mtl_set_frame: the frame's pipeline wait budget (DM_VK_PSO_FRAME_WAIT_MS) starts again
 int vka_pso_frame_building(void);                   // vka_pso.c: the driver compiles a pipeline the frame path waits for
 void vka_exec_counts(uint64_t *ops, uint64_t *subs, uint64_t *rec_ns);   // vka_exec.c: clears / copies, submissions, recording time so far
 
@@ -550,6 +551,7 @@ typedef struct vka_shader {
     uint32_t join_need[4];              // and the bytes its constant rows reach in each (vka_join.h)
     int pins;                           // pipelines being made from its modules now (vka_shader_hold, under vka_shader.c's lock): the trim leaves it alone
     uint32_t cs_parts; const char *cs_why;   // vka_shader_cs_parts' answer + 1, 0 not read yet; why it is 0
+    int cs_free;                        // vka_shader_cs_free_groups' answer + 1, 0 not read yet
 } vka_shader;
 typedef struct { vka_shader *sh[VKA_NSTAGE]; unsigned bad; int uses_layer; } vka_progsh;   // by NVN stage; bad: stages whose shader is refused (bit = NVN stage) or VKA_BAD_MISSING (their draws are skipped)
 #define VKA_BAD_MISSING (1u << VKA_NSTAGE)   // vka_progsh.bad: a stage's shader is not in the library (its NVN stage unknown)
@@ -578,6 +580,7 @@ int vka_shader_cs_variant(vka_shader *s);            // the DMSH_VK_MOD_* varian
 // How a compute shader's workgroup runs on this device (vka_cssplit.h): 1, whole; n > 1, its module is one of n parts, each a pipeline with the specialization constant
 // VKCS_SPEC_FIRST = part * *step, and every dispatch is made once for each; 0, over the device's limit and not to be cut, *why says why. Read once a shader
 uint32_t vka_shader_cs_parts(vka_shader *s, uint32_t *step, const char **why);
+int vka_shader_cs_free_groups(vka_shader *s);   // 1 = a compute program whose workgroups are interchangeable (vka_spv_cs_free_groups: a work queue)
 int vka_shader_fs_inert(vka_shader *s);   // a pixel shader whose only effect is its colour outputs: 1 always, 2 with the alpha test off, 0 not (vka_spvpatch.h vka_spv_fs_inert), read once
 int vka_shader_early_ok(vka_shader *s);   // a pixel shader whose depth-bounds draws may test before shading (vka_spvpatch.h vka_spv_early_bounds), read once
 VkShaderModule vka_shader_early_module(vka_shader *s, int variant);   // its library module DMSH_VK_MOD_* variant with EarlyFragmentTests, made once; NULL = not made
@@ -616,7 +619,7 @@ VkPipeline vka_cs_pipeline(vka_shader *cs, const vka_layout *lay, const VkPipeli
 VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, const vka_imgrt *rt, const VkPipeline **more, uint32_t *nmore);   // with the images of rt retyped (NULL or all zero: the base module)
 uint64_t vka_pso_active_ns(void);     // the monotonic time without the boot hold (vka_qsched.h qs_active_ns): the GPU-wait scheduler's clock
 void vka_pso_save(int force);         // the VkPipelineCache and the prewarm list to the app's files (DM_TEMP): due DM_VK_PCACHE_SAVE_S after the last save, on the saver thread; force = now, on the caller's
-int vka_pso_warm(unsigned out[4]);              // the prewarm list made into the pipeline cache with no game (vka_pso.c "Warming with the game closed"): made, had, dropped, total; -1 no library
+int vka_pso_warm(unsigned out[4]);              // the prewarm list made into the pipeline cache with no game (vka_pso.c "Warming with the game closed"): compiled, there already, dropped, total; 1 = a sample showed the cache to hold it already, -1 no library
 void vka_pso_warm_progress(unsigned out[2]);   // keys and predicted mesh compute programs done so far, how many there are
 void vka_pso_warm_stop(void);                  // ends the warm after the compiles under way (saved)
 void vka_pso_waits(uint64_t *save_ns, uint64_t *pw_wait_ns);   // cumulative: time saving the cache (saver thread), the frame path's waits for a prewarm thread making the same pipeline
