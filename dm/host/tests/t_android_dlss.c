@@ -45,6 +45,7 @@ static void modes(void) {
     CHECK(vka_dlss_mode_after(2, 0) == 2 && vka_dlss_mode_after(3, 1) == 3, "FSR 1 and GSR2 as asked");
     CHECK(vka_dlss_mode_after(3, 0) == 2, "GSR2 without depth or motion: FSR 1");
     CHECK(vka_dlss_mode_after(4, 1) == 2 && vka_dlss_mode_after(4, 0) == 2, "FSR 3.1 refused: FSR 1");
+    CHECK(vka_dlss_mode_after(5, 1) == 3 && vka_dlss_mode_after(5, 0) == 2, "S2NSR refused: GSR2, FSR 1 without depth or motion");
 }
 
 static void srgb(void) {

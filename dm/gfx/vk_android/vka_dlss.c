@@ -18,6 +18,7 @@
 #if defined(__ANDROID__)
 #include <stddef.h>
 #include "vka_dlss.h"
+#include "vka_npu.h"
 #include "vka_dlss_fsr.h"
 #include "gsr2/vka_gsr2_spv.h"
 #include <math.h>
@@ -194,24 +195,24 @@ static int gsr2_core(VkCommandBuffer cb, VkImageView cv, VkImageView dv, VkImage
     { VkImageView in[4] = {D.luma[m ^ 1].view, D.mda[m].view, D.ycc.view, D.mda[m ^ 1].view}; VkSampler sm[4] = {D.ns, D.ns, D.ns, D.ns}; dpass(cb, P_GACT, in, sm, D.mdc.view, D.luma[m].view, &pc3, iw, ih); }
     D.m = m;
     int cur = D.hc ^ 1;
-    struct { float rs[2], os[2], rr[2], orr[2], jit[2], scale[2], minlerp, reset; int32_t tm, tap9; float hmin, motw, boxtol, boxmotw, hscale, mlo, mrcp, hsmov, afmot, bsmov, hcr, mvnear, pad[4]; } pc1 = {
+    struct { float rs[2], os[2], rr[2], orr[2], jit[2], scale[2], minlerp, reset; int32_t tm, tap9; float hmin, motw, boxtol, boxmotw, hscale, mlo, mrcp, hsmov, afmot, bsmov, hcr, mvnear, peak, pad[3]; } pc1 = {
         {(float)iw, (float)ih}, {(float)ow, (float)oh}, {1.0f / iw, 1.0f / ih}, {1.0f / ow, 1.0f / oh}, {jx, jy}, {(float)ow / iw, vka_dlss_gsr2_sf(iw, ih, ow, oh, T.sfcap)}, minlerp, rst, 1, 1,
-        hmin, T.motw, T.boxtol3, T.boxmotw, T.hscale, T.mlo, T.mhi > T.mlo ? 1.0f / (T.mhi - T.mlo) : 0.0f, hsmov, T.afmot, T.bsmov, T.hcr, T.mvnear, {0}};
+        hmin, T.motw, T.boxtol3, T.boxmotw, T.hscale, T.mlo, T.mhi > T.mlo ? 1.0f / (T.mhi - T.mlo) : 0.0f, hsmov, T.afmot, T.bsmov, T.hcr, T.mvnear, VKA_ENV("DM_VK_DLSS_PEAK", 1) != 0, {0}};
     _Static_assert(sizeof pc1 == 128 && sizeof pc3 == 128, "push constants");
     { VkImageView in[4] = {D.h[D.hc].view, D.mdc.view, D.ycc.view, D.ycc.view}; VkSampler sm[4] = {D.ls, D.ls, D.ns, D.ns}; dpass(cb, P_GUP, in, sm, D.h[cur].view, D.e.view, &pc1, ow, oh); }
     D.hc = cur;
     return 1;
 }
-// RCAS on the scene colour (tonemapped), the tonemap undone, sRGB-encoded for an sRGB output, then the blit into d's rectangle. The alpha is the input colour's (av, an
+// RCAS on the scene colour ev (tonemapped), the tonemap undone, sRGB-encoded for an sRGB output, then the blit into d's rectangle. The alpha is the input colour's (av, an
 // image of tw x th), read bilinearly where the output pixel lies in the input rectangle (ax, ay: its origin plus the jitter, as EASU and GSR2 read the colour; iw x ih):
 // NVN2's DLSS keeps the colour's alpha, and a game may composite its output by it (Fast Fusion's main menu: the 3D layer drawn over the menu with SRC_ALPHA blending);
 // the upscalers keep colour only
-static void finish(VkCommandBuffer cb, float sharp, int enc, VkImageView av, float ax, float ay, int iw, int ih, uint32_t tw, uint32_t th,
+static void finish(VkCommandBuffer cb, VkImageView ev, float sharp, int enc, VkImageView av, float ax, float ay, int iw, int ih, uint32_t tw, uint32_t th,
                    vka_img *d, uint32_t dl, int dx, int dy, int ow, int oh) {
-    struct { uint32_t con0[4]; int32_t size[2], itm, enc; float abase[2], ascale[2], arcp[2]; int32_t pad[18]; } pr = {{fbits(sharp), 0, 0, 0}, {ow, oh}, 1, enc,
+    struct { uint32_t con0[4]; int32_t size[2], itm, enc; float abase[2], ascale[2], arcp[2]; int32_t pad[18]; } pr = {{fbits(sharp), 0, 0, 0}, {ow, oh}, VKA_ENV("DM_VK_DLSS_PEAK", 1) ? 2 : 1, enc,
         {ax, ay}, {(float)iw / ow, (float)ih / oh}, {1.0f / tw, 1.0f / th}, {0}};
     _Static_assert(sizeof pr == 128, "push constants");
-    { VkImageView in[4] = {D.e.view, av}; VkSampler sm[4] = {D.ns, D.ls}; dpass(cb, P_RCAS, in, sm, D.r.view, VK_NULL_HANDLE, &pr, ow, oh); }
+    { VkImageView in[4] = {ev, av}; VkSampler sm[4] = {D.ns, D.ls}; dpass(cb, P_RCAS, in, sm, D.r.view, VK_NULL_HANDLE, &pr, ow, oh); }
     VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {ow, oh, 1}}, {VK_IMAGE_ASPECT_COLOR_BIT, dl, 0, 1}, {{dx, dy, 0}, {dx + ow, dy + oh, 1}}};
     vk.vkCmdBlitImage(cb, D.r.img, VK_IMAGE_LAYOUT_GENERAL, d->img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_NEAREST);
     vka_barrier(cb);
@@ -224,13 +225,13 @@ int vka_dlss_gsr2_views(VkCommandBuffer cb, int user, VkImageView cv, VkImageVie
     const float one[2] = {1, 1};
     sharp = sharp < 0 ? sharpness() : sharp > 1 ? 1 : sharp;
     if (!gsr2_core(cb, cv, dv, mv, 0, 0, iw, ih, ow, oh, one, jx, jy, 1, 1, sharp, reset, user)) return 0;
-    finish(cb, sharp, enc, cv, jx, jy, iw, ih, (uint32_t)iw, (uint32_t)ih, d, dl, dx, dy, ow, oh);   // (the alpha of cv: vka_ndsr.c's colour image is iw x ih)
+    finish(cb, D.e.view, sharp, enc, cv, jx, jy, iw, ih, (uint32_t)iw, (uint32_t)ih, d, dl, dx, dy, ow, oh);   // (the alpha of cv: vka_ndsr.c's colour image is iw x ih)
     D.lmode = 3; D.luser = user; D.n++;
     return 1;
 }
 
 int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint32_t sl, VkFormat sfmt, int sx, int sy, int iw, int ih, vka_img *d, uint32_t dl, int enc, int dx, int dy, int ow, int oh) {
-    if (mode < 2 || mode > 3 || !dl_ready()) return 0;
+    if (mode < 2 || (mode > 3 && mode != 5) || !dl_ready()) return 0;
     if (d->f.kind) { VRED_ONCE("DLSS stand-in: an integer or depth output (VkFormat %d): the bilinear path instead", d->f.vk); return 0; }
     if (!blit_dst_ok(d)) return 0;
     VkImageView cv = src_view(s, sl, VK_IMAGE_ASPECT_COLOR_BIT, sfmt);
@@ -238,7 +239,21 @@ int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint
     float sharp = sharpness();
     float jsx = VKA_ENVF("DM_VK_DLSS_JX", 1), jsy = VKA_ENVF("DM_VK_DLSS_JY", 1);
     float jx = o->jitter[0] * jsx, jy = o->jitter[1] * jsy;
-    const char *how = "";
+    const char *how = ""; VkImageView ev = VK_NULL_HANDLE;
+    if (mode == 5) {   // S2NSR (vka_npu.c): the network's correction over a bicubic scale of this frame's tonemapped colour, its jitter taken out; no history of its own
+        const tex_t *mt = o->tex[DLSS_MOTION]; vka_img *mi = mt && !o->base[DLSS_MOTION][0] && !o->base[DLSS_MOTION][1] ? vka_tex_get(mt, cb) : NULL; uint32_t mlv = 0;
+        float sg = VKA_ENVF("DM_VK_GSR2_MV", 1); static char last[192]; char why[192] = "a work image failed";
+        vka_npu_dlss nd = {.jit = {jx, jy}, .mvs = {(o->mv[0] ? o->mv[0] : 1.0f) / (float)iw * sg, (o->mv[1] ? o->mv[1] : 1.0f) / (float)ih * sg}, .peak = VKA_ENV("DM_VK_DLSS_PEAK", 1) != 0};
+        if (mi && (mi->aspect & VK_IMAGE_ASPECT_COLOR_BIT) && vka_img_lv(mi, &mlv)) nd.motion = src_view(mi, mlv, VK_IMAGE_ASPECT_COLOR_BIT, 0);
+        if (wimg_get(cb, &D.t, iw, ih) && wimg_get(cb, &D.r, ow, oh)) {
+            vka_barrier(cb);
+            struct { int32_t size[2], base[2], tm; int32_t pad[27]; } pp = {{iw, ih}, {sx, sy}, 1, {0}};
+            { VkImageView in[4] = {cv}; VkSampler sm[4] = {D.ns}; dpass(cb, P_PREP, in, sm, D.t.view, VK_NULL_HANDLE, &pp, iw, ih); }
+            if (vka_npu_run(cb, D.t.view, (uint32_t)iw, (uint32_t)ih, 0, NULL, 0, ow, oh, NULL, &nd, why, sizeof why)) ev = nd.out;
+        }
+        if (ev) { how = "S2NSR on the NPU + RCAS"; last[0] = 0; }
+        else { if (strcmp(why, last)) { snprintf(last, sizeof last, "%s", why); VLOG("DLSS stand-in: S2NSR: %s: GSR2 this frame", why); } mode = vka_dlss_mode_after(mode, 1); }
+    }
     if (mode == 3) {
         const tex_t *dt = o->tex[DLSS_DEPTH], *mt = o->tex[DLSS_MOTION];
         vka_img *di = dt ? vka_tex_get(dt, cb) : NULL, *mi = mt ? vka_tex_get(mt, cb) : NULL;
@@ -270,9 +285,10 @@ int vka_dlss_run(VkCommandBuffer cb, const p_dlss *o, int mode, vka_img *s, uint
         { VkImageView in[4] = {D.t.view}; VkSampler sm[4] = {D.ls}; dpass(cb, P_EASU, in, sm, D.e.view, VK_NULL_HANDLE, pe, ow, oh); }
         how = "FSR 1 EASU + RCAS";
     }
+    if (!ev) ev = D.e.view;
     {   // the alpha from the input colour's level sl
         uint32_t tw = s->w >> sl ? s->w >> sl : 1, th = s->h >> sl ? s->h >> sl : 1;
-        finish(cb, sharp, enc, cv, sx + jx, sy + jy, iw, ih, tw, th, d, dl, dx, dy, ow, oh);
+        finish(cb, ev, sharp, enc, cv, sx + jx, sy + jy, iw, ih, tw, th, d, dl, dx, dy, ow, oh);
     }
     D.lmode = mode; D.luser = 0; D.n++;
     if (D.n == 1 || (!(D.n & (D.n - 1)) && D.n <= 4096) || D.n % 18000 == 0)
