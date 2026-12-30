@@ -5103,8 +5103,8 @@ void vka_tex_prepare(VkCommandBuffer cb) {
     for (int k = 0; k < g_ntd; k++) {
         int id = g_tdirty[k]; g_tdflag[id] = 0;
         if (id >= (int)(g_treg[id].img ? g_nimg_slots : g_ntex_slots)) { VRED_ONCE("texture ID %d beyond the table", id); continue; }
-        uint32_t g0 = atomic_load_explicit(&g_vgen, memory_order_acquire);   // (before the view is read: "Pool slot writes" below)
         uint64_t sig = reg_sig(&g_treg[id]), ready;   // (under g_tmu, before write_tex lets it go: registered again meanwhile, the ID is dirtied again)
+        uint32_t g0 = atomic_load_explicit(&g_vgen, memory_order_acquire);   // (before the view is read: "Pool slot writes" below)
         write_tex(id, cb, &w[nw], &ii[nw], &ready);
         int kd = w[nw].dstBinding == 2; pool_written *pk = id < g_pool_written_cap && g_pool_written ? &g_pool_written[id] : NULL;
         if (keep_on && pk && ii[nw].imageView != pk->held[kd] && vkss_keep(ready, slot_done, pk->held[kd] != VK_NULL_HANDLE, pk->sig[kd] == sig)) {
