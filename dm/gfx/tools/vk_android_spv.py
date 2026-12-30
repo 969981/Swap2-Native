@@ -2404,6 +2404,180 @@ def uniform_raw_loads(m, shapes):
     return {'calls': len(calls), 'bases': len(ptrs), 'stages': n_stages, 'groups': len(groups)}
 
 
+UNIFORM_BASE_SPAN = 4096      # bytes: at most one page boundary inside
+OP_LOGICAL_NOT = 168
+
+
+def uniform_base_loads(m, shapes):
+    """Raw loads at one address for the whole draw or dispatch, any stage: an address that is a function of constant buffer words at constant indices (Ampere's bindless
+    constant buffers: the translator decodes the descriptor again at every read) names the same word in every invocation. The entry block loads each such word once and the
+    calls take it; everything there comes from uniform values, through NonWritable memory (the table and the loads), so a driver can move it to the draw's preamble
+    (Turnip's nir_opt_preamble moves no loop and no load of memory the shader may write: the searches are unrolled, the table is decorated).
+    A word reads exactly what the helper reads. The words of one base are cut into groups of at most UNIFORM_BASE_SPAN bytes from the first to past the last, and the table
+    is searched for a group's first word (entry A) and its last (entry B). Entries start at page boundaries (the host maps pools by pages of 4 KiB or more), so at most
+    one entry starts inside a group after its first word: the search of any of its words answers B from B's start on and A below it, and the word is read when it lies below
+    that entry's end, else it is 0. Words of up to four neighbours in one entry are read at once; a chunk that is not wholly inside one is read word by word.
+    Not done in a shader with a raw store or atomic, or another helper that writes memory: a read may not move over it. Run before loop_pool_search and
+    cache_raw_loads, which then handle the calls that stay. -> {calls, bases (groups), words, chunks} or None: the module is not touched"""
+    if not shapes: return None
+    m.index()
+    ent = m.entry_function(); a, e = m.function_range(ent); body = m.ins[a:e + 1]
+    calls = [k for k, x in enumerate(body) if x[0] & 0xffff == OP_FUNCTION_CALL]
+    def writes(f):   # a helper that may write memory (a raw store or atomic): a read may not move over it
+        fa, fe = m.function_range(f); d = {x[2]: x for x in m.ins[fa:fe + 1] if len(x) > 2 and (x[0] & 0xffff) not in NO_RESULT_OPS}
+        return any(op in _RUN_BREAKERS or op == OP_FUNCTION_CALL or op == OP_STORE and _store_class(m, d, x[1]) not in (6, 7, None) for x in m.ins[fa:fe + 1] for op in [x[0] & 0xffff])
+    raw = set(raw_helpers(m))
+    if any(f not in shapes and (f in raw or writes(f)) for f in {body[k][3] for k in calls}): return None
+    calls = [k for k in calls if body[k][3] in shapes]
+    if len({(h['table'], h['tptr'], h['ity']) for h in shapes.values()}) != 1: return None
+    h = next(iter(shapes.values()))
+    defs = {x[2]: (k, x) for k, x in enumerate(body) if len(x) > 2 and (x[0] & 0xffff) not in NO_RESULT_OPS and x[0] & 0xffff != OP_LABEL}
+    tab, memo = {}, {}
+    def num(*k): return tab.setdefault(k, len(tab))
+    def tag(t): i = m.int_type(t); return ('i', i[0]) if i else t
+    def key(i):   # the number of a value that is the same in every invocation, else None
+        if i in memo: return memo[i]
+        r = None
+        if i in m.consts: t, w = m.consts[i]; r = num('c', len(w), *w)
+        elif i in defs:
+            x = defs[i][1]; op = x[0] & 0xffff
+            if op in (OP_BITCAST, OP_COPY_OBJECT): r = key(x[3])
+            elif op == OP_LOAD:
+                q = defs.get(x[3]); q = q and q[1]
+                if q and q[0] & 0xffff in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and q[3] in m.vars and m.vars[q[3]][1] in (SC_UNIFORM, SC_PUSH_CONSTANT):
+                    ix = [key(j) for j in q[4:]]
+                    if None not in ix: r = num('ld', q[3], *ix)
+            elif op == OP_IADD or op in _PURE_OPS:
+                o = [key(j) for j in x[3:]]
+                if None not in o: r = num(op, tag(x[1]), *o)
+        memo[i] = r; return r
+    def strip(i):
+        while i in defs and defs[i][1][0] & 0xffff in (OP_BITCAST, OP_COPY_OBJECT): i = defs[i][1][3]
+        return i
+    def parts(lo, hi):   # (B, H, c)
+        dl, dh = defs.get(strip(lo)), defs.get(strip(hi))
+        if dl and dh and dl[1][0] & 0xffff == OP_IADD and dh[1][0] & 0xffff == OP_IADD:
+            for b, c in (dl[1][3:5], dl[1][4:2:-1]):
+                k = _const32(m, c)
+                if k is None or _const32(m, b) is not None: continue
+                for hh, s in (dh[1][3:5], dh[1][4:2:-1]):
+                    s = defs.get(strip(s)); s = s and s[1]
+                    if not s or s[0] & 0xffff != OP_SELECT or _const32(m, s[4]) != 1 or _const32(m, s[5]) != 0: continue
+                    lt = defs.get(s[3]); lt = lt and lt[1]
+                    if lt and lt[0] & 0xffff == OP_ULESS_THAN and key(lt[3]) == key(lo) and key(lt[4]) in (key(b), key(c)): return b, hh, k
+        return lo, hi, 0
+    bases = collections.OrderedDict()
+    for k in calls:
+        x = body[k]
+        if key(x[4]) is None or key(x[5]) is None: continue
+        b, hh, c = parts(x[4], x[5])
+        if c % 4 or c >= 65536: continue
+        bases.setdefault((key(b), key(hh)), {'ids': (b, hh), 'calls': []})['calls'].append((c, k))
+    bases = [b for b in sorted(bases.values(), key=lambda b: -len(b['calls'])) if len(b['calls']) >= 2][:UNIFORM_RAW_MAX_BASES]
+    n = sum(len(b['calls']) for b in bases)
+    if n < UNIFORM_RAW_MIN_CALLS: return None
+    bty, u32, u64, ity, tptr, table = m.add_type(OP_TYPE_BOOL), m.add_type(OP_TYPE_INT, 32, 0), m.add_type(OP_TYPE_INT, 64, 0), h['ity'], h['tptr'], h['table']
+    v2 = m.add_type(OP_TYPE_VECTOR, u32, 2); tword = m.pointee(tptr)[1]
+    groups = []
+    for b in bases:   # the base's words in groups of UNIFORM_BASE_SPAN bytes at most
+        g = None
+        for c, k in sorted(b['calls']):
+            if g is None or c + 4 - g['calls'][0][0] > UNIFORM_BASE_SPAN: g = {'ids': b['ids'], 'calls': []}; groups.append(g)
+            g['calls'].append((c, k))
+    bases = groups
+    for b in bases:
+        b['chunks'], run = [], []
+        for c in [*sorted({c for c, _ in b['calls']}), None]:
+            if run and (c is None or c != run[-1] + 4 or len(run) == 4): b['chunks'].append(run); run = []
+            if c is not None: run.append(c)
+    decos, vec, pst = [], {}, {}
+    def new_type(op, *w): i = m.new_id(); m._insert_decl([(2 + len(w)) << 16 | op, i, *w]); m.types[i] = [(2 + len(w)) << 16 | op, i, *w]; return i
+    for c in sorted({1} | {len(c) for b in bases for c in b['chunks']}):
+        vec[c] = u32 if c == 1 else m.add_type(OP_TYPE_VECTOR, u32, c)
+        t = new_type(OP_TYPE_STRUCT, vec[c])
+        decos += [[3 << 16 | OP_DECORATE, t, 2], [5 << 16 | OP_MEMBER_DECORATE, t, 0, 35, 0], [4 << 16 | OP_MEMBER_DECORATE, t, 0, 24]]   # Block; Offset 0; NonWritable
+        pst[c] = (new_type(OP_TYPE_POINTER, SC_PHYSICAL_STORAGE_BUFFER, t), m.add_type(OP_TYPE_POINTER, SC_PHYSICAL_STORAGE_BUFFER, vec[c]))
+    U = {v: m.add_const(u32, v) for v in sorted({0, 1} | {c for b in bases for ch in b['chunks'] for c in ch})}
+    I = {v: m.add_const(ity, v) for v in sorted({*range(6), GMEM_MAP_ENTRY_WORDS} | {1 << s for s in range(GMEM_MAP_LOG2)})}
+    if 24 not in m.decos.get(table, {}): decos.append([3 << 16 | OP_DECORATE, table, 24])   # NonWritable
+    out, new = [], {}
+    def op_(o, *w): out.append([(len(w) + 1) << 16 | o, *w])
+    def val(o, ty, *w): r = m.new_id(); out.append([(len(w) + 3) << 16 | o, ty, r, *w]); return r
+    def cast(v, frm, to): return v if frm == to else val(OP_BITCAST, to, v)
+    def copy(i):   # the value i computed again here
+        if i not in defs: return i
+        if i in new: return new[i]
+        x = list(defs[i][1]); ps = value_operands(x)
+        for p in ps: x[p] = copy(x[p])
+        x[2] = new[i] = m.new_id(); out.append(x); return x[2]
+    def typed(i): return cast(copy(i), defs[i][1][1] if i in defs else m.consts[i][0], u32)
+    def word(idx, w):
+        q = val(OP_ACCESS_CHAIN, tptr, table, I[0], val(OP_IADD, ity, val(OP_IMUL, ity, idx, I[GMEM_MAP_ENTRY_WORDS]), I[w]))
+        return cast(val(OP_LOAD, tword, q), tword, u32)
+    def lt(ahi, alo, bhi, blo, eq=False):
+        return val(OP_LOGICAL_OR, bty, val(OP_ULESS_THAN, bty, ahi, bhi),
+                   val(OP_LOGICAL_AND, bty, val(OP_IEQUAL, bty, ahi, bhi), val(OP_ULESS_THAN_EQUAL if eq else OP_ULESS_THAN, bty, alo, blo)))
+    def plus(lo, hi, c):
+        if c == 0: return lo, hi
+        l = val(OP_IADD, u32, lo, U[c])
+        return l, val(OP_IADD, u32, hi, val(OP_SELECT, u32, val(OP_ULESS_THAN, bty, l, lo), U[1], U[0]))
+    def wide(lo, hi): return val(OP_BITCAST, u64, val(OP_COMPOSITE_CONSTRUCT, v2, lo, hi))
+    def find(lo, hi):   # the entry the helper's search answers for hi:lo -> its start, end, delta (two words each)
+        idx = I[0]
+        for s in range(GMEM_MAP_LOG2 - 1, -1, -1):
+            c = val(OP_IADD, ity, idx, I[1 << s]); idx = val(OP_SELECT, ity, lt(word(c, 1), word(c, 0), hi, lo, eq=True), c, idx)
+        return [word(idx, q) for q in range(6)]
+    k0 = next(k for k, x in enumerate(body) if x[0] & 0xffff == OP_LABEL) + 1
+    while body[k0][0] & 0xffff == OP_VARIABLE: k0 += 1
+    block = body[k0 - 1 - sum(1 for x in body[:k0] if x[0] & 0xffff == OP_VARIABLE)][1]; first_block = block
+    got = {}
+    for bi, b in enumerate(bases):
+        lo, hi = typed(b['ids'][0]), typed(b['ids'][1])
+        A = find(*plus(lo, hi, b['chunks'][0][0])); B = find(*plus(lo, hi, b['chunks'][-1][-1]))
+        def in_b(a): return lt(B[1], B[0], a[1], a[0], eq=True)
+        def pick(q): return [val(OP_SELECT, u32, q, y, x) for x, y in zip(A[2:], B[2:])]   # (end and delta of the word's entry)
+        def read(a, en, z):
+            p = val(OP_CONVERT_U_TO_PTR, pst[z][0], val(OP_IADD, u64, wide(*a), wide(*en[2:])))
+            return val(OP_LOAD, vec[z], val(OP_ACCESS_CHAIN, pst[z][1], p, I[0]), MA_ALIGNED_, 4)
+        for ch in b['chunks']:
+            z = len(ch); a0 = plus(lo, hi, ch[0]); q0 = in_b(a0); en = pick(q0); an = a0
+            if z == 1: ok = lt(a0[1], a0[0], en[1], en[0])
+            else:   # the last word in the same entry and below its end
+                an = plus(lo, hi, ch[-1])
+                ok = val(OP_LOGICAL_AND, bty, val(OP_LOGICAL_AND, bty, lt(an[1], an[0], en[1], en[0]), val(OP_LOGICAL_OR, bty, q0, val(OP_LOGICAL_NOT, bty, in_b(an)))),
+                         lt(a0[1], a0[0], an[1], an[0]))
+            inside, merge = m.new_id(), m.new_id(); other = m.new_id() if z > 1 else merge
+            op_(OP_SELECTION_MERGE, merge, 0); op_(OP_BRANCH_CONDITIONAL, ok, inside, other); op_(OP_LABEL, inside)
+            v = read(a0, en, z); op_(OP_BRANCH, merge)
+            if z == 1: miss = (U[0], block)
+            else:
+                op_(OP_LABEL, other); here, ws = other, []
+                for c in ch:
+                    aw = plus(lo, hi, c); ew = pick(in_b(aw)); t, f = m.new_id(), m.new_id()
+                    okw = lt(aw[1], aw[0], ew[1], ew[0])
+                    op_(OP_SELECTION_MERGE, f, 0); op_(OP_BRANCH_CONDITIONAL, okw, t, f); op_(OP_LABEL, t)
+                    r = read(aw, ew, 1); op_(OP_BRANCH, f); op_(OP_LABEL, f)
+                    ws.append(val(OP_PHI, u32, r, t, U[0], here)); here = f
+                miss = (val(OP_COMPOSITE_CONSTRUCT, vec[z], *ws), here); op_(OP_BRANCH, merge)
+            op_(OP_LABEL, merge)
+            r = val(OP_PHI, vec[z], v, inside, *miss); block = merge
+            for j, c in enumerate(ch): got[bi, c] = r if z == 1 else val(OP_COMPOSITE_EXTRACT, u32, r, j)
+    rep = {}
+    for bi, b in enumerate(bases):
+        for c, k in b['calls']: x = body[k]; rep[k] = [4 << 16 | (OP_COPY_OBJECT if x[1] == u32 else OP_BITCAST), x[1], x[2], got[bi, c]]
+    tail = []
+    for k in range(k0, len(body)):
+        x = rep.get(k, body[k])
+        if x[0] & 0xffff == OP_PHI and block != first_block: x = [x[0], x[1], x[2], *(block if i % 2 and v == first_block else v for i, v in enumerate(x[3:]))]
+        tail.append(x)
+    a, e = m.function_range(ent)
+    m.ins[a:e + 1] = [*body[:k0], *out, *tail]
+    k = max(k for k, y in enumerate(m.ins) if y[0] & 0xffff in (OP_DECORATE, OP_MEMBER_DECORATE)) + 1
+    m.ins[k:k] = decos
+    m.index()
+    return {'calls': n, 'bases': len(bases), 'words': len(got), 'chunks': sum(len(b['chunks']) for b in bases)}
+
+
 def raw_global_memory(m, tables=None):
     """The raw global memory passes on a module that has a raw helper (raw_helpers), in the order they need: value_params on each helper, promote_locals on the
     module (the helpers' steps and the callers' addresses become values), _raw_load_helper (which helpers are the 32-bit load; tables: the pool table variables the
@@ -2420,6 +2594,8 @@ def raw_global_memory(m, tables=None):
     st['load_helpers'] = len(shapes)
     x = Module(w.data()); u = uniform_raw_loads(x, shapes)   # (before the two passes below: they then handle the body it leaves for a failed check)
     if u: w = x; st['uniform'] = u
+    ub = uniform_base_loads(w, shapes)
+    if ub: st['uniform_base'] = ub
     st['loops'] = sum(1 for f in hs if loop_pool_search(w, f))
     st['unlooped'] = len(hs) - st['loops']
     st['cached'], runs = cache_raw_loads(w, shapes)
