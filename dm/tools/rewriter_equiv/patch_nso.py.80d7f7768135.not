@@ -1,0 +1,4 @@
+# patch_nso.py of 80d7f77 (0.2.8-beta and 0.2.8.1-beta) kept a 16 MB front patch area for a module with two areas; the current one shrinks it so the split stays
+# within the back area's reach (BACK_MIN, upstream nxnative 753fe27342): Star Fox's main of v131072, the one such module among the profiles' builds checked, moved
+# its front area from -0x1000000 to -0xcf0000 (same sites in each area)
+a7730d0f74d168d90422354c8317f76f

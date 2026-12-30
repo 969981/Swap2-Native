@@ -22,14 +22,15 @@
 // (dm_fps_lock_engine leaves floors out). Target 60 writes 1, the controller's own floor. The int32 after the floor is the controller's own maximum, which the game sets (3 in
 // Donkey Kong Bananza): a floor above it breaks the controller's min <= max, and DKB's then stayed at the floor (interval 4 at a 15 cap) and never came back down when the host
 // put its floor back, until the game restarted. So a floor row never writes above that maximum, and a rate needing more vsyncs than that is not offered (row_holds)
-// The vsync kinds hold only rates that divide 60 (60, 30, 20, 15); the rate kinds any target (rate_ok)
+// The vsync kinds hold only rates that divide 60 (60, 30, 20, 15); the rate kinds any target, but a float rate with a scale of 60, from which the game takes a whole number of
+// 1/60 s steps per frame, only those that divide 60 too (rate_ok)
 enum { FPS_F32, VSYNCS_I32, MS_F32, FPS_I32, TICKS_U32, SECS_F32, MODE_U32, FPS_F64, MIN_VSYNCS_I32 };
 #define MS_MARGIN 0.5f
 static float ms_want(int fps) { return 1000.0f / (float)fps - (fps == 60 ? MS_MARGIN : 0); }
 // deref: after [main + ptr_off], nderef more pointers, each at the object reached so far + deref[i] (an object behind a global, then members)
 typedef struct { const char *build, *what; uint64_t ptr_off; uint32_t field; uint8_t kind, copies; uint32_t scale; uint8_t nderef; uint16_t deref[3]; } lock_t;
 static int vsync_kind(int kind) { return kind == VSYNCS_I32 || kind == MIN_VSYNCS_I32; }
-static int rate_ok(int kind, int target) { return !vsync_kind(kind) || 60 % target == 0; }
+static int rate_ok(const lock_t *L, int target) { return (!vsync_kind(L->kind) && !(L->kind == FPS_F32 && L->scale)) || 60 % target == 0; }
 static const lock_t k_locks[] = {
     // Donkey Kong Bananza v458752: sead's dynamic present interval controller (main+0x204a18, called each frame from the framework's main+0x203674). It picks the interval from
     // the last frame's start to the later of its submission and its GPU end, clamps it to [+0, +4] (its settings, 1 and 3, made in nnMain at main+0x5bf180 and copied in by
@@ -50,6 +51,11 @@ static const lock_t k_locks[] = {
     // at the same speed. The game sets 30 after boot; it also asks for present interval 2, which the profile's present_interval display ignores.
     // From masagrator's FPSLocker config for this build (FPSLocker-Warehouse, patches/0100B04011742000/C9A3DD7702075ECD.yaml)
     { "c9a3dd7702075ecd90101f4555389582", "RE Engine frame limit", 0x1295b3f0, 0x434, FPS_F32, 1 },
+    // Street Fighter 6: RE Engine's via.Application MaxFps, a float at [main+0x11ba87d8]+0x43c, beside BaseFps at +0x438 (their setters, main+0xe77370 and main+0xe77348, found through
+    // the engine's type database). The fight has a fixed step of 1/60 s, and app.bFixedUpdate.update (main+0x5b989a0) runs round(BaseFps / MaxFps) of them per drawn frame: at 30 the
+    // game draws half of the frames and keeps its speed. Presents paced to 30 with the field left at 60 ran the fight at half speed. A rate that does not divide 60 rounds to
+    // the wrong number of steps (40: two, a third too fast; 45: one, a quarter too slow), so only the others are held
+    { "faba45b8f2817e968f036338175a158f", "RE Engine frame limit", 0x11ba87d8, 0x43c, FPS_F32, 1, 60 },
     // Luigi's Mansion 3 1.4.0: Next Level Games' frame limiter. At the end of each frame the main thread calls the frame callbacks (main+0xb7c308) with the milliseconds since the frame
     // started; the limiter (main+0x7a3e70) runs jobs or sleeps until 33.333 ms have passed, the float at main+0x13c94dc (read only there, at main+0x7a3ea8 and main+0x7a3f18), and the game
     // steps by the time that really passed. The game asks for present interval 2 too, which the profile's present_interval display ignores; both are needed
@@ -371,7 +377,7 @@ static int floor_max(const lock_t *L) {
 }
 // Whether a row can hold cap t: its kind's rates (rate_ok), and for a floor no more vsyncs than the controller's own maximum (while that is unknown, the write waits for it)
 static int row_holds(const lock_t *L, int t) {
-    if (!rate_ok(L->kind, t)) return 0;
+    if (!rate_ok(L, t)) return 0;
     int mx = L->kind == MIN_VSYNCS_I32 ? floor_max(L) : 0;
     return !mx || 60 / t <= mx;
 }
@@ -536,7 +542,29 @@ static void sead_step(uint64_t *r, int param) {
     struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
     sead_step_at(r, now);
 }
-__attribute__((constructor)) static void sead_rate_attach(void) { gate_obs_set(OBS_SEAD_RATE, sead_rate); gate_obs_set(OBS_SEAD_LOCKED, sead_locked); gate_obs_set(OBS_SEAD_STEP, sead_step); }
+// OBS_RE_STEPS (Street Fighter 6, its profile's patches.py): the fight steps 1/60 s, one step per frame at MaxFps 60, so it runs slow below 60 fps. The game has a second way to
+// count them, app.battle.BattleInputUpdater.updateNum (main+0x55b8220): as many steps as fit in the real time that passed, at least 1 and at most 7. app.battle.bBattleFlow turns it
+// on for the intro and at the end of a round and off for the round itself, with a halfword at its +0xb0 (0x100: off, and break this frame's steps). The gate sits on the two stores
+// that turn it off, before the round and after the intro, with the halfword in x8; 0x101 keeps it on. The game resets the time it carries right after the store, as when it turns it on.
+// Only in fights against the console or a second player on it: a match over a network counts steps in lockstep with the other side. The mode is app.EGameMode at
+// [[[main+0xd12acf8] + 0x60] + 0x18] (app.battle.BattleRule.GameMode, the read uBattleCore.update makes at main+0x4e9bd9c)
+#define RE_STEPS_MODES (0x1feu | 7u << 20)   // ARCADE 1, TRAINING, VERSUS_2P, VERSUS_CPU, TUTORIAL, CHARACTER_GUIDE, MISSION, DEATHMATCH 8; EXAM_CPU_MATCH 20, CABINET_CPU_MATCH, LEARNING_AI_MATCH 22
+static int re_steps_mode(void) {   // the fight's mode, or -1
+    uint8_t *b = NULL; uint64_t st, rule; int32_t mode;
+    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) b = g_mod[i].base;
+    if (!b || !rd((uint64_t)(uintptr_t)b + 0xd12acf8, &st, sizeof st) || !rd(st + 0x60, &rule, sizeof rule)) return -1;
+    return rd(rule + 0x18, &mode, sizeof mode) && mode >= 0 && mode < 64 ? mode : -1;
+}
+static void re_steps_at(uint64_t *r) {   // the gate's work, the platform aside (the unit tests call it)
+    if ((uint16_t)r[8] != 0x100) return;
+    int mode = re_steps_mode(), on = sead_rate_on() && mode >= 0 && mode < 32 && RE_STEPS_MODES >> mode & 1;
+    if (on) r[8] = 0x101;
+    static int nlog; if (nlog++ < 8) LOG("main: the fight's steps follow %s (mode %d; DM_FPS_DECOUPLE)", on ? "real time" : "its frames, the game's own way", mode);
+}
+static void re_steps(uint64_t *r, int param) { if (PLAT_ANDROID && !param) re_steps_at(r); }
+__attribute__((constructor)) static void sead_rate_attach(void) {
+    gate_obs_set(OBS_SEAD_RATE, sead_rate); gate_obs_set(OBS_SEAD_LOCKED, sead_locked); gate_obs_set(OBS_SEAD_STEP, sead_step); gate_obs_set(OBS_RE_STEPS, re_steps);
+}
 // Whether the game's speed follows its measured frame rate (the rewriter gated sead's controller in this main, decoupling on): the paced cap then tells the game (no bit 6 in
 // dm_fps_lock_rates, so the in-game panel does not say it may slow down). Live: the in-game panel may turn it off
 int nxhost_fps_decoupled(void) { return PLAT_ANDROID && (gate_obs_present(OBS_SEAD_RATE) || gate_obs_present(OBS_SEAD_STEP)) && sead_rate_on(); }
@@ -571,7 +599,7 @@ void dm_fps_lock_tick(void) {
                 }
             }
         }
-        else for (int r = 0; r < nrow; r++) if (!rate_ok(rows[r]->kind, t)) LOG("main: %s cannot hold %d fps (whole vsyncs only): left as the game sets it (%s)", rows[r]->what, t, src);
+        else for (int r = 0; r < nrow; r++) if (!rate_ok(rows[r], t)) LOG("main: %s cannot hold %d fps (whole vsyncs only): left as the game sets it (%s)", rows[r]->what, t, src);
         target = t; start_cap = first && t;
         if (!first) for (int r = 0; r < NLOCKS + 3; r++) nlog[r] = over[r] = 0;
     }
@@ -613,7 +641,7 @@ void dm_fps_lock_tick(void) {
     }
     if (fb.n) fb_tick(target, src);
     for (int r = 0; r < nrow; r++) {
-        const lock_t *L = rows[r]; if (!rate_ok(L->kind, target)) continue;
+        const lock_t *L = rows[r]; if (!rate_ok(L, target)) continue;
         uint64_t obj = row_obj(L); if (!obj) continue;   // not created yet
         if (L->kind == FPS_F64) {
             for (int c = 0; c < L->copies; c++) {
