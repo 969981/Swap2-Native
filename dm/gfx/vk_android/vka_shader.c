@@ -676,6 +676,20 @@ static int cs_split(const vka_shlib *L, const dmsh_vk_entry *e, uint32_t **w, si
     if (!o) return 0;
     free(*w); *w = o; *nb = on * 4; return 1;
 }
+// Whether a compute program's workgroups are interchangeable (vka_spvpatch.c vka_spv_cs_free_groups), from its base module, once (vka_draw.c "Workgroups of a work queue")
+int vka_shader_cs_free_groups(vka_shader *s) {
+    int had = __atomic_load_n(&s->cs_free, __ATOMIC_ACQUIRE);
+    if (had) return had - 1;
+    char err[256] = ""; size_t nb = 0;
+    const dmsh_vk_module *m = s->e->stage == DMSH_VK_STAGE_CS ? vka_shlib_module(s->lib, s->e, DMSH_VK_MOD_BASE) : NULL;
+    uint32_t *w = m ? spv_override(s->key, DMSH_VK_MOD_BASE, &nb) : NULL; if (!w && m) w = vka_shlib_spirv(s->lib, m, &nb, err, sizeof err);
+    int r = w ? vka_spv_cs_free_groups(w, nb / 4) : 0;
+    free(w);
+    __atomic_store_n(&s->cs_free, r + 1, __ATOMIC_RELEASE);
+    if (r) { static _Atomic int n; int k = atomic_fetch_add(&n, 1) + 1; if (k <= 16 || !(k & (k - 1)))
+        VLOG("compute program %016llx: its workgroups are interchangeable (no grid builtin, a loop around memory atomics: a work queue; %d programs so far)", (unsigned long long)s->key, k); }
+    return r;
+}
 uint32_t vka_shader_cs_parts(vka_shader *s, uint32_t *step, const char **why) {
     *step = 0; *why = NULL;
     if (!cs_over(s->e)) return 1;

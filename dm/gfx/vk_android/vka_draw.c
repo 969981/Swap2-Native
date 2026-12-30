@@ -2588,7 +2588,7 @@ void vka_draw(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_scissor *sc
     if (g_rt_on) gfx_retype_key(sh, &k);   // (the stages' retyped images, gfx_retype: into the key, with its modules known)
     PT(4);
     int waits = 1;
-    if (VKA_ENV("DM_VK_PSO_WAIT_MS", 0) > 0) {   // which draws a pipeline in the making skips (vka_psogate.h)
+    if (VKA_ENV("DM_VK_PSO_WAIT_MS", 200) > 0) {   // which draws a pipeline in the making skips (vka_psogate.h)
         uint32_t nc = 0; int opq = 0;
         for (uint32_t i = 0; i < R.ncolor; i++) if (k.cfmt[i] && k.att[i].mask) { nc++; if (!k.att[i].en) opq = 1; }
         int ds = !d->rast_discard && ((R.df != VK_FORMAT_UNDEFINED && d->ds.dt && d->ds.dw) || (R.sf != VK_FORMAT_UNDEFINED && d->ds.st && (d->st_wmask[0] || d->st_wmask[1])));
@@ -3126,13 +3126,24 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!p) p = rt.b[0] ? vka_cs_pipeline_img(sh[5], &lay, &rt, &more, &nmore) : vka_cs_pipeline(sh[5], &lay, &more, &nmore);
     if (vka_nan_on()) vka_tex_watch_dispatch(sh[5]->key);
     if (!p) SKIPQ();
-    d->b.dispatch[0] = (uint32_t)dp->x; d->b.dispatch[1] = (uint32_t)dp->y; d->b.dispatch[2] = (uint32_t)dp->z; d->b.nvn2 = (uint32_t)vka_nvn2();
+    // Workgroups of a work queue (DM_VK_CS_QUEUE_GROUPS=<n>, live; default 0 = off): a direct dispatch of more than n workgroups of a program whose workgroups are
+    // interchangeable (vka_shader_cs_free_groups: no grid builtin, a loop around memory atomics) runs n of them, as n x 1 x 1, and its c0 dispatch words say so. Such a
+    // program's workgroups each take items from a shared queue until none is left, so fewer of them do the same work; the extra ones only spin on the queue's counters while
+    // the GPU holds a few at once (Resident Evil Requiem dispatches 128 of its culling queue's workgroups; an Adreno 830 keeps about 16 resident; the idea from Asterwake's
+    // y700-requiem fork, GPL, ideas only). Open: measured on Resident Evil Requiem only
+    int32_t gx = dp->x, gy = dp->y, gz = dp->z;
+    { int qn = (int)VKA_ENV("DM_VK_CS_QUEUE_GROUPS", 0);
+      if (qn > 0 && !dp->ind && gx > 0 && gy > 0 && gz > 0 && (uint64_t)gx * (uint64_t)gy * (uint64_t)gz > (uint64_t)qn && vka_shader_cs_free_groups(sh[5])) {
+          static _Atomic int nq; int k = atomic_fetch_add(&nq, 1) + 1;
+          if (k <= 8 || !(k & (k - 1))) VLOG("compute program %016llx: %dx%dx%d workgroups of a work queue dispatched as %dx1x1 (DM_VK_CS_QUEUE_GROUPS; %d dispatches so far)", (unsigned long long)sh[5]->key, gx, gy, gz, qn, k);
+          gx = qn; gy = gz = 1; } }
+    d->b.dispatch[0] = (uint32_t)gx; d->b.dispatch[1] = (uint32_t)gy; d->b.dispatch[2] = (uint32_t)gz; d->b.nvn2 = (uint32_t)vka_nvn2();
     VkBuffer ib = VK_NULL_HANDLE; VkDeviceSize io = 0;
     if (dp->ind && (!addr_need(dp->ind, 12, &ib, &io, "indirect dispatch arguments") || (io & 3))) SKIP("indirect dispatch arguments at %#llx are not in placed guest RAM: skipped", (unsigned long long)dp->ind);
     uint32_t sb = spill_bytes(sh[5]); uint64_t ns = 0;   // shared memory in the spill buffer: the slices this dispatch binds (spill_buf)
     if (sb) {
         if (!spill_buf(sb)) SKIP("dispatch of %016llx skipped: no shared memory spill buffer of %u bytes", (unsigned long long)sh[5]->key, sb);
-        uint64_t cap = g_spill_cap / sb, total = dp->ind ? cap : (uint64_t)(dp->x > 0 ? dp->x : 0) * (uint64_t)(dp->y > 0 ? dp->y : 0) * (uint64_t)(dp->z > 0 ? dp->z : 0);
+        uint64_t cap = g_spill_cap / sb, total = dp->ind ? cap : (uint64_t)(gx > 0 ? gx : 0) * (uint64_t)(gy > 0 ? gy : 0) * (uint64_t)(gz > 0 ? gz : 0);
         ns = total < cap ? total : cap; if (!ns) ns = 1;
         g_spill_range = ns * sb;
         if (dp->ind) VRED_ONCE("indirect dispatch of a program with its shared memory in the spill buffer (%016llx): its %llu slices are shared by workgroups that many apart", (unsigned long long)sh[5]->key, (unsigned long long)ns);
@@ -3152,7 +3163,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     int skip = 0;
     if (sk[0]) { char *e; unsigned long long a = strtoull(sk, &e, 10), b = *e == ',' ? strtoull(e + 1, NULL, 10) : ~0ull; skip = di >= a && di <= b; }
     for (const char *q = kk; *q;) { char *e; unsigned long long kv = strtoull(q, &e, 16); if (e == q) break; if (kv == (unsigned long long)sh[5]->key) skip = 1; q = *e == ',' ? e + 1 : e; }
-    if (lg) VLOG("dispatch %llu: %016llx groups %d,%d,%d%s local %u,%u,%u shared %u flags %#x%s", di, (unsigned long long)sh[5]->key, dp->x, dp->y, dp->z, dp->ind ? " (indirect)" : "",
+    if (lg) VLOG("dispatch %llu: %016llx groups %d,%d,%d%s local %u,%u,%u shared %u flags %#x%s", di, (unsigned long long)sh[5]->key, gx, gy, gz, dp->ind ? " (indirect)" : "",
                  sh[5]->e->local[0], sh[5]->e->local[1], sh[5]->e->local[2], sh[5]->e->shared, sh[5]->e->flags, skip ? " SKIPPED" : "");
     if (lg >= 2) for (int i = 0; i < g_wk.n[5]; i++) {   // DM_VK_DISPATCH_LOG=2 (diagnostic): its buffers, with DM_VK_DRAW_LOG_UBO their first floats; its textures
         const vka_res *r = &g_wk.r[5][i];
@@ -3169,10 +3180,10 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     }
     if (skip) { vka_barrier(g_cb); g_dispatches++; texstat_at(); return; }
     if (off_key(sh[5]->key)) { dispatch_off(sh[5]->key); g_dispatches++; return; }
-    if (vka_gp_active) vka_gp_compute(sh[5]->key, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, dp->ind != 0);
-    vka_crumb_dispatch(g_cb, sh[5]->key, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, dp->ind != 0);
-    if (!dp->ind && (uint64_t)(uint32_t)dp->x * (uint32_t)dp->y * (uint32_t)dp->z > 1u << 20) {   // a huge direct grid (diagnostic, as vka_draw's huge direct draws)
-        static _Atomic int big; if (atomic_fetch_add(&big, 1) < 16) VRED("a direct dispatch of %dx%dx%d workgroups: %016llx, frame %llu", dp->x, dp->y, dp->z, (unsigned long long)sh[5]->key, (unsigned long long)vka_frame());
+    if (vka_gp_active) vka_gp_compute(sh[5]->key, (uint32_t)gx, (uint32_t)gy, (uint32_t)gz, dp->ind != 0);
+    vka_crumb_dispatch(g_cb, sh[5]->key, (uint32_t)gx, (uint32_t)gy, (uint32_t)gz, dp->ind != 0);
+    if (!dp->ind && (uint64_t)(uint32_t)gx * (uint32_t)gy * (uint32_t)gz > 1u << 20) {   // a huge direct grid (diagnostic, as vka_draw's huge direct draws)
+        static _Atomic int big; if (atomic_fetch_add(&big, 1) < 16) VRED("a direct dispatch of %dx%dx%d workgroups: %016llx, frame %llu", gx, gy, gz, (unsigned long long)sh[5]->key, (unsigned long long)vka_frame());
     }   // DM_VK_CRUMBS=2 (vka_exec.c "GPU breadcrumbs"): the GPU got to this dispatch
     int chain;
     if (prebar_of(sh[5]->key)) vka_barrier(g_cb);   // DM_VK_DISPATCH_PREBAR (diagnostic)
@@ -3186,9 +3197,9 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     for (uint32_t part = 0; part <= nmore; part++) {   // (no barrier between the parts: the invocations of a workgroup without one have no order among themselves either)
         vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, part ? more[part - 1] : p);
         if (dp->ind) vk.vkCmdDispatchIndirect(g_cb, ib, io);
-        else if (dp->x > 0 && dp->y > 0 && dp->z > 0) {
-            if (sb && (uint64_t)dp->x * dp->y * dp->z > ns) spill_dispatch((uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z, ns);
-            else vk.vkCmdDispatch(g_cb, (uint32_t)dp->x, (uint32_t)dp->y, (uint32_t)dp->z);
+        else if (gx > 0 && gy > 0 && gz > 0) {
+            if (sb && (uint64_t)gx * gy * gz > ns) spill_dispatch((uint32_t)gx, (uint32_t)gy, (uint32_t)gz, ns);
+            else vk.vkCmdDispatch(g_cb, (uint32_t)gx, (uint32_t)gy, (uint32_t)gz);
         }
     }
     g_disp_n++;
