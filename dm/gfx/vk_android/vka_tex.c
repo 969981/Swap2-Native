@@ -30,6 +30,7 @@
 #include "vka_lowram.h"
 #include <sys/resource.h>
 #include "vka_spvpatch.h"   // (VKA_PFB_* flags: "Texture pool reads")
+#include "vka_selftest_spv.h"   // SPV_PFB_VERT, SPV_PFB_FRAG (the texture pool reads' start-up check, vka_tex_pfb_selftest)
 #include "vka_bcdec.h"
 #include "vka_t2tpath.h"   // (vka_t2t_scratch_align)
 #include "vka_imgdrain.h"  // which image memory blocks a drain pass empties (img_drain_blocks; dm/host/tests/t_android_imgdrain.c)
@@ -3489,8 +3490,96 @@ static void pfb_hit(int id, uint64_t frame, uint64_t fence) {
 // the images the eager state made are pruned as any image no read uses. No switch: a bit is proof that the GPU writes the bitmap
 static uint64_t g_pfb_bits;   // (under g_tmu) bits seen in the readbacks, raw
 static int g_pfb_dead;   // (under g_tmu) the empty-bitmap verdict is in force
+// The start-up check (vka_tex_pfb_selftest, at device init): instead of guessing from DM_VK_POOL_FB_DEAD empty readbacks, the device is asked once. A pixel shader that does
+// what vka_spv_pool_fb's code does before a pool read (selftest/pfb.frag: a load of the bitmap's word and, the bit clear, an atomic OR) is drawn over a 1x1 render area
+// with no attachments, once for ID 777 and once for the bitmap's last ID, through a pipeline layout with the replay's sets (set 1 the bindless tables, the bitmap in set
+// VKA_POOL_FB_SET); the two words are read back from the bitmap's host-visible memory and cleared. Both bits there: the GPU writes the bitmap, the empty-bitmap verdict is
+// never given (a game whose first draws read no pool through a reporting module, Resident Evil Requiem's opening on Turnip, keeps the feedback and its memory). A bit
+// missing: the verdict is given at once, before any texture is registered (logged red), and is undone, as before, by the first bit a game's readback brings. The check
+// cannot run (a pipeline or a submission refused): the readbacks decide, as before. DM_VK_POOL_FB_SELFTEST=0 (restart): not run
+static int g_pfb_proven;   // (set at device init, read under g_tmu) 1 the check saw both bits, -1 it saw a bit missing, 0 not run
+static int pfb_selftest_run(char *why, size_t whyn) {   // 1 both bits, 0 a bit missing, -1 not run (why says what failed)
+    enum { ID_A = 777, ID_B = (1 << 20) - 1 };
+    VkDescriptorSetLayout e = VK_NULL_HANDLE, sets[3]; VkPipelineLayout pl = VK_NULL_HANDLE; VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+    VkPipeline p = VK_NULL_HANDLE; VkCommandPool cp = VK_NULL_HANDLE; VkCommandBuffer cb = VK_NULL_HANDLE; VkFence f = VK_NULL_HANDLE; int res = -1, keep = 0; VkResult r;
+    uint32_t *w = (uint32_t *)g_pfb_map.ptr;
+    w[ID_A >> 5] = 0; w[ID_B >> 5] = 0;
+    VkDescriptorSetLayoutCreateInfo eli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    if ((r = vk.vkCreateDescriptorSetLayout(V.dev, &eli, NULL, &e))) { snprintf(why, whyn, "an empty set layout: %d", r); goto out; }
+    sets[0] = e; sets[1] = vka_bindless_layout() ? vka_bindless_layout() : e; sets[2] = g_pfb_dsl;
+    VkPushConstantRange pc = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4};
+    VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 3, .pSetLayouts = sets, .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
+    if ((r = vk.vkCreatePipelineLayout(V.dev, &pli, NULL, &pl))) { snprintf(why, whyn, "the pipeline layout: %d", r); goto out; }
+    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = sizeof SPV_PFB_VERT, .pCode = SPV_PFB_VERT};
+    if ((r = vk.vkCreateShaderModule(V.dev, &mi, NULL, &vs))) { snprintf(why, whyn, "the vertex module: %d", r); goto out; }
+    mi.codeSize = sizeof SPV_PFB_FRAG; mi.pCode = SPV_PFB_FRAG;
+    if ((r = vk.vkCreateShaderModule(V.dev, &mi, NULL, &fs))) { snprintf(why, whyn, "the pixel module: %d", r); goto out; }
+    VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vs, .pName = "main"},
+                                             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main"}};
+    VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+    VkViewport vp = {0, 0, 1, 1, 0, 1}; VkRect2D sc = {{0, 0}, {1, 1}};
+    VkPipelineViewportStateCreateInfo vps = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .pViewports = &vp, .scissorCount = 1, .pScissors = &sc};
+    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE, .lineWidth = 1};
+    VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+    VkPipelineColorBlendStateCreateInfo cbs = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    VkGraphicsPipelineCreateInfo gi = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
+                                       .pViewportState = &vps, .pRasterizationState = &rs, .pMultisampleState = &ms, .pColorBlendState = &cbs, .layout = pl};
+    if ((r = vk.vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &gi, NULL, &p))) { snprintf(why, whyn, "the pipeline: %d", r); goto out; }
+    VkCommandPoolCreateInfo cpi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = V.qf};
+    VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+    if ((r = vk.vkCreateCommandPool(V.dev, &cpi, NULL, &cp)) || ((cai.commandPool = cp), (r = vk.vkAllocateCommandBuffers(V.dev, &cai, &cb)))) { snprintf(why, whyn, "a command buffer: %d", r); cb = VK_NULL_HANDLE; goto out; }
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    vk.vkBeginCommandBuffer(cb, &bi);
+    VkMemoryBarrier b0 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_HOST_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &b0, 0, NULL, 0, NULL);
+    VkRenderingInfo rdi = {VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {1, 1}}, .layerCount = 1};
+    vk.vkCmdBeginRendering(cb, &rdi);
+    vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, VKA_POOL_FB_SET, 1, &g_pfb_set, 0, NULL);
+    uint32_t id = ID_A; vk.vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4, &id); vk.vkCmdDraw(cb, 3, 1, 0, 0);
+    id = ID_B; vk.vkCmdPushConstants(cb, pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4, &id); vk.vkCmdDraw(cb, 3, 1, 0, 0);
+    vk.vkCmdEndRendering(cb);
+    VkMemoryBarrier b1 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &b1, 0, NULL, 0, NULL);
+    VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    if ((r = vk.vkEndCommandBuffer(cb)) || (r = vk.vkCreateFence(V.dev, &fci, NULL, &f))) { snprintf(why, whyn, "the command buffer's end or its fence: %d", r); f = VK_NULL_HANDLE; goto out; }
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
+    pthread_mutex_lock(&V.qmu); r = vka_hung() ? VK_ERROR_DEVICE_LOST : vk.vkQueueSubmit(V.q, 1, &si, f); pthread_mutex_unlock(&V.qmu);
+    if (r) { snprintf(why, whyn, "the submission: %d", r); goto out; }
+    if ((r = vk.vkWaitForFences(V.dev, 1, &f, VK_TRUE, 5000000000ull))) { snprintf(why, whyn, "the fence, not reached in 5 s: %d", r); keep = 1; goto out; }   // (the GPU may still use what it names)
+    res = (w[ID_A >> 5] >> (ID_A & 31) & 1) && (w[ID_B >> 5] >> (ID_B & 31) & 1);
+    if (!res) snprintf(why, whyn, "words %08x and %08x (want bits %d and %d)", w[ID_A >> 5], w[ID_B >> 5], ID_A & 31, ID_B & 31);
+    w[ID_A >> 5] = 0; w[ID_B >> 5] = 0;
+out:
+    if (keep) return res;
+    if (f) vk.vkDestroyFence(V.dev, f, NULL);
+    if (cp) vk.vkDestroyCommandPool(V.dev, cp, NULL);
+    if (p) vk.vkDestroyPipeline(V.dev, p, NULL);
+    if (fs) vk.vkDestroyShaderModule(V.dev, fs, NULL);
+    if (vs) vk.vkDestroyShaderModule(V.dev, vs, NULL);
+    if (pl) vk.vkDestroyPipelineLayout(V.dev, pl, NULL);
+    if (e) vk.vkDestroyDescriptorSetLayout(V.dev, e, NULL);
+    return res;
+}
+void vka_tex_pfb_selftest(void) {
+    if (atomic_load(&g_pfb) <= 0 || !g_pfb_set || !VKA_ENV("DM_VK_POOL_FB_SELFTEST", 1)) return;
+    char why[160] = ""; uint64_t t0 = now_ns();
+    int res = pfb_selftest_run(why, sizeof why);
+    double ms = (now_ns() - t0) / 1e6;
+    if (res < 0) { VRED("texture pool reads: the start-up check of the bitmap could not run (%s): the readbacks decide (DM_VK_POOL_FB_DEAD)", why); return; }
+    pthread_mutex_lock(&g_tmu);
+    g_pfb_proven = res ? 1 : -1;
+    if (!res && !atomic_exchange(&g_pfb_blind_eager, 1)) { g_pfb_dead = 1; atomic_store(&g_pfb_blind_new, 1); }
+    pthread_mutex_unlock(&g_tmu);
+    if (res) VLOG("texture pool reads: the start-up check saw the GPU write the bitmap (a pixel shader's atomic OR in set %d, %.1f ms): the empty-bitmap verdict is not given on this device "
+                  "(DM_VK_POOL_FB_SELFTEST=0: the readbacks decide)", VKA_POOL_FB_SET, ms);
+    else VRED("texture pool reads: the start-up check's pixel shader did not write the bitmap (set %d; %s) on this driver (%s, driver version %#x): every registered texture's "
+              "image is made and kept (as before the feedback; memory as then) until a bit comes. DM_VK_POOL_FB=0 turns the feedback off", VKA_POOL_FB_SET, why, V.props.deviceName, V.props.driverVersion);
+}
 static void pfb_dead_check_locked(void) {
-    if (g_pfb_bits || !g_pfb_nrb || atomic_load_explicit(&g_pfb_blind_eager, memory_order_relaxed)) return;
+    if (g_pfb_proven > 0 || g_pfb_bits || !g_pfb_nrb || atomic_load_explicit(&g_pfb_blind_eager, memory_order_relaxed)) return;   // (proven: the start-up check saw the GPU write it)
     int lim = VKA_ENV("DM_VK_POOL_FB_DEAD", 600);
     if (lim <= 0 || g_pfb_nrb < (uint64_t)lim || atomic_exchange(&g_pfb_blind_eager, 1)) return;
     g_pfb_dead = 1;
