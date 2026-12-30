@@ -619,7 +619,7 @@ VkPipeline vka_cs_pipeline(vka_shader *cs, const vka_layout *lay, const VkPipeli
 VkPipeline vka_cs_pipeline_img(vka_shader *cs, const vka_layout *lay, const vka_imgrt *rt, const VkPipeline **more, uint32_t *nmore);   // with the images of rt retyped (NULL or all zero: the base module)
 uint64_t vka_pso_active_ns(void);     // the monotonic time without the boot hold (vka_qsched.h qs_active_ns): the GPU-wait scheduler's clock
 void vka_pso_save(int force);         // the VkPipelineCache and the prewarm list to the app's files (DM_TEMP): due DM_VK_PCACHE_SAVE_S after the last save, on the saver thread; force = now, on the caller's
-int vka_pso_warm(unsigned out[4]);              // the prewarm list made into the pipeline cache with no game (vka_pso.c "Warming with the game closed"): made, had, dropped, total; -1 no library
+int vka_pso_warm(unsigned out[4]);              // the prewarm list made into the pipeline cache with no game (vka_pso.c "Warming with the game closed"): compiled, there already, dropped, total; 1 = a sample showed the cache to hold it already, -1 no library
 void vka_pso_warm_progress(unsigned out[2]);   // keys and predicted mesh compute programs done so far, how many there are
 void vka_pso_warm_stop(void);                  // ends the warm after the compiles under way (saved)
 void vka_pso_waits(uint64_t *save_ns, uint64_t *pw_wait_ns);   // cumulative: time saving the cache (saver thread), the frame path's waits for a prewarm thread making the same pipeline

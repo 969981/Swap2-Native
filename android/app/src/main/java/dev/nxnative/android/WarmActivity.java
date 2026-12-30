@@ -54,6 +54,7 @@ public final class WarmActivity extends Activity {
         title.setText(getString(R.string.s2_warm_title, name)); title.setTextColor(Color.WHITE); title.setTextSize(22); title.setGravity(Gravity.CENTER);
         TextView explain = new TextView(this);
         List<String> env = Warm.env(this, id);
+        if (play && Warm.sameButApp(this, id, pack)) env.add(0, "DM_VK_WARM_CHECK=64");   // (first: a line of the user's wins)
         long max = play ? Warm.maxMs(env) : 0;   // (asked for without a game to open: as long as it takes)
         if (max > 0) endAt = SystemClock.elapsedRealtime() + max;
         explain.setText(max > 0 ? getString(R.string.s2_warm_explain) + " " + getString(R.string.s2_warm_limit, (int) Math.max(1, Math.round(max / 60000.0))) : getString(R.string.s2_warm_explain)); explain.setTextColor(Color.rgb(190, 200, 192)); explain.setTextSize(15); explain.setGravity(Gravity.CENTER); explain.setPadding(0, p / 2, 0, p / 2);
@@ -103,10 +104,11 @@ public final class WarmActivity extends Activity {
         running = false;
         Warm.ended(this, id);
         String[] f = r == null ? new String[0] : r.split(" ");
-        boolean ok = f.length == 5 && f[0].equals("0");
+        boolean holds = f.length == 5 && f[0].equals(Warm.HOLDS), ok = holds || f.length == 5 && f[0].equals("0");
         if (ok && !stopping) Warm.done(this, id, pack);   // complete: the next Play goes straight to the game until something changes
         if (r == null) { finishWith(getString(R.string.s2_warm_none), true); return; }
         if (!ok) { finishWith(getString(R.string.s2_warm_failed, f.length > 0 ? f[0] : "?"), true); return; }
+        if (holds) { next(); return; }   // only the app changed, and the driver's cache has everything still
         bar.setIndeterminate(false); bar.setMax(1); bar.setProgress(1);
         line.setText(getString(R.string.s2_warm_done, Integer.parseInt(f[1]), Integer.parseInt(f[2]), Integer.parseInt(f[4])));
         ui.postDelayed(this::next, 800);

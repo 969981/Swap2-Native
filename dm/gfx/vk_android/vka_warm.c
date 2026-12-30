@@ -15,7 +15,7 @@ __attribute__((visibility("default"))) int nxhost_vk_warm(const char *pack, unsi
 #endif
     dm_module_dir_set(pack);
     if (!vka_init()) { VRED("pipeline warm: no Vulkan device"); return 1; }
-    int rc = vka_pso_warm(r) ? 3 : 0;
+    int w = vka_pso_warm(r), rc = w < 0 ? 3 : w > 0 ? NXHOST_WARM_HOLDS : 0;
     for (int i = 0; out && i < n && i < 4; i++) out[i] = r[i];
     return rc;
 }
