@@ -694,6 +694,7 @@ static int init_once(void) {
     // Prewarm and the closed-game warm can make pipelines before the first submission (vka_tex_prepare): the bindless tables are made with the device, so every layout
     // has the same sets from the start (Banana 45b44df2: Mario Kart World's warm start waited 17.1 s for layouts cached without them, 0.1 s after)
     vka_bindless_init();
+    vka_tex_pfb_selftest();   // the texture pool reads' start-up check: the GPU asked once whether it writes the bitmap, so no empty-readback guess is needed
 
     VkMemoryPropertyFlags HV = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     V.guest_type = vka_mem_type(~0u, HV | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
