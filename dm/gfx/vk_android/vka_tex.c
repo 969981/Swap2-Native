@@ -8,6 +8,7 @@
 #include "vka.h"
 #include "vka_rb.h"
 #include "vka_texown.h"
+#include "vka_poolahead.h"
 #include "vka_slotswap.h"
 #include "vka_wbfollow.h"
 #include "vka_texfollow.h"   // the follow rule: CPU-written textures for every game, kept off GPU-written storage (dm/host/tests/t_android_texfollow.c; Peanuts Native 513d1579, MIT)
@@ -2266,6 +2267,7 @@ static void churn_note_make(const tex_t *t, uint64_t frame) {
 // the budget's is passed the prune takes only images that can be uploaded again and that went unused for DM_VK_RAM_SAVER_KEEP_FRAMES (VKTL_SAVER_KEEP), and those it
 // evicts are remembered (g_saver_back): one made again within VKTL_SAVER_BACK frames is counted and kept that long unused before the budget may take it again
 static int g_saver;   // on at the last limit update
+static uint64_t g_mem_total;   // MemTotal at the last limit update
 static int g_fb_counted;   // vktl_fb_counted at the last limit update: file-backed pools left out of MemAvailable, the prune keeps the keep window
 static uint64_t g_saver_lim, g_lim_measured;   // the budget's live limit (0: off), the limit without it
 static uint64_t g_saver_ev, g_saver_ev_bytes, g_saver_back_n, g_saver_ns;   // evicted for the budget (images, bytes), made again within VKTL_SAVER_BACK frames; the last line's time
@@ -2407,6 +2409,7 @@ static void img_limit_update(uint64_t frame) {
                                                 gate ? "may go after 120 unused frames" : "kept again", in.mem_avail / 1048576.0, ga, (unsigned long long)g_gpu_evicted);
         g_img_gpu_gate = gate;
     }
+    g_mem_total = in.mem_total;
     g_img_psi = override <= 0 ? in.psi_some10 : -1; g_img_short = vktl_ram_short(&in);   // (the prune's idle age and churn guard: vktl_min_idle, vktl_churn_holding; the raw MemAvailable)
     int fbc = vktl_fb_counted(&in);
     if (fbc != g_fb_counted) {
@@ -3395,6 +3398,7 @@ static vka_span g_pfb_map, g_pfb_ring;
 static VkDescriptorSetLayout g_pfb_dsl; static VkDescriptorPool g_pfb_dpool; static VkDescriptorSet g_pfb_set;   // the bitmap's set (made in pfb_avail)
 static struct { uint64_t fence; uint32_t n; int busy; } g_pfb_r[PFB_RING];   // (under g_tmu)
 static _Atomic int g_pfb_any;   // the submission being recorded has a draw or dispatch that reads the pool
+static uint64_t g_ahead_b, g_ahead_budget, g_ahead_n, g_ahead_gone, g_ahead_read; static int g_naq;   // ("Pool images ahead of their first read", below)
 static uint8_t *g_pfb_st;   // (under g_tmu) per texture ID: PFB_WANT, PFB_NULL (its slot was last written with the null view), PFB_MADE
 static uint64_t g_pfb_nrb, g_pfb_skip, g_pfb_hits, g_pfb_wants, g_pfb_made, g_pfb_made_b, g_pfb_again, g_pfb_logged;   // (under g_tmu)
 static int pfb_avail(void) {
@@ -3661,8 +3665,9 @@ static void pfb_consume_locked(void) {
         g_pfb_logged = g_pfb_nrb;
         char phs[128] = "";
         if (g_ph_use) snprintf(phs, sizeof phs, "; placeholders written to %llu slots, %llu slots of shapes without one made", (unsigned long long)atomic_load(&g_ph_n), (unsigned long long)atomic_load(&g_ph_own));
-        VLOG("texture pool reads: %llu readbacks (%llu put off, every slot waiting), %llu bits set in them, %llu IDs read of live registrations, %llu slots made for a read (%llu images made, %.1f MiB, %llu of them for an ID made before: evicted and read again)%s%s",
+        VLOG("texture pool reads: %llu readbacks (%llu put off, every slot waiting), %llu bits set in them, %llu IDs read of live registrations, %llu slots made for a read (%llu images made, %.1f MiB, %llu of them for an ID made before: evicted and read again); %llu made ahead of a read (%llu read since, %llu let go unread, %.0f MiB unread now, budget %.0f, %d wait for room or content)%s%s",
              (unsigned long long)g_pfb_nrb, (unsigned long long)g_pfb_skip, (unsigned long long)g_pfb_bits, (unsigned long long)g_pfb_hits, (unsigned long long)g_pfb_wants, (unsigned long long)g_pfb_made, g_pfb_made_b / 1048576.0, (unsigned long long)g_pfb_again,
+             (unsigned long long)g_ahead_n, (unsigned long long)g_ahead_read, (unsigned long long)g_ahead_gone, g_ahead_b / 1048576.0, g_ahead_budget / 1048576.0, g_naq,
              tex_eager() ? "; slots eager too" : "", phs);
     }
     if (atomic_exchange(&g_pfb_blind_new, 0))   // (vka_tex_pfb_blind: eager from now on) every registered slot written again, its image made
@@ -4125,23 +4130,102 @@ static VkImageView pool_ph(const treg_ent *e, VkCommandBuffer cb) {
     pthread_mutex_unlock(&g_phmu);
     return r;
 }
+// ---------- Pool images ahead of their first read (DM_VK_POOL_AHEAD_MB) ----------
+// With the pool reads reported ("Texture pool reads") a texture only the pool reads has no image until a submission's read of it comes back, and every submission until then
+// reads the null view: 0. A material's base colour is then black and its alpha 0, which the alpha test discards: in Resident Evil Requiem's street faces went black and parts
+// of people vanished for a frame or two, some 3,400 textures a run. So a registered texture whose content is already in its storage (block-compressed, sampled only: what a
+// game loads or streams in) is made when its slot is written, before anything can read it, as the eager slots do, within a budget (vka_poolahead.h): the images nobody read
+// yet hold at most a 16th of the RAM and half the cache's room, none while memory is short, under pressure or the RAM saver is on. The sweep counts them again near the
+// budget; the oldest unread ones go first, and a registration gets one turn (g_ahead_ser), so one let go is made again only by a read, as before. A registration without
+// room or without content yet (its storage is still zero: the game fills it later) waits in a ring looked at each submission (ahead_waiting) and keeps its turn. A read, or
+// a draw's use, makes it an image like any other (its last_frame moves). DM_VK_POOL_AHEAD_MB (live): unset by itself, 0 off, else the budget in MiB
+static uint64_t g_ahead_b, g_ahead_sub, g_ahead_budget, g_ahead_swept, *g_ahead_ser;   // (under g_tmu) bytes unread; of this submission; the budget; the last sweep's frame; per ID: the serial that had its turn
+static uint64_t g_ahead_n, g_ahead_gone, g_ahead_read;   // made, let go unread, read since (at sweeps)
+enum { AHEAD_Q = 8192 }; static int g_aq[AHEAD_Q], g_naq, g_aqi;   // (under g_tmu) the registrations waiting for room or content, g_ahead_ser their serial | AHEAD_WAITS
+#define AHEAD_WAITS (1ull << 63)
+static void ahead_wait(int id, uint64_t serial) {   // caller holds g_tmu
+    if (g_ahead_ser[id] == (serial | AHEAD_WAITS)) return;
+    if (g_naq == AHEAD_Q) { g_ahead_ser[id] = 0; return; }   // (tried again when the game writes the slot)
+    g_ahead_ser[id] = serial | AHEAD_WAITS; g_aq[g_naq++] = id;
+}
+static int ahead_can(int id, const treg_ent *e) {   // caller holds g_tmu
+    if (!g_ahead_budget || !g_ahead_ser || e->img || !e->t.serial || g_ahead_ser[id] == e->t.serial || (e->t.d.flags & (NVN_TEXTURE_FLAGS_IMAGE | NVN_TEXTURE_FLAGS_COMPRESSIBLE))) return 0;
+    vka_fmt f; if (!e->t.mem || e->t.d.samples > 1 || !vka_fmt_of(e->t.d.format, &f) || !compressed(&f) || map_get(e->t.serial)) return 0;
+    if (!vkpa_take(g_ahead_budget, g_ahead_b, g_ahead_sub, e->t.L.size)) { ahead_wait(id, e->t.serial); return 0; }
+    g_ahead_ser[id] = e->t.serial;
+    return 1;
+}
+static int ahead_filled(const tex_t *t) {   // its content is in its storage now (caller has the pools in use: nvn_pool_use): an empty one waits for its read, whose first use decides what it holds
+    vka_fmt f; int sp = 0; unsigned pf = 0;
+    if (!t->pool || !nvn_pool_live(t->pool, &pf, &sp) || !vka_fmt_of(t->d.format, &f)) return 0;
+    return sp ? sparse_sampled(t, &f) : mem_any_mapped(t->mem, t);
+}
+static void ahead_waiting(void) {   // caller holds g_tmu and the pools in use: the waiting registrations whose turn it is now have their slots written again
+    uint64_t sub = 0, seen = 0;
+    for (int k = 0; k < 256 && g_naq && seen < VKPA_MIB; k++) {   // (seen: storage looked through for content)
+        if (g_aqi >= g_naq) g_aqi = 0;
+        int id = g_aq[g_aqi]; const treg_ent *e = id < g_ntreg ? &g_treg[id] : NULL;
+        int waits = e && e->t.serial && !e->img && g_ahead_ser[id] == (e->t.serial | AHEAD_WAITS) && !map_get(e->t.serial) && !treg_dead(id, e);
+        if (waits) {
+            if (!vkpa_take(g_ahead_budget, g_ahead_b + sub, sub, e->t.L.size)) return;
+            if (!ahead_filled(&e->t)) { seen += e->t.L.size; g_aqi++; if (k + 1 >= g_naq) return; continue; }
+            g_ahead_ser[id] = 0; sub += e->t.L.size;
+            dirty(&g_tdirty, &g_ntd, &g_tdcap, &g_tdflag, 1 << 20, id);
+        } else if (e && (g_ahead_ser[id] & AHEAD_WAITS)) g_ahead_ser[id] = 0;
+        g_aq[g_aqi] = g_aq[--g_naq];
+    }
+}
+static void ahead_begin(void) {   // caller holds g_tmu and the pools in use: before a submission's slot writes
+    g_ahead_sub = 0;
+    if (atomic_load(&g_pfb) <= 0 || tex_eager()) { g_ahead_budget = 0; return; }
+    uint64_t frame = vka_frame();
+    if (!g_ahead_ser && !(g_ahead_ser = calloc(1u << 20, sizeof *g_ahead_ser))) return;
+    int tight = g_img_short || g_psi_pressed || g_saver || g_img_gpu_gate;
+    g_ahead_budget = vkpa_budget(VKA_ENV("DM_VK_POOL_AHEAD_MB", -1), g_mem_total, g_img_lim, g_img_bytes + vka_imem_zbytes() + atomic_load(&g_retired_bytes), g_ahead_b, tight);
+    if (!vkpa_sweep(g_ahead_budget, g_ahead_b, g_naq != 0, frame - g_ahead_swept)) { if (g_ahead_budget) ahead_waiting(); return; }
+    g_ahead_swept = frame;
+    static vka_img **c; static int cap; int n = 0; uint64_t b = 0;
+    if (cap < g_nlive) { vka_img **p = realloc(c, (size_t)(g_nlive + 256) * sizeof *c); if (!p) return; c = p; cap = g_nlive + 256; }
+    for (int i = 0; i < g_nlive; i++) {
+        vka_img *im = g_live[i];
+        if (!im->ahead) continue;
+        if (atomic_load(&im->last_frame) != im->ahead || im->gpu_owned) { im->ahead = 0; g_ahead_read++; continue; }
+        c[n++] = im; b += im->bytes;
+    }
+    uint64_t want = b > g_ahead_budget - g_ahead_budget / 8 || !g_ahead_budget ? vkpa_target(g_ahead_budget) : b, done = vka_done();
+    while (b > want) {   // the oldest first (few go in a sweep)
+        int k = -1; for (int i = 0; i < n; i++) if (c[i] && !c[i]->holds && atomic_load(&c[i]->last_fence) <= done && (k < 0 || c[i]->ahead < c[k]->ahead)) k = i;
+        if (k < 0) break;
+        uint64_t sz = c[k]->bytes; vka_img *im = c[k]; c[k] = NULL;
+        // (a submission in flight may have read it through its slot, not reported yet: it goes once every submission so far is done, as the prune's do)
+        if (img_detach_locked_at(im, vka_fence_last() + 1)) { b -= sz; g_ahead_gone++; }
+    }
+    g_ahead_b = b;
+    if (g_ahead_budget) ahead_waiting();
+}
 static void write_tex(int id, VkCommandBuffer cb, VkWriteDescriptorSet *w, VkDescriptorImageInfo *ii, uint64_t *ready) {   // caller holds g_tmu; it is let go while the image is made
     treg_ent ent = g_treg[id], *e = &ent;
     if (e->img && VKA_ENV("DM_VK_IMG_UPGRADE", 1)) e->t.d.flags |= NVN_TEXTURE_FLAGS_IMAGE;   // an image registration is image intent (nvn_mtl.m image_prepare), with or without the texture's IMAGE flag
     // Eager (tex_eager: the pool reads not reported, DM_VK_POOL_FB=0, or DM_VK_EAGER_TEX=1): the slot's image is made here (and uploaded) when it is not made yet, as
     // before the port. Otherwise only an image already made is named, and a slot the GPU read through the pool while it held the null view (PFB_WANT, "Texture pool reads")
     // is made here as a first use: the image the read asked for
-    int want = g_pfb_st && (g_pfb_st[id] & PFB_WANT), eager = want || tex_eager();
+    int want = g_pfb_st && (g_pfb_st[id] & PFB_WANT), ahead = !want && ahead_can(id, e), eager = want || ahead || tex_eager();   // (ahead: "Pool images ahead of their first read")
     if (want) g_pfb_st[id] &= (uint8_t)~PFB_WANT;
     vka_img *im = NULL;
     if (eager) {
+        int filled = 1;
         pthread_mutex_unlock(&g_tmu);
         nvn_pool_use(1);
         g_first_sampled = !e->img;   // (a texture ID in the sampled table: a first use here is a sample, nvn2_sampled_content)
-        im = treg_dead(id, e) ? NULL : vka_tex_get(&e->t, cb);
+        im = treg_dead(id, e) || (ahead && !(filled = ahead_filled(&e->t))) ? NULL : vka_tex_get(&e->t, cb);
         g_first_sampled = 0;
         nvn_pool_use(0);
-        if (im) { pthread_mutex_lock(&g_tmu); im->holds++; pthread_mutex_unlock(&g_tmu); }
+        if (im || !filled) {
+            pthread_mutex_lock(&g_tmu);
+            if (im) im->holds++; else if (g_treg[id].t.serial == e->t.serial) ahead_wait(id, e->t.serial);
+            if (im && ahead && !im->ahead && !im->gpu_owned) { im->ahead = atomic_load(&im->last_frame); g_ahead_b += im->bytes; g_ahead_sub += im->bytes; g_ahead_n++; }
+            pthread_mutex_unlock(&g_tmu);
+        }
     } else {
         smap_ent *se = e->t.serial ? map_get(e->t.serial) : NULL;
         im = se ? se->im : NULL;
@@ -5011,6 +5095,7 @@ void vka_tex_prepare(VkCommandBuffer cb) {
             if (g_reup++ < 8) VLOG("texture serial %llu %ux%u format %#x flags %#x target %d: its storage changed, re-uploaded", (unsigned long long)im->serial, im->w, im->h, im->d.format, im->d.flags, im->d.target);
         }
     }
+    if (g_set) ahead_begin();   // ("Pool images ahead of their first read": the slot writes below may make some)
     nvn_pool_use(0);   // (write_tex takes it again for each ID, after letting g_tmu go: never twice on one thread)
     if (!g_set) { if (g_nswap) swap_old_sweep(0); g_ntd = g_nsd = 0; if (g_tdflag) memset(g_tdflag, 0, 1 << 20); if (g_sdflag) memset(g_sdflag, 0, 4096 * 4); pthread_mutex_unlock(&g_tmu); return; }
     enum { BATCH = 64 }; VkWriteDescriptorSet w[BATCH]; VkDescriptorImageInfo ii[BATCH]; int nw = 0;

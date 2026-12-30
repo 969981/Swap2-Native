@@ -74,6 +74,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	$(B)/t_android_imgmem
 	$(B)/t_android_imgdrain
 	$(B)/t_android_slotswap
+	$(B)/t_android_poolahead
 	$(B)/t_android_zshare
 	$(B)/t_android_bcdec
 	$(B)/t_android_placedkill
@@ -456,6 +457,10 @@ $(B)/t_android_shlib: t_android_shlib.c $(VKA)/vka_shlib.c $(VKA)/vka_shlib.h $(
 # The image memory blocks' extent allocator (vka_extents.h, vka_imgmem.c)
 $(B)/t_android_imgmem: t_android_imgmem.c $(VKA)/vka_extents.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_imgmem.c
+# Pool images made ahead of their first read: the budget (vka_poolahead.h; vka_tex.c "Pool images ahead of their first read")
+run: $(B)/t_android_poolahead
+$(B)/t_android_poolahead: t_android_poolahead.c $(VKA)/vka_poolahead.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_poolahead.c
 # Texture pool slots kept on the view they hold until a swapped image is filled (vka_slotswap.h; vka_tex.c "Pool slots keep the image the GPU still reads")
 run: $(B)/t_android_slotswap
 $(B)/t_android_slotswap: t_android_slotswap.c $(VKA)/vka_slotswap.h | $(B)
