@@ -215,3 +215,142 @@ HLE_FORCE("_ZN2nn5swkbd14InlineKeyboard12SetCursorPosEi", "inline keyboard: set 
 HLE_FORCE("_ZN2nn5swkbd14InlineKeyboard8GetImageEPvm", "inline keyboard image: none (returns false)", unsigned, h_ikb_GetImage, void *kb, void *buf, size_t n) { (void)kb; (void)buf; (void)n; return 0; }
 // The keyboard draws into a 1280 × 720 picture on hardware; Monster Hunter Rise makes three textures of this size for it (a 0 × 0 answer made its texture creation return null, then a null read at main+0x7713044)
 HLE_FORCE("_ZNK2nn5swkbd14InlineKeyboard13GetWindowSizeEPiS2_", "inline keyboard window size: 1280 × 720 as on hardware (no picture is ever delivered)", void, h_ikb_WinSize, const void *kb, int *w, int *h) { (void)kb; if (w) *w = 1280; if (h) *h = 720; }
+
+// ---------- ModelessKeyboard and the input method sessions it types into (nn::swkbd::ModelessKeyboard, nn::imf; Street Fighter 6, SDK 20) ----------
+// The successor of the inline keyboard. Initialize starts a resident applet as well (ModelessKeyboardImpl::Initialize -> applet::CreateLibraryApplet: a null read, the host has no applet proxy), Calc collects its results,
+// but its four callbacks carry nothing but the game's own pointer: {void *user}. The text goes through nn::imf: the game opens a session (ServiceId::Swkbd), passes it its controller, keyboard and touch states every frame
+// (PassHidStateSet) and answers its messages, from another thread than Calc's. The game keeps the text itself, as a text field does; the messages edit it. Offsets are bytes of UTF-8. The types, as the game handles
+// them (main+0xa239640): 1 asks for the selection (answered with SetSelection), 2 sets it, 3 asks for the text in a range (WriteText), 4 replaces the selection with a text the game fetches (ReadText), 5 begins a composition,
+// 6 ends it (the game cuts the text to its limit there; a text over the limit outside a composition is dropped or let through whole), 7 sets the composition's range.
+// Here: Appear, then Calc asks the game for its text (3), then the input box comes up with it (DM_KBD answers without one), the answer replaces the whole text as one composition (5 2 4 2 6),
+// and the confirmed (or cancelled) callback follows once the game has read every message. As with ShowKeyboard only the caller of Calc blocks while the box is up, and the guest clock runs.
+// Not hooked: ReadText with a third integer (its order is not known; no game seen uses it)
+typedef struct { uint8_t type, pad[7]; int32_t sel_start, sel_end, text_start, text_end, comp_start, comp_end; } imf_msg;
+_Static_assert(offsetof(imf_msg, sel_start) == 8 && offsetof(imf_msg, text_start) == 0x10 && offsetof(imf_msg, comp_end) == 0x1c && sizeof(imf_msg) == 0x20, "nn::imf::Message");
+enum { IMF_ASK_SELECTION = 1, IMF_SELECT, IMF_ASK_TEXT, IMF_INSERT, IMF_COMPOSE_BEGIN, IMF_COMPOSE_END, IMF_TEXT_MAX = 2048, IMF_UNIT = 0x800 };
+static struct { void *work; imf_msg q[8]; int n, at, drained, answered; char text[IMF_TEXT_MAX + 1], insert[IMF_TEXT_MAX + 1]; int insert_len; } g_imf;   // the newest session; drained: the game has seen the queue empty
+enum { MK_NONE, MK_APPEARING, MK_SHOWN, MK_DISAPPEARING, MK_HIDDEN };   // what Calc returns
+enum { MK_CB_INIT, MK_CB_FORCED, MK_CB_CONFIRMED, MK_CB_CANCELED, MK_CBS };
+enum { MK_IDLE, MK_ASK_TEXT, MK_BOX, MK_TELL };
+typedef struct { void *user; } mk_cb_arg;
+typedef void (*mk_cb)(const mk_cb_arg *);
+static struct { const void *kb; mk_cb cb[MK_CBS]; void *user[MK_CBS]; int state, phase, ticks, ok, init_due; } g_mk;   // one keyboard at a time, as on hardware
+static pthread_mutex_t g_mk_mu = PTHREAD_MUTEX_INITIALIZER;   // both of the above; never held in a callback or while the box is up
+
+static void imf_push(imf_msg m) { if (g_imf.n < 8) g_imf.q[g_imf.n++] = m; }
+static void imf_begin(void) { g_imf.n = g_imf.at = g_imf.drained = 0; }
+HLE_FORCE("_ZN2nn3imf13CreateSessionEPNS0_13SessionHandleERKNS0_9ServiceIdEPvm", "input method session: kept by the host, the modeless keyboard types into it", void, h_imf_Create, void **handle, const void *service, void *work, size_t n) {
+    (void)service; (void)n; pthread_mutex_lock(&g_mk_mu); memset(&g_imf, 0, sizeof g_imf); g_imf.work = work; pthread_mutex_unlock(&g_mk_mu);
+    if (handle) *handle = work;   // as the SDK's: the handle is the work buffer
+}
+HLE_FORCE("_ZN2nn3imf13DeleteSessionERKNS0_13SessionHandleE", "input method session closed", void, h_imf_Delete, void *const *handle) {
+    pthread_mutex_lock(&g_mk_mu); if (handle && g_imf.work == *handle) memset(&g_imf, 0, sizeof g_imf); pthread_mutex_unlock(&g_mk_mu);
+}
+HLE_FORCE("_ZN2nn3imf14IsSessionInUseERKNS0_13SessionHandleE", "input method session: messages left to read", unsigned, h_imf_InUse, void *const *handle) {
+    pthread_mutex_lock(&g_mk_mu); int r = g_imf.work && g_imf.work == *handle && g_imf.at < g_imf.n; pthread_mutex_unlock(&g_mk_mu); return (unsigned)r;
+}
+HLE_FORCE("_ZN2nn3imf11ReadMessageEPNS0_7MessageERKNS0_13SessionHandleE", "input method session: the next message of the modeless keyboard's text", unsigned, h_imf_Read, imf_msg *out, void *const *handle) {
+    int r = 0; memset(out, 0, sizeof *out);
+    pthread_mutex_lock(&g_mk_mu);
+    if (g_imf.work && g_imf.work == *handle) { if (g_imf.at < g_imf.n) { *out = g_imf.q[g_imf.at++]; r = 1; } else g_imf.drained = 1; }
+    pthread_mutex_unlock(&g_mk_mu);
+    return (unsigned)r;
+}
+HLE_FORCE("_ZN2nn3imf8ReadTextEPciRKNS0_13SessionHandleE", "input method session: the text of an insert message", int, h_imf_ReadText, char *out, int cap, void *const *handle) {
+    pthread_mutex_lock(&g_mk_mu);
+    int n = g_imf.work && g_imf.work == *handle ? g_imf.insert_len : 0; if (n > cap) n = cap;
+    if (n > 0) memcpy(out, g_imf.insert, (size_t)n);
+    pthread_mutex_unlock(&g_mk_mu);
+    return n > 0 ? n : 0;
+}
+HLE_FORCE("_ZN2nn3imf9WriteTextERKNS0_13SessionHandleEPKci", "input method session: the game's text, the input box's initial text", int, h_imf_WriteText, void *const *handle, const char *text, int n) {
+    pthread_mutex_lock(&g_mk_mu);
+    if (n < 0 || !text || !g_imf.work || g_imf.work != *handle) n = 0;
+    else {
+        int k = n > IMF_TEXT_MAX ? IMF_TEXT_MAX : n;
+        while (k < n && k > 0 && ((uint8_t)text[k] & 0xC0) == 0x80) k--;   // not through a character
+        memcpy(g_imf.text, text, (size_t)k); g_imf.text[k] = 0; g_imf.answered = 1;
+    }
+    pthread_mutex_unlock(&g_mk_mu);
+    return n;
+}
+HLE_FORCE("_ZN2nn3imf12SetSelectionERKNS0_13SessionHandleEii", "input method session: the game's selection (the input box edits the whole text)", void, h_imf_SetSelection, void *const *handle, int start, int end) { (void)handle; (void)start; (void)end; }
+// A HidStateSet is two units: the current states, then room for the filtered ones, which the SDK copies over the first and clears. The box takes no input from the game's controllers, so nothing is filtered out
+HLE_FORCE("_ZN2nn3imf15PassHidStateSetEPNS0_11HidStateSetERKNS0_13SessionHandleERKS1_", "input method session: controller, keyboard and touch states go through unchanged", void, h_imf_PassHid, uint8_t *out, void *const *handle, const uint8_t *in) {
+    (void)handle; if (!out) return;
+    if (out != in) memcpy(out, in, IMF_UNIT);
+    memset(out + IMF_UNIT, 0, IMF_UNIT);
+}
+#define IMF_IGNORE(mangled, cname, ...) HLE_FORCE(mangled, "input method session: no composition, user words or dictionaries on the host", void, cname, void *const *handle, __VA_ARGS__) { (void)handle; }
+IMF_IGNORE("_ZN2nn3imf20TerminateCompositionERKNS0_13SessionHandleE", h_imf_EndCompose, int unused)
+IMF_IGNORE("_ZN2nn3imf15EnableUserWordsERKNS0_13SessionHandleEi", h_imf_WordsOn, int n)
+IMF_IGNORE("_ZN2nn3imf16DisableUserWordsERKNS0_13SessionHandleE", h_imf_WordsOff, int unused)
+IMF_IGNORE("_ZN2nn3imf12SetUserWordsERKNS0_13SessionHandleEPKNS0_8UserWordEi", h_imf_SetWords, const void *w, int n)
+IMF_IGNORE("_ZN2nn3imf28EnableAdditionalDictionariesERKNS0_13SessionHandleEm", h_imf_DictsOn, uint64_t n)
+IMF_IGNORE("_ZN2nn3imf29DisableAdditionalDictionariesERKNS0_13SessionHandleE", h_imf_DictsOff, int unused)
+
+HLE_FORCE("_ZN2nn5swkbd16ModelessKeyboard10InitializeEPvm", "modeless keyboard: no applet started (the host has no applet proxy), reports success", unsigned, h_mk_Init, void *kb, void *work, size_t n) {
+    (void)n; if (!work) return 0;
+    pthread_mutex_lock(&g_mk_mu); int had = g_mk.kb == kb; const void *other = had ? NULL : g_mk.kb;
+    if (!had) { memset(&g_mk, 0, sizeof g_mk); g_mk.kb = kb; g_mk.init_due = 1; }
+    pthread_mutex_unlock(&g_mk_mu);
+    if (other) LOG("[RED] swkbd: modeless keyboard %p starts while %p is open: the host keeps the new one", kb, other);
+    return !had;
+}
+static void mk_close(const void *kb) { pthread_mutex_lock(&g_mk_mu); if (g_mk.kb == kb) memset(&g_mk, 0, sizeof g_mk); pthread_mutex_unlock(&g_mk_mu); }
+HLE_FORCE("_ZN2nn5swkbd16ModelessKeyboard8FinalizeEv", "modeless keyboard: no applet started, nothing to close", void, h_mk_Fin, void *kb) { mk_close(kb); }
+HLE_FORCE("_ZN2nn5swkbd16ModelessKeyboardD1Ev", "modeless keyboard destructor: no applet started, only clears the registration", void, h_mk_Dtor, void *kb) { mk_close(kb); }
+static void mk_set(const void *kb, int which, mk_cb fn, void *user) {
+    pthread_mutex_lock(&g_mk_mu); if (g_mk.kb == kb) { g_mk.cb[which] = fn; g_mk.user[which] = user; } pthread_mutex_unlock(&g_mk_mu);
+}
+#define MK_SET(mangled, cname, which) HLE_FORCE(mangled, "modeless keyboard: records the callback, called from Calc", void, cname, void *kb, mk_cb fn, void *user) { mk_set(kb, which, fn, user); }
+MK_SET("_ZN2nn5swkbd16ModelessKeyboard22SetInitializedCallbackEPFvPKNS0_14InitializedArgEEPv", h_mk_SetInit, MK_CB_INIT)
+MK_SET("_ZN2nn5swkbd16ModelessKeyboard25SetForcedFinalizeCallbackEPFvPKNS0_17ForcedFinalizeArgEEPv", h_mk_SetForced, MK_CB_FORCED)   // never called: no applet that could exit on its own
+MK_SET("_ZN2nn5swkbd16ModelessKeyboard25SetEntryConfirmedCallbackEPFvPKNS0_17EntryConfirmedArgEEPv", h_mk_SetConfirmed, MK_CB_CONFIRMED)
+MK_SET("_ZN2nn5swkbd16ModelessKeyboard24SetEntryCanceledCallbackEPFvPKNS0_16EntryCanceledArgEEPv", h_mk_SetCanceled, MK_CB_CANCELED)
+HLE_FORCE("_ZN2nn5swkbd16ModelessKeyboard6AppearERKNS0_19ModelessKeyboardArgE", "modeless keyboard appears: the next Calc calls ask for the text", unsigned, h_mk_Appear, void *kb, const void *arg) {
+    (void)arg; pthread_mutex_lock(&g_mk_mu); int r = g_mk.kb == kb && g_mk.state == MK_HIDDEN; if (r) g_mk.state = MK_APPEARING; pthread_mutex_unlock(&g_mk_mu);
+    return (unsigned)r;
+}
+HLE_FORCE("_ZN2nn5swkbd16ModelessKeyboard9DisappearEv", "modeless keyboard hidden on the next Calc", unsigned, h_mk_Disappear, void *kb) {
+    pthread_mutex_lock(&g_mk_mu); int r = g_mk.kb == kb && g_mk.state == MK_SHOWN; if (r) g_mk.state = MK_DISAPPEARING; pthread_mutex_unlock(&g_mk_mu);
+    return (unsigned)r;
+}
+int swkbd_modeless_calc(const void *kb, swkbd_input_fn input) {
+    char text[IMF_TEXT_MAX + 1]; text[0] = 0; int box = 0, call = -1, late = 0; mk_cb fn = NULL; mk_cb_arg a = {0};
+    pthread_mutex_lock(&g_mk_mu);
+    if (g_mk.kb != kb) { pthread_mutex_unlock(&g_mk_mu); return MK_NONE; }
+    if (g_mk.init_due) { g_mk.init_due = 0; g_mk.state = MK_HIDDEN; call = MK_CB_INIT; }
+    else if (g_mk.state == MK_APPEARING) {
+        g_mk.state = MK_SHOWN; g_mk.phase = MK_ASK_TEXT; g_mk.ticks = 0;
+        imf_begin(); g_imf.answered = 0; g_imf.text[0] = 0; imf_push((imf_msg){.type = IMF_ASK_TEXT, .text_end = IMF_TEXT_MAX});
+    }
+    else if (g_mk.state == MK_DISAPPEARING) { g_mk.state = MK_HIDDEN; g_mk.phase = MK_IDLE; }
+    else if (g_mk.state == MK_SHOWN && g_mk.phase == MK_ASK_TEXT && (g_imf.answered || !g_imf.work || ++g_mk.ticks > 100)) { g_mk.phase = MK_BOX; box = 1; snprintf(text, sizeof text, "%s", g_imf.text); }
+    else if (g_mk.state == MK_SHOWN && g_mk.phase == MK_TELL && (g_imf.drained || !g_imf.work || (late = ++g_mk.ticks > 300))) { g_mk.phase = MK_IDLE; call = g_mk.ok ? MK_CB_CONFIRMED : MK_CB_CANCELED; }
+    if (call >= 0) { fn = g_mk.cb[call]; a.user = g_mk.user[call]; }
+    pthread_mutex_unlock(&g_mk_mu);
+    if (late) LOG("[RED] swkbd: modeless keyboard %p: the game did not read the text's messages; the keyboard closes without them", kb);
+    if (box) {
+        char out[IMF_TEXT_MAX + 1]; const char *script = getenv("DM_KBD");
+        int r = script ? (snprintf(out, sizeof out, "%s", script), 1) : input("", "", "", text, 0, out, sizeof out);
+        LOG("swkbd: modeless keyboard %p initial '%s' → %s%s%s", kb, text, r > 0 ? "OK '" : "cancel", r > 0 ? out : "", r > 0 ? "'" : "");
+        pthread_mutex_lock(&g_mk_mu);
+        if (g_mk.kb == kb && g_mk.state == MK_SHOWN && g_mk.phase == MK_BOX) {   // still up: another thread may have closed it meanwhile
+            g_mk.phase = MK_TELL; g_mk.ticks = 0; g_mk.ok = r > 0; imf_begin();
+            if (r > 0) {
+                int n = g_imf.insert_len = (int)strlen(out), old = (int)strlen(g_imf.text); memcpy(g_imf.insert, out, (size_t)n);
+                imf_push((imf_msg){.type = IMF_COMPOSE_BEGIN});
+                imf_push((imf_msg){.type = IMF_SELECT, .sel_end = old});
+                imf_push((imf_msg){.type = IMF_INSERT, .text_end = n});
+                imf_push((imf_msg){.type = IMF_SELECT, .sel_start = n, .sel_end = n});
+                imf_push((imf_msg){.type = IMF_COMPOSE_END});
+            }
+        }
+        pthread_mutex_unlock(&g_mk_mu);
+    }
+    if (fn) fn(&a);   // guest code, on the guest thread that called Calc (as on hardware); it calls Disappear
+    pthread_mutex_lock(&g_mk_mu); int st = g_mk.kb == kb ? g_mk.state : MK_NONE; pthread_mutex_unlock(&g_mk_mu);
+    return st;
+}
+HLE_FORCE_BIG("_ZN2nn5swkbd16ModelessKeyboard4CalcEv", "modeless keyboard update: the input box, the text's messages and the game's callbacks; returns the keyboard state", int, h_mk_Calc, void *kb) { return swkbd_modeless_calc(kb, front_text_input); }

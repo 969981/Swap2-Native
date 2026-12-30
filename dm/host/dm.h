@@ -116,7 +116,8 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_SEAD_RATE = 27,                                             // sead's frame-rate controller's sdiv of 60 by its interval: N, M, C in the upper bits (nso_code.py sead_find, hle_fpslock.c sead_rate)
        OBS_SEAD_LOCKED = 28,                                           // the same controller's locked path, its load of the stored rate: C and the rate's offset / 4 in the upper bits (nso_code.py sead_locked)
        OBS_SEAD_STEP = 29,                                             // the framework's store of its floating-point step in sixtieths of a second (str s0: nso_code.py sead_step_find, hle_fpslock.c sead_step; Banana Native dfcc464b numbers it 47)
-       OBS_MAX = 30 };
+       OBS_RE_STEPS = 30,                                              // Street Fighter 6's fight turning its real-time stepping off (strh w8: its profile's patches.py, hle_fpslock.c re_steps)
+       OBS_MAX = 31 };
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));

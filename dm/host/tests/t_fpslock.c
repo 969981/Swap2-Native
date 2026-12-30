@@ -93,6 +93,11 @@ static void check(int which) {
     } else if (which == 23 || which == 24) {   // a main with no frame step and no limiter the host writes (Pokopia's): the cap by pacing presents; 24: DM_FPS_PACE=0
         strcpy(g_mod[0].build_id, "76a489f3bd3642fa5e18bd83d32c98ba");
         if (which == 24) setenv("DM_FPS_PACE", "0", 1);
+    } else if (which == 25) {   // Street Fighter 6: a frame limit the game takes whole 1/60 s steps from
+        strcpy(g_mod[0].build_id, "faba45b8f2817e968f036338175a158f");
+        *(uintptr_t *)(base + 0x11ba87d8) = (uintptr_t)object;
+        f = (float *)(object + 0x43c); *f = 60;
+        setenv("DM_FPS_TARGET", "0", 1);
     } else if (which >= 9) {   // the present interval alone (UE 4.18's nvn.SyncInterval); 12: a main the rewriter found no variable in
         strcpy(g_mod[0].build_id, "0123456789abcdef0123456789abcdef");
         if (which != 12) cvar("nvn.SyncInterval", 0x8adca10);
@@ -102,7 +107,7 @@ static void check(int which) {
     if (which == 17) setenv("DM_FPS_TARGET", "30", 1);
     if (which == 18) setenv("DM_FPS_TARGET", "0", 1);
     if (which == 19) setenv("DM_FPS_TARGET", "15", 1);   // a saved cap the controller cannot hold (4 vsyncs, its maximum 3)
-    int engine = which != 3 && which != 12 && which < 17;   // 17-19: a floor does not fix the rate, so presentation keeps the game's interval   // a limiter the host writes: any but another build's main (3) and a main the rewriter found no Unreal variable in (12)
+    int engine = which != 3 && which != 12 && (which < 17 || which == 25);   // 17-19: a floor does not fix the rate, so presentation keeps the game's interval   // a limiter the host writes: any but another build's main (3) and a main the rewriter found no Unreal variable in (12)
     if (which & 1) assert(dm_fps_lock_engine() == engine);   // the graphics layer's present cap may ask before the first present (the acquire)
     dm_fps_lock_tick();
     assert(dm_fps_lock_engine() == engine);
@@ -177,6 +182,12 @@ static void check(int which) {
     } else if (which == 23) {
         assert(dm_fps_lock_paced() && !dm_fps_lock_floor() && writes == 0);
         assert(dm_fps_lock_rates() == (1 | 2 | 4 | 32 | 64));   // 15, 20, 30, 60, and bit 6: paced by presents alone
+    } else if (which == 25) {
+        assert(*f == 60 && writes == 0 && dm_fps_lock_rates() == (1 | 2 | 4 | 32));   // 40 and 45 are not whole steps: not offered
+        dm_fps_target_set(30, "test"); dm_fps_lock_tick(); assert(*f == 30 && writes == 1);
+        *f = 60; dm_fps_lock_tick(); assert(*f == 30 && writes == 2);   // the game sets its own again (a new flow)
+        dm_fps_target_set(0, "test"); dm_fps_lock_tick(); assert(*f == 60 && writes == 3);
+        dm_fps_target_set(45, "test"); dm_fps_lock_tick(); assert(*f == 60 && writes == 3);   // asked anyway: left as the game sets it
     } else if (which == 24) assert(!dm_fps_lock_paced() && dm_fps_lock_rates() == 0);
     else assert(sync[0] == 2 && sync[1] == 2 && writes == 0);
     munmap(base, len);
@@ -198,6 +209,23 @@ static double run(double fps, int frames, int *lo, int *hi) {   // frames at a s
     }
     return game;
 }
+// Street Fighter 6's fight (re_steps): real-time stepping kept on in fights against the console or on one console, left as the game sets it in every other mode and with the switch off
+static void re_steps_check(void) {
+    static uint64_t st[16], rule[4]; size_t len = 0xd12b000;
+    uint8_t *b = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); assert(b != MAP_FAILED);
+    g_nmod = 1; strcpy(g_mod[0].name, "main"); g_mod[0].base = b;
+    uint64_t r[31] = {0};
+    r[8] = 0x100; re_steps_at(r); assert(r[8] == 0x100);   // no fight set up yet
+    *(uint64_t **)(b + 0xd12acf8) = st; st[12] = (uint64_t)(uintptr_t)rule;
+    for (int mode = -1; mode < 40; mode++) {
+        *(int32_t *)&rule[3] = mode; r[8] = 0x100; re_steps_at(r);
+        assert(r[8] == ((mode >= 1 && mode <= 8) || (mode >= 20 && mode <= 22) ? 0x101u : 0x100u));
+    }
+    *(int32_t *)&rule[3] = 4; r[8] = 1; re_steps_at(r); assert(r[8] == 1);   // not the store that turns it off
+    nxhost_fps_decouple_set(0); r[8] = 0x100; re_steps_at(r); assert(r[8] == 0x100); nxhost_fps_decouple_set(1);
+    re_steps_at(r); assert(r[8] == 0x101);
+    atomic_store(&g_decouple, -1); munmap(b, len);   // unset again: the next check reads DM_FPS_DECOUPLE
+}
 static void sead_rate_check(void) {
     int lo, hi;
     for (int k = 0; k <= 71; k++) {   // 10 to 59.7 at awkward rates (steps of 0.7): the game's time follows real time within one frame's step
@@ -212,6 +240,7 @@ static void sead_rate_check(void) {
     uint64_t r[30] = {0}; r[8] = 60; r[21] = 0; memset(&g_sr, 0, sizeof g_sr);   // no interval (0): the game's own division, untouched
     sead_rate_at(r, 8 | 21 << 5 | 20 << 10, at(1)); atomic_fetch_add(&g_presents, 1); sead_rate_at(r, 8 | 21 << 5 | 20 << 10, at(1.05)); assert(r[8] == 60);
     r[21] = 1; atomic_fetch_add(&g_presents, 2); sead_rate_at(r, 8 | 21 << 5 | 20 << 10, at(1.15)); assert(r[8] == 20);   // two presents in 0.1 s since the last call: 20 fps, not 10
+    re_steps_check();
     assert(g_sead_gate == sead_rate);   // the callback the gate number reaches
     // On and off: DM_FPS_DECOUPLE=0 at start, then the in-game panel live (nxhost_fps_decouple_set); off leaves the dividend at 60
     const int P = 8 | 21 << 5 | 20 << 10;
@@ -253,7 +282,7 @@ int main(void) {
     if (!bss) { check_frostbite_bss(); _exit(0); }
     int bss_status; assert(waitpid(bss, &bss_status, 0) == bss && WIFEXITED(bss_status) && !WEXITSTATUS(bss_status));
     // Each process starts the production one-time initialization with a fresh build and target.
-    for (int i = 0; i < 25; i++) {
+    for (int i = 0; i < 26; i++) {
         pid_t p = fork(); assert(p >= 0);
         if (!p) { check(i); _exit(0); }
         int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);

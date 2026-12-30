@@ -71,6 +71,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** it reports an empty list with success: the game turns a failure into an error for the error applet (`main+0x8ff9f0`). The overload with a `Uid` keeps reporting a failure, which [DRAGON QUEST XI S](../../dm/games/01006C300E9F0000/README.md) takes as it is ([Account, friends, play data and Nintendo Account calls](#account-friends-play-data-and-nintendo-account-calls)).
 - **Found on:** [DARK SOULS: REMASTERED](../../dm/games/01004AB00A260000/README.md) (SDK 4.5.0, the oldest so far; one boot).
 
+### `friends::AsyncContext::Cancel` on a cut context, and the other unhooked `friends` calls
+
+- **Symptom:** `[RED] ArbitrateLock: the lock word 0x719201ff at ... names no thread (owner handle 0x319201ff, ...): answered InvalidHandle`, then `game called nn::diag abort: Result 0xe401, call site sdk+0x151edc` from a game thread at start-up; with the PAC bits stripped, the abort's `bt` runs `nn::os::LockMutex` ← `nn::friends::AsyncContext::Cancel` ← the game ← `nn::os::detail::ThreadManager::CreateThread`'s thread entry.
+- **Cause:** `hle_friends.c` cuts `AsyncContext`'s constructor (it writes no memory), but `AsyncContext::Cancel` ran the SDK's own, which locks the mutex at the context's start: its owner word was whatever the game's memory held, which names no thread, so `svcArbitrateLock` answered `InvalidHandle` (0xe401) as Horizon does and the SDK aborted. Several other `friends` imports had no hook either and would open `friend:u` themselves: the forms without a `Uid` of `EnsureFriendListAvailable`, `CheckFriendListAvailability`, `GetProfileList`, `UpdateFriendInfo`, `DeclareOpen` / `DeclareCloseOnlinePlaySession` and `UserPresence::Initialize`, both forms of `Ensure` / `CheckBlockedUserListAvailability`, `Friend::Update`, `Profile::GetProfileImageUrl` (which opens the service in SDK 21) and the `NetworkServiceAccountId` forms of `GetFriendList`.
+- **Fix:** all of them are taken over, ported from upstream nxnative `977f5cab3a`, `dc670d354c` and `de724c76d2`, with this host's offline policy: `Cancel` succeeds (no request); `Ensure*`, profile and friend queries, the play sessions and presence fail at once; `Check*Availability` reports unavailable with success; `GetProfileImageUrl` gives an empty URL with success; the friend-ID lists are empty with success, as Horizon reads them from the local cache offline. Bound to the SDK symbols, no title or build gate.
+- **Check:** list a game's unhooked `nn::friends` imports ([Listing a game's unhooked imports before they are met](#listing-a-games-unhooked-imports-before-they-are-met)): what remains for STREET FIGHTER 6 are the in-memory getters and constructors of `Friend`, `Profile` and `FriendPresence`.
+- **Found on:** [STREET FIGHTER 6](../../dm/games/040078001CCF6000/README.md) (SDK 20.5.15, Android, 2026-12-29: the first run on the POCO aborted about a second after the swap chain was made); upstream found the blocked-user calls on SUPER BOMBERMAN R 2 (SDK 14.3.0) and `GetProfileImageUrl` on The Binding of Isaac: Afterbirth+.
+
 ### SDK 6's `account::OpenPreselectedUser` returns a Result
 
 - **Symptom:** the first loading screen never ends; `DM_FS=1` shows `save:/system` "not found" and no `fs mount save`.
@@ -526,6 +534,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** the inline keyboard is a resident library applet whose results arrive through `Calc`.
 - **Fix:** `hle_swkbd.c` takes over every entry that touches the applet: `Appear` arms a request, and the next `Calc` asks for the text the way `ShowKeyboard` does (`DM_KBD`, else the front end's input box) and hands it to the game's changed-string and enter callbacks, or calls its cancel callback; `GetImage` reports no picture. `GetImageMemoryRequirement` is not a pure computation: it asks vi, hence the `vi::GetIndirectImageMemoryRequirement` hook ([vi layer and display calls without vi service objects](#vi-layer-and-display-calls-without-vi-service-objects)).
 - **Found on:** [Super Mario 3D World + Bowser's Fury](../../dm/games/010028600EBDA000/README.md).
+
+### The modeless keyboard and input method sessions
+
+- **Symptom:** the game closes when a text field is opened: null read in `sdk` under `applet::CreateLibraryApplet` ← `swkbd::detail::ModelessKeyboardImpl::Initialize` (Street Fighter 6, World Tour's "Change Name": `sig=11 addr=0`, `sdk+0x1c8240`).
+- **Cause:** `swkbd::ModelessKeyboard`, the inline keyboard's successor in newer SDKs, starts a resident library applet, and the host has no applet proxy. Its callbacks carry no text. The text goes through an input method session (`nn::imf`, `ServiceId::Swkbd`), a service the host does not have either: the keyboard sends messages (ask for the text, select, insert, begin and end a composition) and the game edits its own text with them, often on another thread than the one that calls `Calc`.
+- **Fix:** general, `hle_swkbd.c` takes over both by symbol. After `Appear`, `Calc` asks the game for its text, shows the front end's input box with it (`DM_KBD` answers without one), sends the answer as one composition that replaces the whole text (so that the game applies its own length limit), and makes the confirmed or cancelled callback once the game has read every message. `PassHidStateSet` returns the controller states unchanged. Not taken over: `ModelessKeyboardForWebBrowser` and the `ReadText` with an offset (no game seen uses them).
+- **Found on:** [Street Fighter 6](../../dm/games/040078001CCF6000/README.md).
+- **Check:** `t_swkbd_modeless` (`dm/host/tests`).
 
 ### Inline keyboard window size, setters and callbacks
 
