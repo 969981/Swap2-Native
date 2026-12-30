@@ -2383,14 +2383,30 @@ void vka_pso_warm_progress(unsigned out[2]) {
 // The frame path waits for another thread making the same key (caller holds g_mu). A prewarm thread runs at nice 10, under the game's threads, so the frame waited for a
 // low-priority build (a priority inversion, worse than making it itself): that thread is raised to the waiter's priority for the rest of its build (pw_main puts itself back
 // at nice 10 before its next key)
-// DM_VK_PSO_WAIT_MS=<ms> (live; default 0 = the frame waits until the pipeline is there, as before): with DM_VK_PSO_ASYNC, a draw whose pipeline is being made waits at most that
+// DM_VK_PSO_WAIT_MS=<ms> (live; default 200 since 2026-12-30, 0 = the frame waits until the pipeline is there, the default before): with DM_VK_PSO_ASYNC, a draw whose pipeline is being made waits at most that
 // long in all, counted from its first draw, then is skipped until it is there; a draw whose absence costs one frame of itself alone (vkpg_draw_waits 0) does not wait (Banana
 // Native #660, MIT, whose default is 200). g_gw_ms, the replay thread's: -1 no bound, 0 no wait, else the bound
-static _Thread_local int g_gw_ms = -1; static _Atomic uint64_t g_gw_waits, g_gw_ns, g_gw_over;
+// DM_VK_PSO_FRAME_WAIT_MS=<ms> (live; default DM_VK_PSO_WAIT_MS): the bound per frame, over all its draws. The bound per draw alone let one frame wait for each of its
+// entries in turn: Resident Evil Requiem on a cold cache (POCO, Swap2-Turnip, 2026-12-30) met 15 new pipelines in a frame and waited 6.5 s with DM_VK_PSO_WAIT_MS=200, and
+// frames of 2-3 s stayed common; with both at 200 the same cold start waited at most 200 ms a frame and reached the street (the unbounded default froze one frame
+// 44 s and a Redmagic 11 Air player's game for minutes). Once a frame has spent it, its later draws whose pipeline is being made are skipped as those past their own bound are. 0 = no bound per frame
+static _Thread_local int g_gw_ms = -1; static _Atomic uint64_t g_gw_waits, g_gw_ns, g_gw_over, g_gw_frame_cut;
+static _Atomic uint64_t g_gw_epoch;   // frames begun (vka_pso_frame_begin, from mtl_set_frame)
+static _Thread_local uint64_t g_gw_frame_left, g_gw_seen = UINT64_MAX;   // the waiting thread's: nanoseconds its frame may still wait, UINT64_MAX = no bound per frame; the frame they are for
+void vka_pso_frame_begin(void) { atomic_fetch_add_explicit(&g_gw_epoch, 1, memory_order_relaxed); }
 static void bounded_wait(gval *g) {   // caller holds g_mu
     uint64_t t0 = now_ns(); if (!g->t0) g->t0 = t0;
     uint64_t end = g->t0 + (uint64_t)g_gw_ms * 1000000ull;
     if (!g_gw_ms || t0 >= end) return;
+    uint64_t ep = atomic_load_explicit(&g_gw_epoch, memory_order_relaxed);
+    if (ep != g_gw_seen) {   // a new frame: its budget starts whole
+        int w = VKA_ENV("DM_VK_PSO_FRAME_WAIT_MS", -1); if (w < 0) w = g_gw_ms;
+        g_gw_seen = ep; g_gw_frame_left = w > 0 ? (uint64_t)w * 1000000ull : UINT64_MAX;
+    }
+    if (g_gw_frame_left != UINT64_MAX) {
+        if (!g_gw_frame_left) { atomic_fetch_add(&g_gw_frame_cut, 1); return; }
+        if (end - t0 > g_gw_frame_left) end = t0 + g_gw_frame_left;
+    }
     atomic_fetch_add(&g_demand_waiters, 1);
     if (g->tid > 0) { errno = 0; int me = getpriority(PRIO_PROCESS, 0); if (!(me == -1 && errno)) setpriority(PRIO_PROCESS, (id_t)g->tid, me); }
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
@@ -2398,7 +2414,9 @@ static void bounded_wait(gval *g) {   // caller holds g_mu
     while (g->busy && pthread_cond_timedwait(&g_busy_cv, &g_mu, &ts) != ETIMEDOUT) {}
     if (g->busy) atomic_fetch_add(&g_gw_over, 1);
     atomic_fetch_sub(&g_demand_waiters, 1); vkc_wake(&g_warm_gate); gate_wake();
-    atomic_fetch_add(&g_gw_waits, 1); atomic_fetch_add(&g_gw_ns, now_ns() - t0); atomic_fetch_add(&g_pw_wait_ns, now_ns() - t0);
+    uint64_t dt = now_ns() - t0;
+    if (g_gw_frame_left != UINT64_MAX) g_gw_frame_left = dt >= g_gw_frame_left ? 0 : g_gw_frame_left - dt;
+    atomic_fetch_add(&g_gw_waits, 1); atomic_fetch_add(&g_gw_ns, dt); atomic_fetch_add(&g_pw_wait_ns, dt);
 }
 static void busy_wait(gval *g) {
     if (g_gw_ms >= 0) { bounded_wait(g); return; }
@@ -2518,10 +2536,10 @@ void vka_pso_async_line(char *out, size_t n) {
     uint64_t cn = g_as_cheap_n, on = g_as_old_n; double cl = cn ? g_as_lat_cheap_ns / 1e6 / cn : 0.0, ol = on ? g_as_lat_old_ns / 1e6 / on : 0.0;
     pthread_mutex_unlock(&g_as_mu);
     snprintf(out, n, "asynchronous: %llu queued, %llu made (%llu of them linked from parts without the gate; %.0f ms in all, longest wait from the miss %.0f ms), deepest queue %d, draws skipped waiting %llu; "
-             "waited for at most DM_VK_PSO_WAIT_MS %llu (%.0f ms, %llu not there in time); background compiles %d at once (%s), their gate held the frame's %.0f ms and the speculative ones %.0f ms; "
+             "waited for at most DM_VK_PSO_WAIT_MS %llu (%.0f ms, %llu not there in time, %llu not waited for once the frame spent DM_VK_PSO_FRAME_WAIT_MS); background compiles %d at once (%s), their gate held the frame's %.0f ms and the speculative ones %.0f ms; "
              "taken %s: %llu cheapest (mean wait %.0f ms), %llu oldest (mean wait %.0f ms)",
              (unsigned long long)atomic_load(&g_as_queued), (unsigned long long)atomic_load(&g_as_made), (unsigned long long)atomic_load(&g_as_fetched), atomic_load(&g_as_ns) / 1e6, atomic_load(&g_as_lat_max_ns) / 1e6,
-             atomic_load(&g_as_depth_max), (unsigned long long)atomic_load(&g_as_skips), (unsigned long long)atomic_load(&g_gw_waits), atomic_load(&g_gw_ns) / 1e6, (unsigned long long)atomic_load(&g_gw_over), atomic_load(&g_gate_slots), pso_overlap() ? "ungated: DM_VK_PREWARM_OVERLAP=1"
+             atomic_load(&g_as_depth_max), (unsigned long long)atomic_load(&g_as_skips), (unsigned long long)atomic_load(&g_gw_waits), atomic_load(&g_gw_ns) / 1e6, (unsigned long long)atomic_load(&g_gw_over), (unsigned long long)atomic_load(&g_gw_frame_cut), atomic_load(&g_gate_slots), pso_overlap() ? "ungated: DM_VK_PREWARM_OVERLAP=1"
              : gate_apart() ? "by memory, DM_VK_PSO_SLOTS, the frame's apart" : "by memory, DM_VK_PSO_SLOTS, shared: DM_VK_PSO_FRAME_APART=0",
              atomic_load(&g_gate_frame_wait_ns) / 1e6, atomic_load(&g_gate_spec_wait_ns) / 1e6,
              g_as_order > 0 ? "least cost first, the oldest in turn (DM_VK_PSO_ORDER)" : "in arrival order (DM_VK_PSO_ORDER=0)",
@@ -2687,7 +2705,7 @@ static inline VkPipeline gval_use(gval *g) {
 }
 VkPipeline vka_gfx_pipeline(vka_shader *const sh[VKA_NSTAGE], const vka_layout *lay, const vka_gkey *k, int waits) {
     static gkey_full fk, last; static gval *last_g;
-    { int w = VKA_ENV("DM_VK_PSO_WAIT_MS", 0); g_gw_ms = w <= 0 || sh[7] || as_threads() <= 0 ? -1 : waits ? w : 0; }   // (a mesh pipeline is never made in the background)
+    { int w = VKA_ENV("DM_VK_PSO_WAIT_MS", 200); g_gw_ms = w <= 0 || sh[7] || as_threads() <= 0 ? -1 : waits ? w : 0; }   // (a mesh pipeline is never made in the background)
     prep_wait();   // (the boot hold: one atomic load when it is not running)
     // With vertex input dynamic state the key's static vertex input (va, vb: two thirds of it) stays zero: only what comes before it is hashed and compared with the
     // previous draw's key (draws in a row often share their pipeline). The entry's pipeline is read at each draw: the optimized one replaces a linked one in place

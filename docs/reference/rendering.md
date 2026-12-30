@@ -2046,15 +2046,15 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 
 - **Symptom:** (Android) the first run in an area stalls for seconds while the pipelines its draws need are made on the asynchronous threads (`DM_VK_PSO_ASYNC`).
 - **Cause:** this replay's draws wait for their pipeline, because a skipped draw may fill a persistent target (a shadow map, a lighting buffer) that the game does not draw again.
-- **Fix:** opt-in, after Banana Native #660 (MIT), which came from the other side (its draws were skipped): `DM_VK_PSO_WAIT_MS=<ms>` bounds that wait and skips at once only the draws whose absence costs one frame of themselves alone (a blended single-target draw on a full-size target, no memory, depth / stencil or discard side effects). `DM_VK_PREWARM_ORDER=1` is #697's prewarm order (graphics before compute). Both are off by default until measured.
-- **Check:** open: a cold start with each on the phone.
-- **Found on:** Banana Native, [Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
+- **Fix:** after Banana Native #660 (MIT), which came from the other side (its draws were skipped): `DM_VK_PSO_WAIT_MS=<ms>` bounds that wait and skips at once only the draws whose absence costs one frame of themselves alone (a blended single-target draw on a full-size target, no memory, depth / stencil or discard side effects). A bound per draw alone let one frame wait for each of its new pipelines in turn, so `DM_VK_PSO_FRAME_WAIT_MS` (default: the same value) bounds the wait of the whole frame: once it is spent, the frame's later draws whose pipeline is still being made are skipped too (`vka_pso.c` bounded_wait, a frame epoch from `mtl_set_frame`). Both default to 200 ms since 2026-12-30; `DM_VK_PSO_WAIT_MS=0` is the old behaviour (every draw waits). `DM_VK_PREWARM_ORDER=1` is #697's prewarm order (graphics before compute), still off.
+- **Check:** Resident Evil Requiem on the POCO, Swap2-Turnip, cold cache (2026-12-30): unbounded, one frame waited 44.3 s and the game was still loading after 100 s (a Redmagic 11 Air player's freeze); 200 ms a draw only, frames still summed 2-6.5 s of waits; 200 ms a draw and a frame, no frame waited more than 200 ms and the save reached the street. Open: a game whose persistent target (drawn once) loses a skipped draw on a cold start.
+- **Found on:** Banana Native, [Ocarina of Time](../../dm/games/0400486024DEC000/README.md), [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md).
 
 ### A 2D layer skipped for a background pipeline is missing from a copied picture (Android)
 
-- **Symptom:** (Android, `DM_VK_PSO_ASYNC` with `DM_VK_PSO_WAIT_MS` above 0, not the default) a full-screen menu keeps the screen before it as its background for as long as it is shown, on a start whose pipeline cache lacks the menu's pipelines.
+- **Symptom:** (Android, `DM_VK_PSO_ASYNC` with `DM_VK_PSO_WAIT_MS` above 0, the default since 2026-12-30) a full-screen menu keeps the screen before it as its background for as long as it is shown, on a start whose pipeline cache lacks the menu's pipelines.
 - **Cause:** the game composes the background once and copies it. One layer's pipeline was still being made, `vkpg_draw_waits` let that blended draw be skipped, and the copy kept what was under it.
-- **Fix:** a colour draw that no depth test limits (none, no depth target, or one that always passes) waits for its pipeline (`vka_psogate.h` `vkpg_draw_waits`; Banana Native bdb89cb2, MIT). Blended draws that test depth are still skipped. With `DM_VK_PSO_WAIT_MS=0`, the default here, every draw waits and nothing changes.
+- **Fix:** a colour draw that no depth test limits (none, no depth target, or one that always passes) waits for its pipeline (`vka_psogate.h` `vkpg_draw_waits`; Banana Native bdb89cb2, MIT). Blended draws that test depth are still skipped. With `DM_VK_PSO_WAIT_MS=0` every draw waits and nothing changes.
 - **Check:** `t_android_psogate` (dm/host/tests). Not run on a phone here.
 - **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md#found-on-this-game) (Banana Native's report: the route map before a Grand Prix).
 

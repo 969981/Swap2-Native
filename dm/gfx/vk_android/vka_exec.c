@@ -258,7 +258,7 @@ static uint64_t g_job_frame; static int g_job_frame_set;   // the frame of the s
 void vka_exec_sub_frame(uint64_t f) { g_job_frame = f; g_job_frame_set = 1; }
 uint64_t vka_frame_start_ns(uint64_t f) { unsigned k = f % 64; return atomic_load(&g_fstart_f[k]) == f ? atomic_load(&g_fstart[k]) : 0; }   // now_ns; 0 = not known (vka_perf.c)
 void mtl_set_frame(uint64_t f) {
-    g_frame = f; vka_ctl_frame(f);
+    g_frame = f; vka_ctl_frame(f); vka_pso_frame_begin();
     { if (atomic_load_explicit(&vka_synclog_n, memory_order_relaxed) > 0) VLOG("sync frame %llu begins at %.2f ms", (unsigned long long)f, (now_ns() % 1000000000000ull) / 1e6); }
     static uint64_t f0, d0, rp0, b0, ub0, s0, r0, o0, pc0, ch0, tb0, ab0;
     int on = VKA_ENV("DM_VK_STATS", 1) != 0;
