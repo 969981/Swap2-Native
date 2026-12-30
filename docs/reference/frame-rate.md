@@ -587,6 +587,15 @@ Frame pacing: the host's frame step, engine frame limiters, present intervals an
 - **Check:** `dm/tools/tests/test_vk_floor_latch.py` compiles the floor's block of `vka_dev.c` and drives it through calm stretches and bursts: each hold under 120 frames (host DCVS) and back at 0 within 600 frames (stepped); a failed drop still holds 250 frames or more. The old code fails it.
 - **Found on:** peanuts-native's AYN Thor (Adreno 740, host DCVS, Turnip). Only reached with `DM_VK_GPU_FLOOR_AUTO=1` here.
 
+### A fixed-step RE Engine fight runs slow under a paced cap
+
+- **Symptom:** a fighting game's round timer and moves run in slow motion whenever the game draws fewer than 60 frames a second, exactly half speed at a 30 fps cap; frame generation adds pictures and not speed.
+- **Cause:** the fight steps by 1/60 s and does not measure time. How many steps a drawn frame takes comes from `via.Application`: `round(BaseFps / MaxFps)` while its `FixedFrameRate` is set. A cap that only paces the presents leaves `MaxFps` at 60, so each frame still takes one step.
+- **Fix:** a row for the build in `hle_fpslock.c` writes the cap into `MaxFps`, the engine's own frame limit (a float behind a global of main, `BaseFps` 4 bytes before it). Its scale of 60 marks a limit the game takes whole steps from: only the rates that divide 60 are held and offered.
+- **Finding the field in another build:** main holds the engine's type database (magic `TDB`), which names every type and method. The methods' code offsets in it are zero in the file and filled in when the game starts, so read the table from the running game, then disassemble `via.Application.set_MaxFps`: it loads the global and stores the float.
+- **Check:** `t_fpslock` case 25 (the cap, the game writing its own again, the cap removed, 45 refused). In the game, the round timer against the clock.
+- **Found on:** [Street Fighter 6](../../dm/games/040078001CCF6000/README.md#android). Monster Hunter Rise has the same limit, but steps by the time that passed.
+
 ### Shin'en engine runs at half speed under a 30 fps cap
 
 - **Symptom:** setting `DM_FPS_TARGET=30` (upstream also `DM_FPS_LIMIT=30`, a host frame limiter this fork does not have) slows Fast Fusion to roughly half speed (~0.5×) instead of pacing at full game speed.

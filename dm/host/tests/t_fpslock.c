@@ -93,6 +93,11 @@ static void check(int which) {
     } else if (which == 23 || which == 24) {   // a main with no frame step and no limiter the host writes (Pokopia's): the cap by pacing presents; 24: DM_FPS_PACE=0
         strcpy(g_mod[0].build_id, "76a489f3bd3642fa5e18bd83d32c98ba");
         if (which == 24) setenv("DM_FPS_PACE", "0", 1);
+    } else if (which == 25) {   // Street Fighter 6: a frame limit the game takes whole 1/60 s steps from
+        strcpy(g_mod[0].build_id, "faba45b8f2817e968f036338175a158f");
+        *(uintptr_t *)(base + 0x11ba87d8) = (uintptr_t)object;
+        f = (float *)(object + 0x43c); *f = 60;
+        setenv("DM_FPS_TARGET", "0", 1);
     } else if (which >= 9) {   // the present interval alone (UE 4.18's nvn.SyncInterval); 12: a main the rewriter found no variable in
         strcpy(g_mod[0].build_id, "0123456789abcdef0123456789abcdef");
         if (which != 12) cvar("nvn.SyncInterval", 0x8adca10);
@@ -102,7 +107,7 @@ static void check(int which) {
     if (which == 17) setenv("DM_FPS_TARGET", "30", 1);
     if (which == 18) setenv("DM_FPS_TARGET", "0", 1);
     if (which == 19) setenv("DM_FPS_TARGET", "15", 1);   // a saved cap the controller cannot hold (4 vsyncs, its maximum 3)
-    int engine = which != 3 && which != 12 && which < 17;   // 17-19: a floor does not fix the rate, so presentation keeps the game's interval   // a limiter the host writes: any but another build's main (3) and a main the rewriter found no Unreal variable in (12)
+    int engine = which != 3 && which != 12 && (which < 17 || which == 25);   // 17-19: a floor does not fix the rate, so presentation keeps the game's interval   // a limiter the host writes: any but another build's main (3) and a main the rewriter found no Unreal variable in (12)
     if (which & 1) assert(dm_fps_lock_engine() == engine);   // the graphics layer's present cap may ask before the first present (the acquire)
     dm_fps_lock_tick();
     assert(dm_fps_lock_engine() == engine);
@@ -177,6 +182,12 @@ static void check(int which) {
     } else if (which == 23) {
         assert(dm_fps_lock_paced() && !dm_fps_lock_floor() && writes == 0);
         assert(dm_fps_lock_rates() == (1 | 2 | 4 | 32 | 64));   // 15, 20, 30, 60, and bit 6: paced by presents alone
+    } else if (which == 25) {
+        assert(*f == 60 && writes == 0 && dm_fps_lock_rates() == (1 | 2 | 4 | 32));   // 40 and 45 are not whole steps: not offered
+        dm_fps_target_set(30, "test"); dm_fps_lock_tick(); assert(*f == 30 && writes == 1);
+        *f = 60; dm_fps_lock_tick(); assert(*f == 30 && writes == 2);   // the game sets its own again (a new flow)
+        dm_fps_target_set(0, "test"); dm_fps_lock_tick(); assert(*f == 60 && writes == 3);
+        dm_fps_target_set(45, "test"); dm_fps_lock_tick(); assert(*f == 60 && writes == 3);   // asked anyway: left as the game sets it
     } else if (which == 24) assert(!dm_fps_lock_paced() && dm_fps_lock_rates() == 0);
     else assert(sync[0] == 2 && sync[1] == 2 && writes == 0);
     munmap(base, len);
@@ -253,7 +264,7 @@ int main(void) {
     if (!bss) { check_frostbite_bss(); _exit(0); }
     int bss_status; assert(waitpid(bss, &bss_status, 0) == bss && WIFEXITED(bss_status) && !WEXITSTATUS(bss_status));
     // Each process starts the production one-time initialization with a fresh build and target.
-    for (int i = 0; i < 25; i++) {
+    for (int i = 0; i < 26; i++) {
         pid_t p = fork(); assert(p >= 0);
         if (!p) { check(i); _exit(0); }
         int status; assert(waitpid(p, &status, 0) == p); assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
