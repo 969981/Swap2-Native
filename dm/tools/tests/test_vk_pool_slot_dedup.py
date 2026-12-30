@@ -182,7 +182,7 @@ class Source(unittest.TestCase):
         self.assertIn('VKA_ENV("DM_VK_POOL_SLOT_DEDUP", 1)', loop)
         self.assertLess(loop.index('slot_write_keep'), loop.index('vgen_h(view)'), 'the null-view rule first')
         self.assertLess(loop.index('vgen_h(view)'), loop.index('g1 = atomic_load_explicit(&g_vgen'), 'the bucket read before g1')
-        self.assertLess(loop.index('g1 = atomic_load_explicit(&g_vgen'), loop.index('g_pool_written['), 'the memo pointer read after write_tex')
+        self.assertLess(loop.index('g1 = atomic_load_explicit(&g_vgen'), loop.index('pool_written *p = id'), 'the memo pointer read after write_tex')
         self.assertIn('if (g0 != g1) { if (p) p->valid &= (uint8_t)~(1u << kind); }', loop, 'a destroy inside write_tex: written, memo dropped')
         self.assertNotIn('g_tgen', loop, 'keyed on the handle buckets, not g_tgen')
         self.assertNotIn('DM_GAME', loop)
