@@ -6,7 +6,7 @@
 // binding that crossed a physical run was cut (Resident Evil Requiem's persistent GPU queue lives in such pools: in runs where the game puts its control block there,
 // the queue stops after one frame; FINAL FANTASY VII REBIRTH's buffers of several 64 KB pages, each its own physical pool, were cut at the first page).
 // Here the GPU sees the pool as NVN's GPU does: a pool whose buffer address leaves the host (hle_nvn.c vpool_gbuf: GetBufferAddress, a buffer's address or
-// initialization on it, or a buffer the replay meets in it) is cut into slices of DM_VK_VPOOL_WINDOW_MB (256 MiB; a pool of that size or less is one slice of its own
+// initialization on it, or a buffer the replay meets in it) is cut into slices of DM_VK_VPOOL_WINDOW_MB (2 GiB, 256 MiB on a small sparse address space; a pool of that size or less is one slice of its own
 // size), and each slice the game maps into gets a window: one VkBuffer with SPARSE_BINDING | SPARSE_RESIDENCY | SPARSE_ALIASED and a device address, over the slice's
 // guest range. Each mapped run is bound to the placed segment (vka_mem.c) that holds its physical bytes, at the segment's memory offset; an unmapped page is unbound and
 // reads 0 (strict non-resident reads), as an unmapped NVN page does. The GPU's lookups (vka_addr_run, vka_gpu_addr*) find the window like a segment, raw global memory's
@@ -266,11 +266,17 @@ static void vpw_start(void) {   // the first request: the device's conditions, t
         else VLOG("virtual pool windows: off on this device, %s: virtual pools' buffers stay bound one physical run at a time", why);
         return;
     }
-    int mb = VKA_ENV("DM_VK_VPOOL_WINDOW_MB", 256);
-    if (mb < 1 || (mb & (mb - 1))) { VLOG("DM_VK_VPOOL_WINDOW_MB=%d is not a power of two of at least 1: 256", mb); mb = 256; }
-    g_W = (uint64_t)mb << 20; if (g_W < g_al) g_W = g_al;
     uint64_t lim = V.props.limits.sparseAddressSpaceSize;
     g_va_cap = lim < (16ull << 30) ? lim / 2 : 0;   // a small address space (Qualcomm's 4095 MiB) keeps half for sparse residency images
+    // One window a pool wherever the device allows it: a buffer of the game's that lies across two windows is cut at the first one's end, what a shader reads or writes past it
+    // is lost (STREET FIGHTER 6's 512 MiB pool in two: the second of a character's three position buffers in turn lay across them, so the face was gone every third frame)
+    VkPhysicalDeviceMaintenance4Properties m4 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_PROPERTIES}; VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &m4};
+    vk.vkGetPhysicalDeviceProperties2(V.pd, &p2);
+    int def = g_va_cap ? 256 : 2048; while (def > 256 && m4.maxBufferSize < (uint64_t)def << 20) def /= 2;
+    int mb = VKA_ENV("DM_VK_VPOOL_WINDOW_MB", 0);
+    if (mb < 0 || (mb & (mb - 1))) { VLOG("DM_VK_VPOOL_WINDOW_MB=%d is not a power of two of at least 1: %d", mb, def); mb = 0; }
+    if (!mb) mb = def;
+    g_W = (uint64_t)mb << 20; if (g_W < g_al) g_W = g_al;
     atomic_store(&g_state, 1);
     VLOG("virtual pool windows: on: aliased sparse buffers, blocks of %llu bytes, %s memory, self-test passed in %.1f ms; windows of %d MiB%s (DM_VK_VPOOL_SPARSE=1)", (unsigned long long)g_al, mt,
          (now_ns() - t0) / 1e6, mb, g_va_cap ? ", at most half the sparse address space" : "");

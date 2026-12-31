@@ -7,7 +7,7 @@ public final class GraphicsModeJvmTest {
     private static void check(boolean b, String what) { if (!b) throw new AssertionError(what); }
     public static void main(String[] args) {
         String[][] want = {   // choice, DM_VK_NDSR, DM_VK_FSR, DM_VK_DLSS
-            {"net", "net", "0", "3"}, {"fsr", "fsr", "1", "2"}, {"gsr2", "gsr2", "1", "3"}, {"fsr3", "fsr", "1", "4"}, {"s2nsr", "s2nsr", "1", "3"}};
+            {"net", "net", "0", "3"}, {"fsr", "fsr", "1", "2"}, {"gsr2", "gsr2", "1", "3"}, {"fsr3", "fsr", "1", "4"}, {"s2nsr", "s2nsr", "1", "5"}};
         for (String[] w : want) {
             List<String> lines = Arrays.asList(GraphicsMode.lines(w[0], .25f));
             check(lines.contains("DM_VK_NDSR=" + w[1]), w[0] + ": NDSR");

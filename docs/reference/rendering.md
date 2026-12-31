@@ -1938,6 +1938,15 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Open:** not yet run here (no phone this session). `fsr3_shaders.py --check` was not run: it fetches the SDK from GitHub (or takes `--sdk`), and no checkout is on the drive; the headers came byte for byte from upstream, where all eleven matched with glslang 16.6.0. Upstream's launcher rows (`dlss_standin`, `DlssTune.java`) are not ported: the modes are env switches here.
 - **Found on:** [Fire Emblem Fortune's Weave](../../dm/games/04007EF01F8AE000/README.md#found-on-this-game), [Star Fox](../../dm/games/0400E88025B1A000/README.md#found-on-this-game).
 
+### The DLSS stand-ins left white dots along bright edges (Android)
+
+- **Symptom:** (Android) white pixels that flicker for a few frames along the edges of characters and objects, with GSR2 or FSR 1 in the DLSS slot.
+- **Cause:** the stand-ins sharpen a tonemapped colour, and their result may overshoot the samples it comes from. Near white the tonemap is so steep that a small overshoot becomes a very bright pixel once it is undone.
+- **Fix:** a result is limited to 1.25 times the brightest input sample around it (`gsr2/gsr2_upscale.comp`, `fsr/dlss_rcas.comp`; `DM_VK_DLSS_PEAK=0` turns the limit off).
+- **Check:** POCO F7 Ultra, 2026-12-30, the opening of Street Fighter 6's World Tour, the same moments recorded with each upscaler, about 30 frames each; bright specks against the plain scale's: GSR2 2.45 times before and 1.02 after, FSR 1 2.32 and 2.04, S2NSR (`DM_VK_DLSS=5`) 2.69. GSR2 stays the default: FSR 1 and S2NSR keep no history in this slot, so aliased edges still shimmer.
+- **S2NSR in this slot:** `DM_VK_DLSS=5` runs the NPU network over a bicubic scale of the frame with its jitter taken out (`vka_npu.c`, `vka_ndsr.c`, `fsr/ndsr_npu.comp`), offered only where the APK holds weights for the game. In Street Fighter 6 it took 0.75 ms a frame on the NPU, with a residual one frame old, and left a faint grid of lines on a bright face.
+- **Found on:** [STREET FIGHTER 6](../../dm/games/040078001CCF6000/README.md).
+
 ### The DLSS stand-in ignored sRGB textures (Android)
 
 - **Symptom:** (Android) Star Fox's cutscene picture too bright, with `[RED] vk: DLSS stand-in: input and output differ in sRGB (NVN formats 0x38 → 0x29): a blit, whose picture is off in brightness` (2026-11-18, POCO F7 Ultra).

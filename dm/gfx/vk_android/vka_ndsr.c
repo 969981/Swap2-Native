@@ -595,7 +595,7 @@ static int npu_run(const vka_dstate *d, const vka_res *t, vka_img *oi, VkCommand
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) snprintf(why, sizeof why, "the output's format is no blit destination");
         else {
             vka_npu_cam cam; npu_cam(d, in->w, in->h, cb, &cam);
-            if (vka_npu_run(cb, cv, in->w, in->h, g_sw.enc, oi, olv, ow, oh, &cam, why, sizeof why)) { last[0] = 0; return 1; }
+            if (vka_npu_run(cb, cv, in->w, in->h, g_sw.enc, oi, olv, ow, oh, &cam, NULL, why, sizeof why)) { last[0] = 0; return 1; }
         }
     }
     if (strcmp(why, last)) { snprintf(last, sizeof last, "%s", why); VLOG("NDSR on the NPU: %s: FSR 1 EASU this frame", why); }

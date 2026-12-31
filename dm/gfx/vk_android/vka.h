@@ -240,6 +240,7 @@ void vka_dev_facts_log(void);   // vka_dev.c: the device's facts once more, in t
 void vka_mem_backing_note(const char *s);
 extern int vka_placed_unused;   // vka_dev.c: the driver's placed maps are left for an alias this run   // vka_dev.c's sentence on the hardware buffer alias (vka_ahb_alias.h), for the line vka_mem.c logs at the first pool
 uint64_t vka_scratch_bytes(uint32_t *blocks);
+uint64_t vka_scratch_churn(uint64_t *freed);   // blocks made and freed so far
 uint64_t vka_mem_placed_nolock(void);
 uint64_t vka_tex_mem_nolock(int *n);
 
