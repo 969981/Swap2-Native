@@ -18,6 +18,7 @@ import java.util.Random;
  * <ul>
  * <li>{@code <repo> <scratch folder> [<python with zstandard>]}: makes a small dump folder in the scratch folder, packs it raw (python3 -I nup_pack.py --raw)
  *     and, given that python, with zstd too, then every case; prints "ok <n>" and exits 0, or the first failure and exits 1</li>
+ * <li>{@code feed <file.nup>}: the exefs files of a real .nup fed whole (Nup.feed checks each against its SHA-256), for a run with a small heap (-Xmx64m)</li>
  * <li>{@code real <file.nup> <dump folder>}: reads a real .nup made from that dump folder (read only): its packages, each exefs file of each package whole
  *     (checked against the folder's file and its SHA-256) and the first files of each RomFS</li>
  * </ul>
@@ -134,6 +135,19 @@ public final class NupJvmTest {
 
     public static void main(String[] args) throws Exception {
         if (args[0].equals("real")) { real(new File(args[1]), new File(args[2])); System.out.println("ok " + n); return; }
+        if (args[0].equals("feed")) {
+            Nup x = Nup.open(new File(args[1]));
+            for (Nup.Pkg p : x.packages) for (String m : new String[] {"main", "sdk"}) {
+                Nup.Node f = x.lookup(p, "exefs/" + m);
+                if (f == null) continue;
+                long[] got = {0};
+                x.feed(f, (b, off, k) -> got[0] += k);
+                check(got[0] == f.size, p.selector() + "/" + m);
+                System.out.println(p.selector() + "/" + m + ": " + f.extentSize + " bytes in the file, " + f.size + " fed, SHA-256 right");
+            }
+            System.out.println("ok " + n);
+            return;
+        }
         File repo = new File(args[0]), t = new File(args[1]);
         names();
         meta();
@@ -146,6 +160,7 @@ public final class NupJvmTest {
         if (args.length > 2) {
             File z = pack(repo, d, new File(t, "game-zstd.nup"), args[2], false);
             reader(z, d, false);
+            stream(t, args[2]);
             packRows(z, t);
         }
         packRows(raw, t);
@@ -271,6 +286,7 @@ public final class NupJvmTest {
                 check(node.size == want.length, tag + f + " size");
                 check(raw ? node.codec == 0 : node.codec == 1 || want.length < 4096 || f.endsWith("a.szs"), tag + f + " codec " + node.codec);
                 check(Arrays.equals(x.read(node, -1), want), tag + p.selector() + "/" + f + " reads as the folder's file");
+                check(Arrays.equals(fed(x, node), want), tag + p.selector() + "/" + f + " fed in pieces is the folder's file");
                 byte[] head = x.read(node, 0x60);
                 check(head.length >= Math.min(0x60, want.length) && Arrays.equals(Arrays.copyOf(head, Math.min(0x60, want.length)), Arrays.copyOf(want, Math.min(0x60, want.length))), tag + f + " head");
             }
@@ -310,6 +326,40 @@ public final class NupJvmTest {
     }
 
     /** A damaged copy is refused: a TOC byte (its SHA-256), the size, the magic; a damaged file is refused when read whole */
+    static byte[] fed(Nup x, Nup.Node node) throws IOException {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        x.feed(node, o::write);
+        return o.toByteArray();
+    }
+
+    /** Zstd.stream against frames of a real encoder whose content is many times their window, with and without the content's size in the header */
+    static void stream(File t, String python) throws IOException, InterruptedException {
+        byte[] want = new byte[9_000_000];
+        fill(want, 0, 77);
+        Arrays.fill(want, 4_000_000, 4_700_000, (byte) 3);   // RLE blocks
+        System.arraycopy(random(5, 600_000), 0, want, 6_000_000, 600_000);   // raw blocks
+        System.arraycopy(want, 7_000_000, want, 7_900_000, 500_000);   // long matches at the edge of a 1 MiB window
+        File in = new File(t, "stream.bin"), out = new File(t, "stream.zst");
+        Files.write(in.toPath(), want);
+        String py = "import sys\nfrom compression import zstd as z\nP=z.CompressionParameter\nw,l,s=map(int,sys.argv[3:6])\nc=z.ZstdCompressor(options={P.window_log:w,P.compression_level:l,P.content_size_flag:s})\n"
+                + "d=open(sys.argv[1],'rb').read()\nif s: c.set_pledged_input_size(len(d))\nopen(sys.argv[2],'wb').write(c.compress(d,z.ZstdCompressor.FLUSH_FRAME))\n";
+        for (int[] c : new int[][] {{10, 1, 1}, {17, 3, 1}, {17, 3, 0}, {20, 19, 1}, {21, 3, 1}, {23, 9, 0}, {24, 3, 1}, {27, 19, 1}}) {
+            Process p = new ProcessBuilder(python, "-I", "-c", py, in.getPath(), out.getPath(), "" + c[0], "" + c[1], "" + c[2]).redirectErrorStream(true).start();
+            String o = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            if (p.waitFor() != 0) throw new AssertionError("encoder: " + o);
+            byte[] z = bytes(out);
+            String tag = "stream, window 2^" + c[0] + ", level " + c[1] + ", size " + c[2] + ": ";
+            check((Zstd.contentSize(z) == want.length) == (c[2] == 1), tag + "the header's size");
+            java.io.ByteArrayOutputStream got = new java.io.ByteArrayOutputStream();
+            long n = Zstd.stream((at, b, off, k) -> System.arraycopy(z, (int) at, b, off, k), z.length, got::write);
+            check(n == want.length && Arrays.equals(got.toByteArray(), want), tag + "the content");
+            check(Arrays.equals(Zstd.decode(z, 0, z.length, -1), want), tag + "decode too");
+            byte[] cut = Arrays.copyOf(z, z.length - z.length / 3);
+            try { Zstd.stream((at, b, off, k) -> System.arraycopy(cut, (int) at, b, off, k), cut.length, (b, off, k) -> { }); throw new AssertionError(tag + "a cut frame decoded"); }
+            catch (IOException e) { check(true, "cut"); }
+        }
+    }
+
     static void damage(File raw, File t) throws IOException {
         byte[] b = bytes(raw);
         File c = new File(t, "damaged.nup");
@@ -339,6 +389,12 @@ public final class NupJvmTest {
             throw new AssertionError("a damaged file read whole");
         } catch (IOException e) {
             check(e.getMessage().contains("SHA-256"), "damaged file: " + e.getMessage());
+        }
+        try {
+            fed(dn, dn.lookup(dn.base(), "exefs/main"));
+            throw new AssertionError("a damaged file fed whole");
+        } catch (IOException e) {
+            check(e.getMessage().contains("SHA-256"), "damaged file fed: " + e.getMessage());
         }
         check(Arrays.equals(Arrays.copyOf(dn.read(dn.lookup(dn.base(), "exefs/main"), 0x60), 0x60), Arrays.copyOf(nso(1, 0x100), 0x60)), "its head still reads");
         c.delete();

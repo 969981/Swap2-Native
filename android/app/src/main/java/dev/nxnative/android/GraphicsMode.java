@@ -5,7 +5,8 @@ package dev.nxnative.android;
  * Original keeps the game's own path (agl's NDSR network; for NVN2's DLSS the host's default stand-in, Snapdragon GSR2). FSR 1, SGSR 2 and FSR 3.1 name what runs in the
  * DLSS slot (DM_VK_DLSS 2, 3, 4: vka_exec.c dlss_eval); in the NDSR slot SGSR 2 is DM_VK_NDSR=gsr2 (temporal where the build's camera is known, EASU elsewhere) and FSR 3.1,
  * which needs the game's motion vectors, falls to FSR 1 EASU (DM_VK_NDSR=fsr); a picture smaller than the window gets FSR 1 at the present with any of the three
- * (DM_VK_FSR). S2NSR (S2nsr: our network on the Snapdragon NPU, DM_VK_NDSR=s2nsr) is for the NDSR slot only; the DLSS slot keeps the default stand-in with it.
+ * (DM_VK_FSR). S2NSR (S2nsr: our network on the Snapdragon NPU, DM_VK_NDSR=s2nsr) has a DLSS mode too (DM_VK_DLSS=5;
+ * GSR2 there until its network is ready, or in a game whose NDSR slot has it).
  * Use this host's named NDSR modes, not upstream's numeric order.
  */
 final class GraphicsMode {
@@ -61,7 +62,7 @@ final class GraphicsMode {
     static String[] lines(String mode, float sharp) {
         int m = index(mode), s = sharpIndex(sharp);
         String ndsr = m == 0 ? "net" : m == 2 ? "gsr2" : m == 4 ? "s2nsr" : "fsr";
-        int dlss = m == 1 ? 2 : m == 3 ? 4 : 3;
+        int dlss = m == 1 ? 2 : m == 3 ? 4 : m == 4 ? 5 : 3;
         return new String[] {"DM_VK_NDSR=" + ndsr, "DM_VK_FSR=" + (m == 0 ? 0 : 1), "DM_VK_FSR_SHARP=" + SHARPS[s], "DM_VK_PRESENT_NEAREST=0",
                 "DM_VK_DLSS=" + dlss, "DM_VK_DLSS_SHARP=" + DLSS_SHARPS[s], "DM_VK_FSR3_SHARP=" + FSR3_SHARPS[s]};
     }

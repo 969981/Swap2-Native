@@ -22,6 +22,9 @@ const float TINY = 1.0 / 1048576.0;
 // Clamped: RCAS reads a 3x3 neighbourhood
 vec3 ld(ivec2 p) { return texelFetch(tex, clamp(p, ivec2(0), pc.size - 1), 0).rgb; }
 float rmax3(float a, float b, float c) { return max(a, max(b, c)); }
+// The brightest a tonemapped result may be beside input samples whose brightest is m: 1.25 times as bright once the tonemap is undone (c / (1 - max(c))), and never less than linear 1.
+// Near white a small overshoot of a filter is an enormous one after that: 0.98 is 49, 1.0 is 1024, the white dots along bright moving edges (STREET FIGHTER 6, 2026-12-30)
+float peak_limit(float m) { m = clamp(m, 0.0, 1.0); return max(1.25 * m / (1.0 + 0.25 * m), 0.5); }
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p, pc.size))) return;
@@ -36,6 +39,7 @@ void main() {
     float lobe = max(-RCAS_LIMIT, min(rmax3(lobe3.r, lobe3.g, lobe3.b), 0.0)) * uintBitsToFloat(pc.con0.x);
     vec3 c = (lobe * (b + d + h + f) + e) / (4.0 * lobe + 1.0);                   // (4 * lobe + 1 >= 0.25)
     c = clamp(c, 0.0, 1.0);
+    if (pc.itm == 2) { vec3 m = max(mx4, e); c *= min(1.0, peak_limit(rmax3(m.r, m.g, m.b)) / max(rmax3(c.r, c.g, c.b), TINY)); }   // (DM_VK_DLSS_PEAK)
     if (pc.itm != 0) c /= max(1.0 - max(c.r, max(c.g, c.b)), 1.0 / 1024.0);
     if (pc.enc != 0) c = dlss_srgb_enc(c);
     float a = textureLod(src, (pc.abase + (vec2(p) + 0.5) * pc.ascale) * pc.arcp, 0.0).a;

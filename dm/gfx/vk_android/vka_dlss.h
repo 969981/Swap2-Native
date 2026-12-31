@@ -47,11 +47,12 @@ static inline void vka_dlss_srgb_plan(int ctex_known, int ctex_vk, int ctex_view
     *in_srgb = *sfmt ? ctex_srgb : cimg_srgb;
     *enc = otex_vk == oimg_vk ? otex_srgb : oimg_srgb;
 }
-// What an evaluation runs, in order (DM_VK_DLSS): 4 FSR 3.1 when it can (fsr3_ok: depth and motion at the origin, the device and sizes fit; vka_fsr3.c may still refuse);
+// What an evaluation runs, in order (DM_VK_DLSS): 5 S2NSR on the NPU (vka_npu.c; until its network is ready, or without one, GSR2 as below); 4 FSR 3.1 when it can (fsr3_ok: depth and motion at the origin, the device and sizes fit; vka_fsr3.c may still refuse);
 // 3 GSR2 when it has a sampled depth and motion (have_dm); 2 FSR 1; then the bilinear scale (1), through the encoding copy where the two textures differ in sRGB.
 // Returns the first mode to try after FSR 3.1 is ruled out (the caller tries 4 itself), 0 = leave the output unwritten (DM_VK_DLSS <= 0)
 static inline int vka_dlss_mode_after(int mode, int have_dm) {
     if (mode <= 0) return 0;
+    if (mode == 5) mode = 3;   // S2NSR refused: the default
     if (mode >= 4) mode = 2;   // FSR 3.1 refused: FSR 1, as upstream
     if (mode == 3 && !have_dm) mode = 2;
     return mode;

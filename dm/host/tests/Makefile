@@ -74,6 +74,7 @@ run: $(B)/t_language $(B)/t_motion $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture 
 	TMPDIR="$(abspath $(B))" $(B)/t_android_layerreq
 	$(B)/t_android_imgmem
 	$(B)/t_android_imgdrain
+	$(B)/t_android_scrkeep
 	$(B)/t_android_zshare
 	$(B)/t_android_bcdec
 	$(B)/t_android_placedkill
@@ -460,6 +461,9 @@ $(B)/t_android_imgmem: t_android_imgmem.c $(VKA)/vka_extents.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_imgmem.c
 # Draining image memory blocks: which blocks a pass empties, and the fullest-first block choice with avoided blocks (vka_imgdrain.h; vka_tex.c img_drain_blocks, vka_imgmem.c take_any;
 # the idea from Asterwake 1.0.13, GPL-3.0: our own code)
+run: $(B)/t_android_scrkeep
+$(B)/t_android_scrkeep: t_android_scrkeep.c $(VKA)/vka_scrkeep.h | $(B)
+	$(CLANG) -O1 -g -Wall -Werror -fsanitize=address,undefined -I.. -o $@ t_android_scrkeep.c
 run: $(B)/t_android_imgdrain
 $(B)/t_android_imgdrain: t_android_imgdrain.c $(VKA)/vka_imgdrain.h $(VKA)/vka_extents.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -fsanitize=address,undefined -I.. -o $@ t_android_imgdrain.c
