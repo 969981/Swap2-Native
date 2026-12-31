@@ -57,6 +57,7 @@ typedef struct {
     uint64_t seq;        // the frame it was recorded in (N.seq)
     int gi;              // the network its A was packed for (N.G: A and B are laid out at that network's width)
     uint32_t iw, ih;     // that frame's input size (the trained network's residual of another size is sampled at its own size; the untrained one's is not used)
+    float jit[2];        // that frame's jitter (vka_npu_dlss), in its input's texels
     int cam; vka_m4 vp;  // that frame's camera (vka_npu_cam), for the reprojection of its residual into a later frame
     double t_rec;        // when the frame was recorded (the worker's numbers, its 2 s limit)
 } slot_t;
@@ -77,6 +78,7 @@ static struct {
     pthread_mutex_t ctl_mu;          // one control request at a time (the build, a larger network)
     slot_t s[NSLOT]; unsigned next, npend;
     int wait;                        // DM_VK_NDSR_NPU_WAIT: the GPU waits for this frame's result
+    int ndsr;                        // agl's NDSR slot has asked for the network: the DLSS slot gets none
     uint64_t seq; int latest; uint64_t latest_seq;   // the frames recorded; the slot with the newest finished result (-1: none) and its frame
     VkDescriptorSetLayout dsl; VkPipelineLayout pl; VkPipeline pack, compose; VkDescriptorPool pool; VkSampler smp;
     PFN_vkGetEventStatus get_ev; PFN_vkResetEvent reset_ev; PFN_vkCmdSetEvent cmd_set_ev;
@@ -129,8 +131,8 @@ static void *worker(void *arg);
 
 // The passes' push constants (fsr/ndsr_npu.comp Pc). rsz: the size of the input the residual read was made from; warp 1: r (row-major) takes this frame's clip point
 // (NDC x, y, the depth as stored, 1) to that frame's (vka_tsr_reproj), and yup is NDC y's direction
-typedef struct { int32_t isz[2], osz[2], enc; float strength; int32_t stride, warp, rsz[2], yup, pad; float r[16]; } npu_pc;
-_Static_assert(sizeof(npu_pc) == 112, "npu_pc");
+typedef struct { int32_t isz[2], osz[2], enc; float strength; int32_t stride, warp, rsz[2], yup, peak; float r[16], jit[4]; } npu_pc;
+_Static_assert(sizeof(npu_pc) == 128, "npu_pc");
 // G[gi]'s network for inputs up to G[gi].w x G[gi].h, built by the helper (its compile takes seconds). On the build threads; *layers: the trained network's layer count
 static int make_graph(int gi, uint32_t *layers, uint32_t *nops, double *gmac, double *ms) {
     s2_graph m; memset(&m, 0, sizeof m); m.h.type = S2_GRAPH; m.gi = gi; m.w = N.G[gi].w; m.hgt = N.G[gi].h;
@@ -240,7 +242,7 @@ static void *build_thread(void *arg) {
     int ok = build();
     pthread_mutex_lock(&N.mu);
     N.state = ok ? 2 : -1;
-    if (!ok) VRED("S2NSR on the NPU (DM_VK_NDSR=npu or s2nsr): %s: FSR 1 EASU instead", N.fail);
+    if (!ok) VRED("S2NSR on the NPU (DM_VK_NDSR=npu or s2nsr): %s: another upscaler instead", N.fail);
     pthread_mutex_unlock(&N.mu);
     return NULL;
 }
@@ -309,7 +311,7 @@ static void *worker(void *arg) {
                     double n = (double)(N.frames - N.frames_base);   // (the averages: over the frames since the last line)
                     char age[160];
                     if (N.wait) snprintf(age, sizeof age, "the GPU waits for each frame's result (DM_VK_NDSR_NPU_WAIT)");
-                    else snprintf(age, sizeof age, "the residual used %.2f frames old on average (%llu reprojected by the camera), %llu frames without one", N.aged ? (double)N.age / (double)N.aged : 0.0,
+                    else snprintf(age, sizeof age, "the residual used %.2f frames old on average (%llu reprojected), %llu frames without one", N.aged ? (double)N.age / (double)N.aged : 0.0,
                           (unsigned long long)N.warped, (unsigned long long)N.nores);
                     VLOG("S2NSR on the NPU: %llu frames: the network %.2f ms average (%.2f max); the GPU reached it %.2f ms after the frame was recorded; %llu not reached in 2 s, %llu frames without a free slot (EASU); %s",
                          (unsigned long long)N.frames, N.npu_ms / n, N.npu_max, N.wait_ms / n, (unsigned long long)N.late, (unsigned long long)N.skipped, age);
@@ -334,9 +336,11 @@ static void slot_done(uint64_t a) {
     if (a & 0x100) s->readers--; else s->inflight = 0;
     pthread_mutex_unlock(&N.mu);
 }
-int vka_npu_run(VkCommandBuffer cb, VkImageView in_view, uint32_t iw, uint32_t ih, int enc, vka_img *oi, uint32_t olv, int ow, int oh, const vka_npu_cam *cam, char *why, size_t whyn) {
+int vka_npu_run(VkCommandBuffer cb, VkImageView in_view, uint32_t iw, uint32_t ih, int enc, vka_img *oi, uint32_t olv, int ow, int oh, const vka_npu_cam *cam, vka_npu_dlss *dlss, char *why, size_t whyn) {
     pthread_mutex_lock(&N.mu);
     int st = N.state, r = 0;
+    if (!dlss) N.ndsr = 1;
+    else if (N.ndsr) { snprintf(why, whyn, "the NPU network serves the game's NDSR slot"); goto out; }
     if (st == 0) {   // the first NDSR dispatch: the network is built for its input's size, on a thread (EASU meanwhile)
         // The network's size: this input's, rounded up to 8 (the NPU's time and power go with the texels: Zelda's 976x549 in a 1536x864 graph took 44 GMAC, in
         // 976x552 18); a smaller input (the game's dynamic resolution) runs in its top-left corner, a larger one has a larger graph built (grow_thread). The buffers
@@ -356,7 +360,7 @@ int vka_npu_run(VkCommandBuffer cb, VkImageView in_view, uint32_t iw, uint32_t i
         N.state = 1;   // one build: the next dispatches wait for it (two builds at once would share the graph's tensor names)
         pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
         if (pthread_create(&th, &at, build_thread, NULL)) { N.state = -1; snprintf(N.fail, sizeof N.fail, "the build thread was not started"); }
-        else { pthread_setname_np(th, "vk-npu-build"); VLOG("S2NSR on the NPU (DM_VK_NDSR=npu or s2nsr): building the network for inputs up to %ux%u (this one %ux%u -> %dx%d; FSR 1 EASU until it is ready)", N.w, N.h, iw, ih, ow, oh); }
+        else { pthread_setname_np(th, "vk-npu-build"); VLOG("S2NSR on the NPU (DM_VK_NDSR=npu or s2nsr): building the network for inputs up to %ux%u (this one %ux%u -> %dx%d; the slot's other upscaler until it is ready)", N.w, N.h, iw, ih, ow, oh); }
         snprintf(why, whyn, "the NPU network is being built"); goto out;
     }
     if (st == 1) { snprintf(why, whyn, "the NPU network is being built"); goto out; }
@@ -407,14 +411,21 @@ int vka_npu_run(VkCommandBuffer cb, VkImageView in_view, uint32_t iw, uint32_t i
         else { N.age += N.seq + 1 - N.s[ri].seq; N.aged++; }
     }
     slot_t *rs = ri >= 0 ? &N.s[ri] : s;
-    npu_pc pc = {{(int32_t)iw, (int32_t)ih}, {ow, oh}, enc, strength, (int32_t)N.w, 0, {(int32_t)iw, (int32_t)ih}, 1, 0, {0}};
+    npu_pc pc = {{(int32_t)iw, (int32_t)ih}, {ow, oh}, enc, strength, (int32_t)N.w, 0, {(int32_t)iw, (int32_t)ih}, 1, 0, {0}, {0}};
+    s->jit[0] = dlss ? dlss->jit[0] : 0; s->jit[1] = dlss ? dlss->jit[1] : 0;
     if (ri >= 0) { pc.rsz[0] = (int32_t)rs->iw; pc.rsz[1] = (int32_t)rs->ih; }
+    pc.jit[0] = s->jit[0]; pc.jit[1] = s->jit[1]; pc.jit[2] = rs->jit[0]; pc.jit[3] = rs->jit[1]; pc.peak = dlss && dlss->peak;
     // The reprojection: the residual was made from an earlier frame (the default mode); with both frames' cameras and this frame's depth, each output pixel's point
     // is taken into that frame and the residual sampled where the point was (as the temporal path's motion, fsr/ndsr_tsr.comp). Only the camera's motion: what moves
     // by itself (Link, the NPCs) keeps the residual where it was
     VkImageView dview = in_view;
     if (N.trained && N.warp && ri >= 0 && ri != si && cam && cam->have && cam->depth && rs->cam && vka_tsr_reproj(&cam->vp, &rs->vp, cam->zero_one, pc.r)) {
         pc.warp = 1; pc.yup = cam->yup; dview = cam->depth; N.warped++;
+    }
+    // The DLSS slot: the game's own motion vectors, one frame's, times the residual's age in frames
+    if (N.trained && N.warp && ri >= 0 && ri != si && dlss && dlss->motion) {
+        float age = (float)(N.seq + 1 - rs->seq);
+        pc.warp = 2; pc.r[0] = dlss->mvs[0] * age; pc.r[1] = dlss->mvs[1] * age; dview = dlss->motion; N.warped++;
     }
     VkDescriptorImageInfo ii = {N.smp, in_view, VK_IMAGE_LAYOUT_GENERAL}, oii = {VK_NULL_HANDLE, N.wimg.view, VK_IMAGE_LAYOUT_GENERAL}, di = {N.smp, dview, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo ba = {s->a.buf, 0, N.bytes}, bb = {rs->b.buf, 0, N.bbytes};
@@ -450,9 +461,12 @@ int vka_npu_run(VkCommandBuffer cb, VkImageView in_view, uint32_t iw, uint32_t i
     vk.vkCmdPushConstants(cb, N.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vk.vkCmdDispatch(cb, ((uint32_t)ow + 7) / 8, ((uint32_t)oh + 7) / 8, 1);
     vka_barrier(cb);
-    vka_tex_own(oi, cb);
-    if (!vka_dlss_scale(cb, N.wimg.view, 0, 0, ow, oh, (uint32_t)ow, (uint32_t)oh, oi, olv, 0, 0, ow, oh, 0)) VRED_ONCE("S2NSR on the NPU: the copy into the network's output did not run");
-    vka_img_written(oi);
+    if (dlss) dlss->out = N.wimg.view;
+    else {
+        vka_tex_own(oi, cb);
+        if (!vka_dlss_scale(cb, N.wimg.view, 0, 0, ow, oh, (uint32_t)ow, (uint32_t)oh, oi, olv, 0, 0, ow, oh, 0)) VRED_ONCE("S2NSR on the NPU: the copy into the network's output did not run");
+        vka_img_written(oi);
+    }
     VkMemoryBarrier me = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT, .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT};
     vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &me, 0, NULL, 0, NULL);
     vka_enc_sync();

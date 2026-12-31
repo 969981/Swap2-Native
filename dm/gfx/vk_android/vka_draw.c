@@ -53,7 +53,7 @@ void vka_dstate_reset(vka_dstate *d) {   // NVN's defaults (nvn_mtl.m state_rese
     d->color = (color_st){0, NVN_LOGIC_OP_COPY, NVN_ALPHA_FUNC_ALWAYS}; d->chmask.mask = 0xffffffffu;
     d->poly = (poly_st){NVN_FACE_NONE, NVN_FRONT_FACE_CCW, NVN_POLYGON_MODE_FILL, 0};
     d->ds = (ds_st){0, 1, NVN_DEPTH_FUNC_LESS, 0, NVN_STENCIL_FUNC_ALWAYS, NVN_STENCIL_FUNC_ALWAYS, 1, 1, 1, 1, 1, 1};
-    d->st_vmask[0] = d->st_vmask[1] = d->st_wmask[0] = d->st_wmask[1] = 0xff; d->dr[1] = 1; d->b.samples = 1;
+    d->st_vmask[0] = d->st_vmask[1] = d->st_wmask[0] = d->st_wmask[1] = 0xff; d->dr[1] = 1; d->b.samples = 1; d->b.nvn2 = (uint32_t)vka_nvn2();
     d->b.tex_known = tex_known;
 }
 int nvn_dpool_base(const void *pool, int tex);   // hle_nvn.c: where a descriptor pool's IDs start in the host table
@@ -2911,6 +2911,7 @@ static void dispatch_off(uint64_t key) {
 // ring). At a GPU hang (vka_watch_dump, from vka_exec_hang_report) the watched dispatches of the submissions the GPU had not finished are printed with both. Made for
 // Mario Kart World's queue 6 compute cef52ad3a22e91a6 (one invocation; a serial loop whose bound is its constant buffer 3's first word): a bound the GPU read wrong
 // would keep it running for seconds with its stores out of range discarded, a hang with no page fault (its note, "Sharp frame-rate drops")
+// An indirect dispatch's group counts are read the same way ("group counts").
 // DM_VK_DISPATCH_WATCH_SB=<byte offset>[,<offset>...] (restart; at most 8, decimal or 0x hex): its storage buffers too, 16 bytes at each of these offsets from the bound
 // address, and its uniform buffers at those offsets they reach (a storage buffer's words are often at an offset its constant buffer holds). At the hang each record
 // also shows the bytes there now (pools are coherent host memory, but writes made after the last flush to the host, the watched dispatch's own among them, need not be
@@ -2919,7 +2920,7 @@ static void dispatch_off(uint64_t key) {
 // DM_VK_DISPATCH_WATCH_AFTER=1 (restart; with DM_VK_DISPATCH_WATCH): the GPU copies are taken right after each watched dispatch instead of before it, so the records show
 // what the dispatch itself left (a diagnostic override's own report words among them; the CPU column is still read while recording, before the dispatch)
 enum { WATCH_N = 1024 };
-typedef struct { uint64_t frame, fence, key, addr; uint32_t cpu[4], slot, binding, gpu_ok, sb; } watch_rec;
+typedef struct { uint64_t frame, fence, key, addr; uint32_t cpu[4], slot, binding, gpu_ok, sb; } watch_rec;   // sb: watch_copy's
 static watch_rec g_watch[WATCH_N]; static uint64_t g_watchn; static vka_span g_watch_buf; static int g_watch_on = -1, g_nwk, g_nwo; static uint64_t g_wkeys[8], g_wsb[8];
 static int watch_init(void) {
     if (g_watch_on < 0) {
@@ -2939,19 +2940,20 @@ enum { WRING_N = 64 };
 static struct { uint64_t frame, fence, key, addr, n; } g_wring[WRING_N]; static uint64_t g_wringn; static vka_span g_wring_buf; static int g_wring_bind = -1; static uint32_t g_wring_bytes;
 static uint64_t g_wlog;   // the next watch record to log once its submission is done
 static void watch_log_done(void) {
-    static int lines, tagged; uint64_t done = vka_done();
+    static int lines, counts, tagged; uint64_t done = vka_done();
     if (g_watchn > WATCH_N && g_wlog < g_watchn - WATCH_N) g_wlog = g_watchn - WATCH_N;
     for (; g_wlog < g_watchn; g_wlog++) {
         const watch_rec *w = &g_watch[g_wlog % WATCH_N];
         if (!w->fence || w->fence > done) break;
         const volatile uint32_t *g = (const volatile uint32_t *)((const uint8_t *)g_watch_buf.ptr + (size_t)w->slot * 16);
-        if (lines >= 3000) {   // past the first 3000 lines, only copies holding a word 0xDEADxxxx (a diagnostic override's trip record) are logged, at most 400 more
+        if (w->sb == 2 && counts < 20000) counts++;   // (group counts have a cap of their own: one line a dispatch)
+        else if (lines >= 3000) {   // past the first 3000 lines, only copies holding a word 0xDEADxxxx (a diagnostic override's trip record) are logged, at most 400 more
             int t = 0; for (int i = 0; i < 4; i++) t |= (g[i] >> 16) == 0xDEAD;
             if (!t || tagged >= 400) continue;
             tagged++;
         } else lines++;
         VLOG("watched dispatch %016llx frame %llu binding %u (%s) at %#llx: CPU %08x %08x %08x %08x, GPU %08x %08x %08x %08x", (unsigned long long)w->key, (unsigned long long)w->frame,
-             w->binding, w->sb ? "storage" : "uniform", (unsigned long long)w->addr, w->cpu[0], w->cpu[1], w->cpu[2], w->cpu[3], g[0], g[1], g[2], g[3]);
+             w->binding, w->sb == 2 ? "group counts" : w->sb ? "storage" : "uniform", (unsigned long long)w->addr, w->cpu[0], w->cpu[1], w->cpu[2], w->cpu[3], g[0], g[1], g[2], g[3]);
     }
 }
 static void watch_ring(VkCommandBuffer cb, uint64_t key) {
@@ -2993,7 +2995,24 @@ uint64_t nvn_sparse_run(uint64_t addr, uint64_t len, uint64_t *physical) __attri
 // The CPU's address of a guest address's bytes: a virtual (sparse) pool's address goes through the pool's page table to its physical pool (its own range is not the CPU's on
 // Android: hle_nvn.c vpool_map), anything else is its own address
 static uint64_t watch_cpu_at(uint64_t a, uint64_t n) { uint64_t p = 0; return nvn_sparse_run && nvn_sparse_run(a, n, &p) >= n ? p : a; }
-static void watch_dispatch(VkCommandBuffer cb, uint64_t key, const vka_dstate *d) {
+// One watched read: 16 bytes at a guest address, as the CPU sees them now and copied by the GPU here. sb: 1 a storage buffer, 2 an indirect dispatch's group counts
+static void watch_copy(VkCommandBuffer cb, uint64_t key, uint64_t at, uint32_t binding, uint32_t sb) {
+    uint64_t vka_rec_fence(void);
+    uint32_t s = (uint32_t)(g_watchn++ % WATCH_N); watch_rec *w = &g_watch[s];
+    *w = (watch_rec){vka_frame(), vka_rec_fence(), key, at, {0}, s, binding, 0, sb};
+    if (!cpu_read(watch_cpu_at(at, 16), w->cpu, 16)) memset(w->cpu, 0xFF, 16);
+    VkBuffer b; VkDeviceSize o;
+    memset((uint8_t *)g_watch_buf.ptr + (size_t)s * 16, 0xEE, 16);
+    if (!vka_gpu_addr(at, 16, &b, &o)) return;
+    w->gpu_ok = 1;
+    VkMemoryBarrier b0 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b0, 0, NULL, 0, NULL);
+    VkBufferCopy c = {o, g_watch_buf.off + (VkDeviceSize)s * 16, 16};
+    vk.vkCmdCopyBuffer(cb, b, g_watch_buf.buf, 1, &c);
+    VkMemoryBarrier b1 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+    vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b1, 0, NULL, 0, NULL);
+}
+static void watch_dispatch(VkCommandBuffer cb, uint64_t key, const vka_dstate *d, uint64_t ind) {
     if (!cb || !watch_init() || vka_hung()) return;
     watch_log_done();
     int hit = 0; for (int i = 0; i < g_nwk; i++) hit |= g_wkeys[i] == key;
@@ -3020,20 +3039,9 @@ static void watch_dispatch(VkCommandBuffer cb, uint64_t key, const vka_dstate *d
             if (atomic_fetch_add(&nl, 1) < 64) VLOG("watched dispatch %016llx frame %llu binding %u: storage buffer %#llx (CPU %#llx), %#llx bytes bound", (unsigned long long)key,
                                                     (unsigned long long)vka_frame(), r->binding, (unsigned long long)r->addr, (unsigned long long)watch_cpu_at(r->addr, 4), (unsigned long long)run);
         }
-        uint32_t s = (uint32_t)(g_watchn++ % WATCH_N); watch_rec *w = &g_watch[s];
-        *w = (watch_rec){vka_frame(), vka_rec_fence(), key, at, {0}, s, r->binding, 0, (uint32_t)sb};
-        if (!cpu_read(watch_cpu_at(at, 16), w->cpu, 16)) memset(w->cpu, 0xFF, 16);
-        VkBuffer b; VkDeviceSize o;
-        memset((uint8_t *)g_watch_buf.ptr + (size_t)s * 16, 0xEE, 16);
-        if (!vka_gpu_addr(at, 16, &b, &o)) continue;
-        w->gpu_ok = 1;
-        VkMemoryBarrier b0 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
-        vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b0, 0, NULL, 0, NULL);
-        VkBufferCopy c = {o, g_watch_buf.off + (VkDeviceSize)s * 16, 16};
-        vk.vkCmdCopyBuffer(cb, b, g_watch_buf.buf, 1, &c);
-        VkMemoryBarrier b1 = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
-        vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b1, 0, NULL, 0, NULL);
+        watch_copy(cb, key, at, r->binding, (uint32_t)sb);
     }
+    if (ind) watch_copy(cb, key, ind, 0, 2);   // the group counts of an indirect dispatch (and the word after them)
 }
 void vka_watch_dump(void) {
     if (g_watch_on <= 0 || !g_watchn) return;
@@ -3049,7 +3057,7 @@ void vka_watch_dump(void) {
         if (shown++ >= 320) continue;
         uint32_t nv[4]; if (!cpu_read(watch_cpu_at(w->addr, 16), nv, 16)) memset(nv, 0xFF, 16);   // (the bytes there now: what the GPU last wrote, pools being coherent host memory)
         VRED("GPU hang: watched dispatch %016llx frame %llu submission %llu%s binding %u (%s) at %#llx: CPU %08x %08x %08x %08x, GPU %s%08x %08x %08x %08x%s; now %08x %08x %08x %08x",
-             (unsigned long long)w->key, (unsigned long long)w->frame, (unsigned long long)w->fence, late ? " (not done)" : "", w->binding, w->sb ? "storage" : "uniform",
+             (unsigned long long)w->key, (unsigned long long)w->frame, (unsigned long long)w->fence, late ? " (not done)" : "", w->binding, w->sb == 2 ? "group counts" : w->sb ? "storage" : "uniform",
              (unsigned long long)w->addr, w->cpu[0], w->cpu[1], w->cpu[2], w->cpu[3], w->gpu_ok ? "" : "(no copy) ", gv[0], gv[1], gv[2], gv[3], diff ? " DIFFERENT" : "",
              nv[0], nv[1], nv[2], nv[3]);
     }
@@ -3192,7 +3200,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         g_disp_chained++; }
         // (DM_VK_DISPATCH_CHAIN, diagnostic: after the dispatch before it, which no game barrier ordered)
     static int watch_after = -1; if (watch_after < 0) watch_after = VKA_ENV("DM_VK_DISPATCH_WATCH_AFTER", 0) != 0;
-    if (!watch_after) watch_dispatch(g_cb, sh[5]->key, d);   // DM_VK_DISPATCH_WATCH (diagnostic): its uniform buffers' first words, as the CPU and the GPU see them
+    if (!watch_after) watch_dispatch(g_cb, sh[5]->key, d, dp->ind);   // DM_VK_DISPATCH_WATCH (diagnostic): its uniform buffers' first words, as the CPU and the GPU see them
     if (dp->ind) ind_note(2, dp->ind, 0, 1, 0, sh[5]->key);
     for (uint32_t part = 0; part <= nmore; part++) {   // (no barrier between the parts: the invocations of a workgroup without one have no order among themselves either)
         vk.vkCmdBindPipeline(g_cb, VK_PIPELINE_BIND_POINT_COMPUTE, part ? more[part - 1] : p);
@@ -3203,7 +3211,7 @@ void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
         }
     }
     g_disp_n++;
-    if (watch_after) watch_dispatch(g_cb, sh[5]->key, d);   // (DM_VK_DISPATCH_WATCH_AFTER: its copies follow the dispatch, behind a full barrier)
+    if (watch_after) watch_dispatch(g_cb, sh[5]->key, d, dp->ind);   // (DM_VK_DISPATCH_WATCH_AFTER: its copies follow the dispatch, behind a full barrier)
     if (sb || vka_nan_on() || VKA_ENV("DM_VK_DISPATCH_ORDER", 0)) vka_barrier(g_cb);   // (a spill: frees the shared memory spill buffer for the next dispatch)
     else {   // "Dispatch order": recorded before the next GPU work that is not a dispatch, unless a full barrier comes first
         VkCommandBuffer was = atomic_exchange(&vka_disp_pend, g_cb);

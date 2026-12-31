@@ -1938,6 +1938,15 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Open:** not yet run here (no phone this session). `fsr3_shaders.py --check` was not run: it fetches the SDK from GitHub (or takes `--sdk`), and no checkout is on the drive; the headers came byte for byte from upstream, where all eleven matched with glslang 16.6.0. Upstream's launcher rows (`dlss_standin`, `DlssTune.java`) are not ported: the modes are env switches here.
 - **Found on:** [Fire Emblem Fortune's Weave](../../dm/games/04007EF01F8AE000/README.md#found-on-this-game), [Star Fox](../../dm/games/0400E88025B1A000/README.md#found-on-this-game).
 
+### The DLSS stand-ins left white dots along bright edges (Android)
+
+- **Symptom:** (Android) white pixels that flicker for a few frames along the edges of characters and objects, with GSR2 or FSR 1 in the DLSS slot.
+- **Cause:** the stand-ins sharpen a tonemapped colour, and their result may overshoot the samples it comes from. Near white the tonemap is so steep that a small overshoot becomes a very bright pixel once it is undone.
+- **Fix:** a result is limited to 1.25 times the brightest input sample around it (`gsr2/gsr2_upscale.comp`, `fsr/dlss_rcas.comp`; `DM_VK_DLSS_PEAK=0` turns the limit off).
+- **Check:** POCO F7 Ultra, 2026-12-30, the opening of Street Fighter 6's World Tour, the same moments recorded with each upscaler, about 30 frames each; bright specks against the plain scale's: GSR2 2.45 times before and 1.02 after, FSR 1 2.32 and 2.04, S2NSR (`DM_VK_DLSS=5`) 2.69. GSR2 stays the default: FSR 1 and S2NSR keep no history in this slot, so aliased edges still shimmer.
+- **S2NSR in this slot:** `DM_VK_DLSS=5` runs the NPU network over a bicubic scale of the frame with its jitter taken out (`vka_npu.c`, `vka_ndsr.c`, `fsr/ndsr_npu.comp`), offered only where the APK holds weights for the game. In Street Fighter 6 it took 0.75 ms a frame on the NPU, with a residual one frame old, and left a faint grid of lines on a bright face.
+- **Found on:** [STREET FIGHTER 6](../../dm/games/040078001CCF6000/README.md).
+
 ### The DLSS stand-in ignored sRGB textures (Android)
 
 - **Symptom:** (Android) Star Fox's cutscene picture too bright, with `[RED] vk: DLSS stand-in: input and output differ in sRGB (NVN formats 0x38 → 0x29): a blit, whose picture is off in brightness` (2026-11-18, POCO F7 Ultra).
@@ -2189,6 +2198,30 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Fix:** a workaround for a driver bug. On Qualcomm's own driver before 512.891 (`vka_auto.h` `vka_qcom_fill_lost`) the vk table's `vkCmdFillBuffer` writes fills below 64 KiB with `vkCmdUpdateBuffer`, at most 4 KiB a call (`vka_dev.c` `fill_install`, before the encoder takes the entry). Every fill of the host goes through it: the game's `OP_CLEAR_BUF` (`vka_exec.c` `buf_fill`), the GPU breadcrumbs (`DM_VK_CRUMBS`), the emulated mesh path's draw count (`DM_VK_MESH_COMPACT`) and the test of the guest windows. The log has `buffer fills below 64 KiB: written as inline updates (…)`. `DM_VK_FILL_UPDATE=0` / `1` (restart) turns it off or on with any driver. Of the versions before 512.891 only 512.800.75 was measured; the others get it as a precaution.
 - **Check:** `fill_selftest` in `nxhost_vk_selftest` (140 fills of 1 KiB, then one of each size from 4 bytes to 128 KiB). On a POCO F7 Ultra it passes on 512.800.75 (with `DM_VK_FILL_UPDATE=0` it fails there, 3 of the 140 lost), and on 512.891.14, 512.891.17 and Swap2-Turnip v0.2.0, which keep their own fill. `t_android_auto` tests the driver rule.
 - **Found on:** the host's selftest. Any game that clears a small buffer at such a place can hit it on that driver; none has been shown to yet, and none of the four profiles with a usage manifest calls `nvnCommandBufferClearBuffer`.
+
+### Streamed textures magenta for one frame as they sharpen (Android)
+
+- **Symptom:** a coat, a motorcycle or part of a passer-by turns magenta (the ASTC error colour) for one frame. It comes at another moment each run.
+- **Cause:** the texture table is one update-after-bind set, so a slot's write is seen at once by the submissions already on the GPU. A sparse texture whose finer levels were mapped gets a new image (`img_rebase`) or a finer first level (`sparse_refresh`), filled only in the submission being recorded: the frames in flight read memory nothing had been copied into. The uploads themselves were clean: no invalid ASTC block in a level the views show, over two runs.
+- **Fix:** the slot keeps the coarser view it holds until the submission that fills the new one is done (`vka_slotswap.h`, `vka_tex.c` "Pool slots keep the image the GPU still reads"). It must also hold when the game registers the same texture again, which it does as it streams: about 1,000 swaps a minute got past a first version that compared the registration count, and magenta stayed. What was registered is compared now (`reg_sig`). `DM_VK_SLOT_KEEP=0` (live) writes at once, as before.
+- **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md) (POCO F7 Ultra, Swap2-Turnip, `DM_VK_EAGER_TEX=1`, 2026-12-30): 70 s of its street had magenta frames in 11 of 13 runs without the fix or with its first versions, in none of 3 with it. `t_android_slotswap` checks the rule. A texture read for the first time through the pool is the next entry.
+
+### Streamed textures read as zero the first time (Android)
+
+- **Symptom:** in some frames faces are black in blocky patches with only a faint highlight left, and objects or parts of people vanish and return within a few frames.
+- **Cause:** with the texture pool reads reported (`vka_tex.c` "Texture pool reads", `DM_VK_POOL_FB`), a texture only the pool names had no image until the GPU's report of its first read came back. Every submission until then read the null view, 0: a black base colour, and an alpha of 0, which an alpha test discards.
+- **Fix:** `vka_tex.c` "Pool images ahead of their first read" (`vka_poolahead.h`): a block-compressed, sampled-only texture gets its image when its slot is written. The images nobody has read hold at most a 16th of the RAM and half the cache's room, and none while memory is short; the oldest go first. A registration whose storage is still zero, or that finds no room, waits in a ring and keeps its turn. `DM_VK_POOL_AHEAD_MB=0` turns it off.
+- **Measured:** Resident Evil Requiem's street, POCO F7 Ultra, Swap2-Turnip, 2026-12-30: slots first made for a read (the log's `texture pool reads:` line) 3,321 with it off and 25 with it on, those left being uncompressed textures. It costs memory: 2,975 against 2,361 MiB of images. A first version with half the budget and no ring left 220 to 340.
+- **Check:** `t_android_poolahead` (the budget and its turns).
+- **Open:** the link to the two symptoms is by mechanism and by the count; no recording caught a black face with the fix off on the same day. A texture evicted under memory pressure still gives a zero read when it is read again.
+- **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md).
+
+### NVN2's sample position table is signed from the pixel centre (Android)
+
+- **Symptom:** pixel shaders that compute their own sample position (they read `c[0][0x620 + sample index]`) work half a pixel up and left.
+- **Cause:** the driver segment held Switch 1's table, each nibble counted from the pixel's corner (0x88 for one sample). NVN2's is a signed offset from the centre (0x00), which its shaders turn back with `^ 0x88`.
+- **Fix:** `vka_bind.c` `c0_sample_rows` flips bit 3 of each nibble for a Switch 2 game (upstream nxnative 224ecb18, MIT). Host only, no shader changes.
+- **Found on:** PRAGMATA upstream; [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md): all 19 pixel shaders of the street scene that read the table flip it back.
 
 ### Pixel shaders that store to memory were depth tested late (Android)
 

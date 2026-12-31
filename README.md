@@ -16,7 +16,7 @@ Forked from Banana Native v0.1.1 by moceure, itself built on nxnative by seedds 
 
 ## Games
 
-Version 0.2.8.1-beta carries 217 game profiles, 91 of them for Switch 2 games. Opened on our phones so far: the 12 in this first table. The other 79 are [listed below](#profiles-not-tested-here-yet), 68 of them new in 0.2.8.
+Version 0.2.9-beta carries 217 game profiles, 91 of them for Switch 2 games. Opened on our phones so far: the 13 in this first table. The other 78 are [listed below](#profiles-not-tested-here-yet), 68 of them new in 0.2.8.
 
 ### Tested on the phone
 
@@ -34,7 +34,8 @@ Status on the phone and the frame rates measured there, from each game's note (P
 | [Mario Tennis Fever](dm/games/0400D4201C6EA000/README.md) | `0400D4201C6EA000` | update v327680 (1.1.1) | 60 fps on the practice court (891.14 and Swap2-Turnip) | **In bring-up**: the title and the practice court; matches not checked yet. 0.2.6-beta to 0.2.8-beta could not prepare it on the phone (it stopped at 96 %); fixed in 0.2.8.1-beta |
 | [Star Fox](dm/games/0400E88025B1A000/README.md) | `0400E88025B1A000` | update v131072 | 60 fps at the title and menus, 30 fps in cutscenes (891.14) | **In bring-up**: up to the first mission; its cutscenes were too bright in November, corrected since but not checked again |
 | [Yoshi and the Mysterious Book](dm/games/0400245021D2C000/README.md) | `0400245021D2C000` | update v131072 (Ver. 1.0.2) | 52-60 fps at the title and the first chapter's opening (891.14 and Turnip) | **In bring-up**: the first chapter's opening, drawn right since 0.2.8 |
-| [Resident Evil Requiem](dm/games/0400A58024718000/README.md) | `0400A58024718000` | v0 | 4-13 fps in its first 3D scenes (Swap2-Turnip) | **Not playable yet**: the menus, the opening and the first street |
+| [Resident Evil Requiem](dm/games/0400A58024718000/README.md) | `0400A58024718000` | v0 | 8-12 fps in the first street (Swap2-Turnip) | **Not playable yet**: the menus, the opening and the first street |
+| [STREET FIGHTER 6](dm/games/040078001CCF6000/README.md) | `040078001CCF6000` | 1.0.17 | 28-60 fps in a Versus fight, lower once the phone is hot; 19-31 fps in World Tour (Swap2-Turnip) | **Plays** Versus against the console; World Tour opens, checked up to the start of its tutorial |
 | [FINAL FANTASY VII REBIRTH](dm/games/04008BE0262BC000/README.md) | `04008BE0262BC000` | v262144 | 30 fps in the menus, 1-4 fps in the first 3D place (Swap2-Turnip) | **Not playable yet**: the menus, the opening movie and the first 3D scenes, with parts of the world missing |
 
 ### Profiles not tested here yet
@@ -105,7 +106,6 @@ These Switch 2 games have a profile in the app, taken from Banana Native or upst
 | [Star Wars Outlaws](dm/games/0400FED0215A4000/README.md) **(new)** | `0400FED0215A4000` | 1.0.6 | Banana Native | Provisional profile |
 | [Starsand Island](dm/games/0400C3F0272EE000/README.md) **(new)** | `0400C3F0272EE000` | 1.0.0.15234.219951 | nxnative | Mac: opening verified |
 | [Stellar Blade Complete Edition](dm/games/0400341027E14000/README.md) **(new)** | `0400341027E14000` | 1.0.0 | Banana Native | Mac: development opening |
-| [STREET FIGHTER 6](dm/games/040078001CCF6000/README.md) **(new)** | `040078001CCF6000` | 1.0.17 | nxnative | Mac: Fighting Ground / Character Select verified |
 | [Super Mario Bros. Wonder - Nintendo Switch 2 Edition](dm/games/040015100B514001/README.md) | `040015100B514001` | 1.2.1 | Banana Native | See its note |
 | [Super Mario Galaxy 2 – Nintendo Switch 2 Edition](dm/games/0400FD8022DAA000/README.md) **(new)** | `0400FD8022DAA000` | 1.4.0 | Banana Native | Provisional profile |
 | [Super Mario Odyssey - Nintendo Switch 2 Edition](dm/games/0400000000010000/README.md) **(new)** | `0400000000010000` | 1.4.1 | Banana Native | Android experimental |

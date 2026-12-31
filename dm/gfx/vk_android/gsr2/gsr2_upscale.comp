@@ -20,7 +20,7 @@ layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D SceneColorOutput
 layout(push_constant) uniform P {
     vec2 renderSize; vec2 outputSize; vec2 renderSizeRcp; vec2 outputSizeRcp; vec2 jitterOffset; vec2 scaleRatio;
     float minLerpContribution; float reset; int tm; int tap9; float hmin; float motw; float boxtol; float boxmotw; float hscale;
-    float mlo; float mrcp; float hsmov; float afmot; float bsmov; float hcr; float mvnear; float pad3[4];
+    float mlo; float mrcp; float hsmov; float afmot; float bsmov; float hcr; float mvnear; float peak; float pad3[3];
 } params;
 float FastLanczos(float base) { float y = base - 1.0f; float y2 = y * y; float y_temp = 0.75f * y + y2; return y_temp * y2; }
 // 4x4 Catmull-Rom fetch of the history colour (motion clarity: the bilinear re-sample blurs moving content a little more every frame), clamped to the 2x2 bilinear
@@ -40,6 +40,10 @@ vec3 HCR(vec2 uv) {
     }
     return clamp(acc, mn, mx);
 }
+// The brightest a tonemapped result may be beside input samples whose brightest is m: 1.25 times as bright once the tonemap is undone (c / (1 - max(c))), and never less than linear 1.
+// Near white a small overshoot of a filter is an enormous one after that: 0.98 is 49, 1.0 is 1024, the white dots along bright moving edges (STREET FIGHTER 6, 2026-12-30)
+float peak_limit(float m) { m = clamp(m, 0.0, 1.0); return max(1.25 * m / (1.0 + 0.25 * m), 0.5); }
+float rgbmax(vec3 c) { return max(max(c.x - c.z + c.y, c.x + c.z), c.x - c.z - c.y); }   // of YCoCg
 vec3 C(ivec2 q) { return texelFetch(YCoCgColor, clamp(q, ivec2(0), ivec2(params.renderSize) - 1), 0).xyz; }
 void main()
 {
@@ -78,7 +82,7 @@ void main()
     float kernelbias = mix(biasmax, biasmin, biasfactor);
     float curvebias = mix(-2.0, -3.0, clamp(motion_viewport_len * 0.02, 0.0, 1.0));
     vec3 rectboxcenter = vec3(0.0), rectboxvar = vec3(0.0), rectboxmin = vec3(0.0), rectboxmax = vec3(0.0);
-    float rectboxweight = 0.0;
+    float rectboxweight = 0.0, brightest = 0.0;
     vec2 srcpos = vec2(InputPos) + vec2(0.5) - InputJitter;
     vec2 srcpos_srcOutputPos = srcpos - Hruv * params.renderSize;
     kernelbias *= 0.5f;
@@ -89,6 +93,7 @@ void main()
         float baseoffset_dot = dot(baseoffset, baseoffset);
         float weight = FastLanczos(clamp(baseoffset_dot * kernelbias2, 0.0, 1.0));
         Upsampledcw += vec4(samplecolor * weight, weight);
+        brightest = max(brightest, rgbmax(samplecolor));
         float boxweight = exp(baseoffset_dot * curvebias);
         if (dx == -1 && dy == -1) { rectboxmin = samplecolor; rectboxmax = samplecolor; } else { rectboxmin = min(rectboxmin, samplecolor); rectboxmax = max(rectboxmax, samplecolor); }
         vec3 wsample = samplecolor * boxweight;
@@ -126,6 +131,8 @@ void main()
     float alphasum = max(EPSILON, basealpha + Upsampledcw.w);
     float alpha = clamp(Upsampledcw.w / alphasum + params.reset, 0.0, 1.0);
     Upsampledcw.xyz = mix(HistoryColor, Upsampledcw.xyz, alpha);
+    // Lanczos, the box in YCoCg and its tolerance let the result pass every sample around it: not in what the tonemap makes of it, nor in the history (DM_VK_DLSS_PEAK)
+    if (params.peak != 0.0) Upsampledcw.xyz *= min(1.0, peak_limit(brightest) / max(rgbmax(Upsampledcw.xyz), 1.0e-6));
     imageStore(HistoryOutput, gid, vec4(Upsampledcw.xyz, Wfactor));
     float x_z = Upsampledcw.x - Upsampledcw.z;
     imageStore(SceneColorOutput, gid, vec4(clamp(vec3(x_z + Upsampledcw.y, Upsampledcw.x + Upsampledcw.z, x_z - Upsampledcw.y), 0.0, 1.0), 0.0));

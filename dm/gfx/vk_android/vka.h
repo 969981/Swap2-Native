@@ -240,6 +240,7 @@ void vka_dev_facts_log(void);   // vka_dev.c: the device's facts once more, in t
 void vka_mem_backing_note(const char *s);
 extern int vka_placed_unused;   // vka_dev.c: the driver's placed maps are left for an alias this run   // vka_dev.c's sentence on the hardware buffer alias (vka_ahb_alias.h), for the line vka_mem.c logs at the first pool
 uint64_t vka_scratch_bytes(uint32_t *blocks);
+uint64_t vka_scratch_churn(uint64_t *freed);   // blocks made and freed so far
 uint64_t vka_mem_placed_nolock(void);
 uint64_t vka_tex_mem_nolock(int *n);
 
@@ -366,6 +367,9 @@ typedef struct vka_img {
     // Texture levels in views, render targets and copies go through vka_img_lv
     // vmin: the texture level its sampled views start at (vka_tex.c sparse_base: the finest level from which every level is wholly mapped)
     uint32_t base, vmin;
+    uint64_t ahead;          // made for its pool slot before any read, in this frame (vka_tex.c "Pool images ahead of their first read"; 0: made for a use, or used since)
+    uint64_t slot_ready;     // the submission that fills what a swap behind its texture IDs brought (a new image, finer levels in its views): the pool slots keep the view they
+                             // hold until it is done (vka_slotswap.h; 0: none)
     // soft: a soft texture (vka_tex.c "Soft textures", DM_VK_TEX_SOFT): base is its finest levels left out on purpose, made whole again (vka_tex_soft_copy) when a copy names one
     // saver_back: made again within VKTL_SAVER_BACK frames of the RAM saver's eviction (vka_tex.c "RAM saver"): the saver leaves it until it is unused that long
     uint8_t soft, saver_back;
