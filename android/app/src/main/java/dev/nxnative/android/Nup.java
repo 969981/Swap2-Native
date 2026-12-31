@@ -100,11 +100,16 @@ final class Nup {
 
         Source(FileChannel ch, long size, String key, Closeable owner) { this.ch = ch; this.size = size; this.key = key; this.owner = owner; }
 
-        /** n bytes at pos into b[off..], all of them (EOFException when the file ends first) */
+        /**
+         * n bytes at pos into b[off..], all of them (EOFException when the file ends first). In pieces: the channel copies through a direct buffer as large as the
+         * read, which counts in the heap's limit beside b
+         */
         void read(long pos, byte[] b, int off, int n) throws IOException {
             ByteBuffer bb = ByteBuffer.wrap(b, off, n);
             while (bb.hasRemaining()) {
+                bb.limit(Math.min(off + n, bb.position() + (1 << 20)));
                 int k = ch.read(bb, pos + (bb.position() - off));
+                bb.limit(off + n);
                 if (k < 0) throw new EOFException("the file ends at byte " + (pos + bb.position() - off) + ", before byte " + (pos + n));
             }
         }
@@ -470,6 +475,34 @@ final class Nup {
         }
         if (!Arrays.equals(sha256().digest(out), f.sha256)) throw new IOException(file.getName() + ": " + f.name + " does not match its SHA-256: the file is damaged");
         return out;
+    }
+
+    /**
+     * All of a file's bytes into to, in order and piece by piece (a module can be hundreds of MB: read() would hold it whole beside its compressed bytes), checked
+     * against its size and SHA-256 at the end: an IOException then says that what was passed on is not the file
+     */
+    void feed(Node f, Zstd.Out to) throws IOException {
+        if (f.dir) throw new IOException(f.name + " is a directory");
+        MessageDigest h = sha256();
+        Zstd.Out both = (b, off, n) -> { h.update(b, off, n); to.put(b, off, n); };
+        try (Source r = source(file)) {
+            long got = 0;
+            if (f.size == 0) return;
+            if (f.codec == 0) {
+                if (f.extentSize != f.size) throw new IOException("a raw extent of another size than the file");
+                byte[] b = new byte[(int) Math.min(f.size, 1 << 20)];
+                while (got < f.size) {
+                    int n = (int) Math.min(b.length, f.size - got);
+                    r.read(f.extentOffset + got, b, 0, n);
+                    both.put(b, 0, n);
+                    got += n;
+                }
+            } else got = Zstd.stream((at, b, off, n) -> r.read(f.extentOffset + at, b, off, n), f.extentSize, both);
+            if (got != f.size) throw new IOException("decompressed to " + got + " bytes, the TOC says " + f.size);
+        } catch (IOException e) {
+            throw new IOException(file.getName() + ": " + f.name + ": " + e.getMessage(), e);
+        }
+        if (!Arrays.equals(h.digest(), f.sha256)) throw new IOException(file.getName() + ": " + f.name + " does not match its SHA-256: the file is damaged");
     }
 
     // ---- The meta block (SPEC section 5): the icon, version and publisher the game cards show ----

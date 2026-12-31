@@ -5,8 +5,8 @@ import java.util.Arrays;
 
 /**
  * A small Zstandard frame decoder (RFC 8878), pure Java, for the files of a .nup (Nup: codec 1 is one zstd frame per file with its content size). The launcher
- * reads only small things from a .nup this way (NPDMs, NSO headers for the build IDs, the modules for the rewriter's key), so it decodes into memory and favours
- * being short and checked over speed. No dictionaries (a .nup has none). {@code max} stops after the block that reaches that many bytes: an NSO's header needs
+ * reads only small things from a .nup this way (NPDMs, NSO headers for the build IDs), so it decodes into memory and favours being short and checked over speed; the
+ * modules for the rewriter's key, which can be hundreds of MB, go through {@link #stream}, which holds the frame's window and one block of the input at a time. No dictionaries (a .nup has none). {@code max} stops after the block that reaches that many bytes: an NSO's header needs
  * only the frame's first block. No Android classes: the JVM test runs it on the Mac.
  */
 final class Zstd {
@@ -24,6 +24,19 @@ final class Zstd {
     static byte[] decode(byte[] src, int off, int len, long max) throws IOException {
         Frame f = new Frame(src, off, len);
         return f.run(max);
+    }
+
+    /** Where stream takes the frame's bytes from: n bytes at at (from the frame's start) into b[off..] */
+    interface In { void read(long at, byte[] b, int off, int n) throws IOException; }
+
+    /** Where stream puts the content, in order; b is the decoder's own and changes after the call */
+    interface Out { void put(byte[] b, int off, int n) throws IOException; }
+
+    /** Decodes the frame of len bytes into to piece by piece, without the whole input or output in memory; returns the content's size */
+    static long stream(In from, long len, Out to) throws IOException {
+        byte[] in = new byte[(int) Math.min(len, 4 * BLOCK_MAX)];
+        from.read(0, in, 0, in.length);
+        return new Frame(in, 0, in.length).run(from, len, to);
     }
 
     private static IOException bad(String why) { return new IOException("zstd: " + why); }
@@ -252,9 +265,10 @@ final class Zstd {
 
     private static final class Frame {
         final byte[] src;
-        final int end;
+        int end;
         int pos;
-        final long fcs;
+        final long fcs, window;   // (single segment: the window is the content)
+        long gone;   // stream: content bytes no longer in out
         final boolean checksum;
         byte[] out;
         int op;
@@ -275,7 +289,7 @@ final class Zstd {
             boolean single = (fhd & 0x20) != 0;
             if ((fhd & 0x08) != 0) throw bad("reserved bit set");
             checksum = (fhd & 0x04) != 0;
-            if (!single) pos++;   // window descriptor: the whole output is kept, so the window does not matter
+            int wd = single ? 0 : src[pos++] & 0xff;   // window descriptor (decode keeps the whole output: only stream needs it)
             int dictSize = dictFlag == 0 ? 0 : dictFlag == 1 ? 1 : dictFlag == 2 ? 2 : 4;
             long dict = 0;
             for (int i = 0; i < dictSize; i++) dict |= (src[pos + i] & 0xffL) << (8 * i);
@@ -287,6 +301,7 @@ final class Zstd {
             pos += fcsSize;
             if (pos > end) throw bad("frame header past the end");
             fcs = fcsSize == 0 ? -1 : fcsSize == 2 ? v + 256 : v;
+            window = single ? fcs : (1L << (10 + (wd >> 3))) / 8 * (8 + (wd & 7));
         }
 
         byte[] run(long max) throws IOException {
@@ -296,37 +311,74 @@ final class Zstd {
             if (want > Integer.MAX_VALUE - 16) throw bad("content too large to read into memory");
             out = new byte[(int) want];
             while (true) {
-                if (pos + 3 > end) throw bad("block header past the end");
-                int h = (src[pos] & 0xff) | (src[pos + 1] & 0xff) << 8 | (src[pos + 2] & 0xff) << 16;
-                pos += 3;
-                boolean last = (h & 1) != 0;
-                int type = (h >> 1) & 3, size = h >>> 3;
-                if (type == 0) {
-                    if (pos + size > end) throw bad("raw block past the end");
-                    room(size);
-                    System.arraycopy(src, pos, out, op, size);
-                    op += size;
-                    pos += size;
-                } else if (type == 1) {
-                    if (pos + 1 > end) throw bad("RLE block past the end");
-                    room(size);
-                    Arrays.fill(out, op, op + size, src[pos]);
-                    op += size;
-                    pos += 1;
-                } else if (type == 2) {
-                    if (size > BLOCK_MAX || pos + size > end) throw bad("compressed block too large or past the end");
-                    block(pos, pos + size);
-                    pos += size;
-                } else throw bad("reserved block type");
-                if (last) break;
+                if (step(false)) break;
                 if (max >= 0 && op >= max) return Arrays.copyOf(out, op);
             }
             if (fcs >= 0 && op != fcs) throw bad("content is " + op + " bytes, the header says " + fcs);
             return op == out.length ? out : Arrays.copyOf(out, op);
         }
 
+        /** The block at pos, decoded into out; limit: refused above the format's 128 KiB. Returns whether it is the frame's last */
+        private boolean step(boolean limit) throws IOException {
+            if (pos + 3 > end) throw bad("block header past the end");
+            int h = (src[pos] & 0xff) | (src[pos + 1] & 0xff) << 8 | (src[pos + 2] & 0xff) << 16;
+            pos += 3;
+            boolean last = (h & 1) != 0;
+            int type = (h >> 1) & 3, size = h >>> 3;
+            if (limit && size > BLOCK_MAX) throw bad("block larger than its limit");
+            if (type == 0) {
+                if (pos + size > end) throw bad("raw block past the end");
+                room(size);
+                System.arraycopy(src, pos, out, op, size);
+                op += size;
+                pos += size;
+            } else if (type == 1) {
+                if (pos + 1 > end) throw bad("RLE block past the end");
+                room(size);
+                Arrays.fill(out, op, op + size, src[pos]);
+                op += size;
+                pos += 1;
+            } else if (type == 2) {
+                if (size > BLOCK_MAX || pos + size > end) throw bad("compressed block too large or past the end");
+                block(pos, pos + size);
+                pos += size;
+            } else throw bad("reserved block type");
+            return last;
+        }
+
+        /** stream's loop: src holds the input's next bytes (at: how many bytes of it were read), out the window and what the current block adds */
+        long run(In from, long len, Out to) throws IOException {
+            long at = end, keep = fcs >= 0 ? Math.min(window, fcs) : window, size = fcs >= 0 && fcs <= window ? fcs : keep + Math.max(keep / 2, 8L * BLOCK_MAX);
+            if (size > Integer.MAX_VALUE - 16) throw bad("window too large to keep in memory");
+            out = new byte[(int) size];
+            int put = 0;   // out[0, put) went to the sink
+            while (true) {
+                if (end - pos < 3 + BLOCK_MAX && at < len) {   // the next block whole
+                    System.arraycopy(src, pos, src, 0, end - pos);
+                    end -= pos;
+                    pos = 0;
+                    int n = (int) Math.min(len - at, src.length - end);
+                    from.read(at, src, end, n);
+                    end += n;
+                    at += n;
+                }
+                if (op > keep && op + BLOCK_MAX > out.length) {   // room for it: only the window stays
+                    to.put(out, put, op - put);
+                    int k = (int) (op - keep);
+                    System.arraycopy(out, k, out, 0, (int) keep);
+                    gone += k;
+                    op = put = (int) keep;
+                }
+                if (step(true)) break;
+            }
+            to.put(out, put, op - put);
+            if (fcs >= 0 && gone + op != fcs) throw bad("content is " + (gone + op) + " bytes, the header says " + fcs);
+            return gone + op;
+        }
+
         private void room(int n) throws IOException {
             if ((long) op + n <= out.length) return;
+            if (gone > 0) throw bad("block larger than its limit");
             if (fcs >= 0 && (long) op + n > fcs) throw bad("content larger than the header says");
             long size = Math.max((long) out.length * 2, (long) op + n);
             if (fcs >= 0) size = Math.min(size, fcs);
