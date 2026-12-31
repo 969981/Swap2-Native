@@ -140,15 +140,22 @@ static void gen_set(range_t *r, uintptr_t p, uint64_t g) {
     atomic_store(&r->gen[p], g);
     uint64_t l = atomic_load(&r->latest); while (g > l && !atomic_compare_exchange_weak(&r->latest, &l, g)) {}
 }
-static void stamp_page(range_t *r, uintptr_t p) {
-    gen_set(r, p, atomic_fetch_add(&g_now, 1) + 1);
+static void stamp_pages(range_t *r, uintptr_t p, uintptr_t end) {   // p..end-1, one generation
+    uint64_t gen = atomic_fetch_add(&g_now, 1) + 1;
+    for (; p < end; p++) gen_set(r, p, gen);
     // Publish completion after the generation: a checker may have cached "clean" using the incremented clock before the generation store. Both fault and host-write paths
     // must invalidate that cached clock, as the page stays writable until the next upload protects it again.
     atomic_fetch_add(&g_now, 1);
 }
+static void stamp_page(range_t *r, uintptr_t p) { stamp_pages(r, p, p + 1); }
+// Pages are stamped on both sides of the mprotect that makes them writable. Before: from the moment the kernel changes the page another thread's store does not fault, and an
+// upload that hashed it must not find the page clean (it kept the old picture: a stale texture until the next write; docs/reference/memory.md). After: a stamp taken in between
+// is older than a store that follows it, and that store does not fault either. A release that fails leaves a protected page stamped: one more check.
+// (Seen in Asterwake and Banana Native 1e53971d.)
 // The caller has already changed the state from PROT to BUSY. 0 = done; else the errno: the page is still read-only, so it stays PROT (NONE is always writable) and the caller
 // reports it as not released (a fault on it then reaches the crash handler, which says what it is, instead of re-executing the write forever)
 static int unprotect_page(range_t *r, uintptr_t p) {
+    stamp_page(r, p);
     if (mp(r->base + (p << g_shift), g_pg, PROT_READ | PROT_WRITE)) { atomic_store(&r->state[p], PG_PROT); return 1; }
     stamp_page(r, p);
     atomic_store(&r->state[p], PG_NONE);
@@ -254,6 +261,7 @@ static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t
         uint8_t st = PG_PROT; int took = i <= q && atomic_compare_exchange_strong(&r->state[i], &st, PG_BUSY);
         if (took) { if (!open) { run = i; open = 1; } continue; }
         if (open) {
+            stamp_pages(r, run, i);   // before and after, as unprotect_page
             if (mp(r->base + (run << g_shift), (i - run) << g_shift, PROT_READ | PROT_WRITE)) {
                 // Linux changes protection mapping by mapping, so part of the run may have become writable: page by page, each page's state as it ends up
                 for (uintptr_t k = run; k < i; k++) {
@@ -261,7 +269,8 @@ static void release_pages(range_t *r, uintptr_t p, uintptr_t q, _Atomic uint64_t
                     stamp_page(r, k); atomic_store(&r->state[k], PG_NONE); if (count) atomic_fetch_add(count, 1);
                 }
             } else {
-                for (uintptr_t k = run; k < i; k++) { stamp_page(r, k); atomic_store(&r->state[k], PG_NONE); }
+                stamp_pages(r, run, i);
+                for (uintptr_t k = run; k < i; k++) atomic_store(&r->state[k], PG_NONE);
                 if (count) atomic_fetch_add(count, i - run);
             }
             open = 0;
