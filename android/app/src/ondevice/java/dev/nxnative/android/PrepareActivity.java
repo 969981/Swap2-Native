@@ -107,6 +107,15 @@ public final class PrepareActivity extends Activity implements ServiceConnection
 
     @Override public void onServiceDisconnected(ComponentName n) { service = null; jobAlive = false; render(); }
 
+    /** The service stopped by itself (a job that failed): this binding never answers again, so the next one (Try again) needs a new binding, as in Ondevice.Panel */
+    @Override public void onBindingDied(ComponentName n) {
+        service = null;
+        jobAlive = false;
+        if (bound) { unbindService(this); bound = false; }
+        if (resumed) bound = bindService(new Intent(this, PackService.class), this, 0);
+        render();
+    }
+
     private boolean onMessage(Message m) {
         if (m.what != PackService.MSG_STATE) return false;
         Bundle d = m.getData();
