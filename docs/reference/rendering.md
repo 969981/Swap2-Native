@@ -2199,6 +2199,30 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Check:** `fill_selftest` in `nxhost_vk_selftest` (140 fills of 1 KiB, then one of each size from 4 bytes to 128 KiB). On a POCO F7 Ultra it passes on 512.800.75 (with `DM_VK_FILL_UPDATE=0` it fails there, 3 of the 140 lost), and on 512.891.14, 512.891.17 and Swap2-Turnip v0.2.0, which keep their own fill. `t_android_auto` tests the driver rule.
 - **Found on:** the host's selftest. Any game that clears a small buffer at such a place can hit it on that driver; none has been shown to yet, and none of the four profiles with a usage manifest calls `nvnCommandBufferClearBuffer`.
 
+### Streamed textures magenta for one frame as they sharpen (Android)
+
+- **Symptom:** a coat, a motorcycle or part of a passer-by turns magenta (the ASTC error colour) for one frame. It comes at another moment each run.
+- **Cause:** the texture table is one update-after-bind set, so a slot's write is seen at once by the submissions already on the GPU. A sparse texture whose finer levels were mapped gets a new image (`img_rebase`) or a finer first level (`sparse_refresh`), filled only in the submission being recorded: the frames in flight read memory nothing had been copied into. The uploads themselves were clean: no invalid ASTC block in a level the views show, over two runs.
+- **Fix:** the slot keeps the coarser view it holds until the submission that fills the new one is done (`vka_slotswap.h`, `vka_tex.c` "Pool slots keep the image the GPU still reads"). It must also hold when the game registers the same texture again, which it does as it streams: about 1,000 swaps a minute got past a first version that compared the registration count, and magenta stayed. What was registered is compared now (`reg_sig`). `DM_VK_SLOT_KEEP=0` (live) writes at once, as before.
+- **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md) (POCO F7 Ultra, Swap2-Turnip, `DM_VK_EAGER_TEX=1`, 2026-12-30): 70 s of its street had magenta frames in 11 of 13 runs without the fix or with its first versions, in none of 3 with it. `t_android_slotswap` checks the rule. A texture read for the first time through the pool is the next entry.
+
+### Streamed textures read as zero the first time (Android)
+
+- **Symptom:** in some frames faces are black in blocky patches with only a faint highlight left, and objects or parts of people vanish and return within a few frames.
+- **Cause:** with the texture pool reads reported (`vka_tex.c` "Texture pool reads", `DM_VK_POOL_FB`), a texture only the pool names had no image until the GPU's report of its first read came back. Every submission until then read the null view, 0: a black base colour, and an alpha of 0, which an alpha test discards.
+- **Fix:** `vka_tex.c` "Pool images ahead of their first read" (`vka_poolahead.h`): a block-compressed, sampled-only texture gets its image when its slot is written. The images nobody has read hold at most a 16th of the RAM and half the cache's room, and none while memory is short; the oldest go first. A registration whose storage is still zero, or that finds no room, waits in a ring and keeps its turn. `DM_VK_POOL_AHEAD_MB=0` turns it off.
+- **Measured:** Resident Evil Requiem's street, POCO F7 Ultra, Swap2-Turnip, 2026-12-30: slots first made for a read (the log's `texture pool reads:` line) 3,321 with it off and 25 with it on, those left being uncompressed textures. It costs memory: 2,975 against 2,361 MiB of images. A first version with half the budget and no ring left 220 to 340.
+- **Check:** `t_android_poolahead` (the budget and its turns).
+- **Open:** the link to the two symptoms is by mechanism and by the count; no recording caught a black face with the fix off on the same day. A texture evicted under memory pressure still gives a zero read when it is read again.
+- **Found on:** [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md).
+
+### NVN2's sample position table is signed from the pixel centre (Android)
+
+- **Symptom:** pixel shaders that compute their own sample position (they read `c[0][0x620 + sample index]`) work half a pixel up and left.
+- **Cause:** the driver segment held Switch 1's table, each nibble counted from the pixel's corner (0x88 for one sample). NVN2's is a signed offset from the centre (0x00), which its shaders turn back with `^ 0x88`.
+- **Fix:** `vka_bind.c` `c0_sample_rows` flips bit 3 of each nibble for a Switch 2 game (upstream nxnative 224ecb18, MIT). Host only, no shader changes.
+- **Found on:** PRAGMATA upstream; [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md): all 19 pixel shaders of the street scene that read the table flip it back.
+
 ### Pixel shaders that store to memory were depth tested late (Android)
 
 - **Symptom:** a scene pass takes far more GPU time than its visible pixels explain, on Turnip above all, in a game whose material shaders write texture page requests or counters to a buffer.

@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'tools'))
@@ -394,7 +395,15 @@ def passes(data):
     return m.data(), st
 
 
-class RawGlobal(unittest.TestCase):
+class CachedForm:
+    """A test class run with group_raw_loads off (or on: grouped), so cache_raw_loads' form is made for loads the grouped form would take"""
+    grouped = False
+    def setUp(self):
+        super().setUp()
+        if not self.grouped: p = mock.patch.object(spv, 'group_raw_loads', lambda m, shapes: None); p.start(); self.addCleanup(p.stop)
+
+
+class RawGlobal(CachedForm, unittest.TestCase):
     def test_abi(self):
         """the table's entry is dmsh_abi.h's and its size vka_draw.c's (the function made for the load helper and the search loop are written from them); the
         translator's search is dmsh_abi.h's size (the reference the load helper is compared with)"""
@@ -465,7 +474,7 @@ class RawGlobal(unittest.TestCase):
                                     ((4, 8, 0x1000), (12, 8), {'1': 5, '3': 1}), ((4, 10, 0x20), (8, 12), {'1': 4, '2': 2})):
             data, bufs = shader(first=first, second=second)
             new, st = passes(data)
-            self.assertEqual(st['runs'], runs, (first, second))
+            if not self.grouped: self.assertEqual(st['runs'], runs, (first, second))
             v = spirv_val(new)
             if v: self.assertEqual(v[0], 0, v[1])
             for i, a in enumerate(ads):
@@ -584,7 +593,8 @@ class RawGlobal(unittest.TestCase):
                                       ('barrier', False, {'2': 2, '4': 1}), ('membar', False, {'2': 2, '4': 1})):
             data, bufs = self.bindless(between, guards)
             new, st = passes(data)
-            self.assertEqual(st['runs'], runs, (between, guards))
+            if not self.grouped: self.assertEqual(st['runs'], runs, (between, guards))
+            else: self.assertEqual((st['grouped']['calls'], st['cached']), (8, 0), st)
             v = spirv_val(new)
             if v: self.assertEqual(v[0], 0, v[1])
             for n, base in enumerate(bases):
@@ -615,7 +625,8 @@ class RawGlobal(unittest.TestCase):
             f.op(253)
             data, bufs = a.data(f), {table: 'tab', log: 'log', io: 'io'}
             new, st = passes(data)
-            self.assertEqual(st['runs'], {'1': 2, '2': 1} if store else {'2': 2}, st)
+            if not self.grouped: self.assertEqual(st['runs'], {'1': 2, '2': 1} if store else {'2': 2}, st)
+            else: self.assertEqual((st['grouped']['calls'], st['cached']), (4, 0), st)
             pools = some_pools(20); tb = pool_table(pools)
             for s, e, _ in pools[:5]:
                 for ad in (s, e - 4, e - 8, s - 4):
@@ -683,6 +694,19 @@ class RawGlobal(unittest.TestCase):
             d, f = sets(blks, preds), spv._dominance(blks, preds)
             for a in blks:
                 for b in blks: self.assertEqual(a in d[b], f(a, b), (blks, preds, a, b))
+
+
+class GroupedForm(RawGlobal):
+    """the same modules with group_raw_loads on: every word, physical read, store and log entry as before the passes"""
+    grouped = True
+    test_abi = test_no_helper_untouched = test_helper_search = test_literal_is_not_an_id = test_store_not_dominating = test_dominance = None   # (they do not depend on it)
+
+    def test_counts_and_valid(self):
+        for register in (False, True):
+            new, st = passes(shader(register=register)[0])
+            self.assertEqual((st['grouped']['calls'] + st['cached'] + st['left'] >= 9, st['grouped']['calls'] >= 4), (True, True), st)
+            v = spirv_val(new)
+            if v: self.assertEqual(v[0], 0, v[1])
 
 
 @unittest.skipUnless(os.environ.get('DMSH_VK_RAW_LIB'), 'DMSH_VK_RAW_LIB names no library')

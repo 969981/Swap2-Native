@@ -60,7 +60,7 @@ def grouped(data):
     return cached, m.data(), st, n
 
 
-class Grouped(unittest.TestCase):
+class Grouped(rg.CachedForm, unittest.TestCase):   # (group_cached_loads works on cache_raw_loads' calls)
     def test_counts_and_valid(self):
         for between in (True, False):
             data, _, _ = shader(between)
