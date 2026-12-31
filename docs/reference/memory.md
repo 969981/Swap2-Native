@@ -816,7 +816,7 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Symptom:** a texture the CPU rewrites from several threads shows its old picture now and then, until the next write to it. Nothing in the log.
 - **Cause:** `nvn_dirty.c` stamped a page as written only after the mprotect that made it writable. Another thread's store in between does not fault, and an upload that hashed the page at that moment found it clean and kept its stamp.
 - **Fix:** the pages are stamped before and after the mprotect (`unprotect_page`, `release_pages`). Seen in Asterwake and in Banana Native 1e53971d. Test: `t_dirty_mpfail` part 6 (4 of its checks fail without the fix).
-- **Found on:** no game: the test shows it. Open: whether [STREET FIGHTER 6](../../dm/games/040078001CCF6000/README.md)'s rare broken frames were this.
+- **Found on:** no game: the test shows it. Its cost: none in [Resident Evil Requiem](../../dm/games/0400A58024718000/README.md)'s street (POCO, 2026-12-31, two runs with it: 11.8 and 12.2 fps, GPU 82.7 and 81.4 ms, against 12.2 and 12.2 fps, 81.8 and 81.3 ms without; same picture, no hang). Open: whether [STREET FIGHTER 6](../../dm/games/040078001CCF6000/README.md)'s rare broken frames were this. With the fix, 85 s of a fight and 70 s of the gym, recorded and searched for frames unlike both neighbours, had none (2026-12-31); without it they were too rare to say more from one run.
 
 ### MIUI Game Turbo sidebar disappears under Zelda memory pressure
 
