@@ -5,6 +5,12 @@
 name: fuzz
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/fuzz.yml'
+      - 'dm/gfx/tools/cra.py'
+      - 'dm/gfx/tools/shader_split.py'
   schedule:
     - cron: '17 3 * * *'   # nightly, 03:17 UTC
   workflow_dispatch:
@@ -41,6 +47,34 @@ jobs:
           cache-dependency-path: .github/requirements/fuzz.txt
       - name: Install the pinned packages
         run: python -m pip install -r .github/requirements/fuzz.txt
+      - name: Validate malformed NARC boundaries and valid members
+        run: |
+          python - <<'PY'
+          import os, struct, sys
+          os.environ['DM_GAME'] = '010015100B514000'
+          sys.path[:0] = ['dm/gfx/tools', 'dm/tools']
+          import cra, shader_split as ss
+          def narc(fat, gmif):
+              return b'NARC' + bytes(8) + struct.pack('<HH', 16, 2) + fat + gmif
+          def fat(count=1, a=0, b=3):
+              return b'BTAF' + struct.pack('<IIII', 20, count, a, b)
+          gmif = b'GMIF' + struct.pack('<I', 11) + b'abc'
+          valid = narc(fat(), gmif)
+          assert cra.narc_members(valid) == [b'abc']
+          ss.scan_blob(valid, '/valid', [])
+          for data in (b'NARC' + bytes(8), b'NARC' + bytes(12), narc(fat(2), gmif),
+                       narc(fat(1, 0, 4), gmif), narc(fat(1, 3, 2), gmif),
+                       narc(b'BTAF' + struct.pack('<I', 0), gmif),
+                       narc(b'BTAF' + struct.pack('<I', 8), gmif),
+                       valid[:-1]):
+              try:
+                  ss.scan_blob(data, '/fuzz', [])
+              except SystemExit as error:
+                  assert str(error).startswith('[RED] /fuzz: '), error
+              else:
+                  raise AssertionError('malformed NARC was accepted')
+          print('NARC corrupt input rejection and valid member round-trip passed')
+          PY
       - name: Run each harness
         env:
           SECONDS_EACH: ${{ github.event.inputs.seconds || '60' }}
